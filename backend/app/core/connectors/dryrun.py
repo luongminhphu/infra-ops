@@ -116,6 +116,12 @@ def use(recorder: DryRunRecorder) -> Iterator[DryRunRecorder]:
         _current.reset(token)
 
 
+def writes(system: str, enabled: bool) -> list[Effect]:
+    """This Job's recorded writes to ``system`` (oldest first, warnings left out) for read-your-writes overlays."""
+    rec = _current.get() if enabled else None
+    return [e for e in rec.effects if e.system == system and e.op != "warning"] if rec else []
+
+
 def require_recorder() -> DryRunRecorder:
     rec = _current.get()
     if rec is None:

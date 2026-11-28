@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, Field
 
-from app.core.connectors import http
+from app.core.connectors import dryrun, http
 from app.core.connectors.base import (
     ConnectionContext,
     ConnectorType,
@@ -170,7 +170,47 @@ class BioStarClient:
             return resp.status_code, data
         raise AssertionError("unreachable")
 
+    # -- dry-run read-your-writes overlay ------------------------------------------------
+    # Only when ctx.dry_run: reads return the real data with this Job's recorded writes applied, in seq order.
+    # Keys are exactly what lifecycle/workflows.py sends (user_id, name, disabled, user_group_id, start_datetime,
+    # expiry_datetime, access_groups); an update replaces those keys (shallow dict.update). Write -> read affected:
+    #   create_user(user)       -> get_user(id) returns the fake user (no GET); list_users adds it (replaces a
+    #                              real row of the same id)
+    #   update_user(id, fields) -> get_user(id) / list_users row with the fields replaced
+    #   delete_user(id)         -> get_user(id) is None (no GET); list_users drops the row
+    def _user_overlay(self) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], set[str]]:
+        created: dict[str, dict[str, Any]] = {}
+        patch: dict[str, dict[str, Any]] = {}
+        deleted: set[str] = set()
+        for e in dryrun.writes("biostar", self.ctx.dry_run):
+            method, _, path = e.op.partition(" ")
+            body = ((e.payload.get("json") or {}).get("User")) or {}
+            if method == "POST" and path == "/api/users":
+                uid = str(body.get("user_id"))
+                created[uid] = dict(body)
+                deleted.discard(uid)
+                patch.pop(uid, None)
+            elif method == "PUT" and path.startswith("/api/users/"):
+                uid = path.rsplit("/", 1)[-1]
+                (created[uid] if uid in created else patch.setdefault(uid, {})).update(body)
+            elif method == "DELETE" and path == "/api/users":
+                uid = str((e.payload.get("params") or {}).get("id"))
+                deleted.add(uid)
+                created.pop(uid, None)
+                patch.pop(uid, None)
+        return created, patch, deleted
+
     async def get_user(self, user_id: str) -> dict[str, Any] | None:
+        created, patch, deleted = self._user_overlay()
+        uid = str(user_id)
+        if uid in deleted:
+            return None
+        if uid in created:
+            return dict(created[uid])
+        user = await self._get_user(user_id)
+        return {**user, **patch.get(uid, {})} if user else None
+
+    async def _get_user(self, user_id: str) -> dict[str, Any] | None:
         if not self.session_id:
             await self.login()
         resp = await http.request(
@@ -220,7 +260,15 @@ class BioStarClient:
             offset += len(page)
             if not page or offset >= total:
                 break
-        return rows
+        created, patch, deleted = self._user_overlay()
+        if not (created or patch or deleted):
+            return rows
+        kept = [
+            {**r, **patch.get(str(r.get("user_id")), {})}
+            for r in rows
+            if str(r.get("user_id")) not in deleted and str(r.get("user_id")) not in created
+        ]
+        return [*kept, *created.values()]
 
     async def search_events(
         self,
