@@ -72,7 +72,8 @@ class Job(UUIDPk, Timestamps, Base):
 @event.listens_for(Session, "do_orm_execute")
 def _hide_dry_run_jobs(state: Any) -> None:
     """Dry-run jobs are invisible to every ORM select/update/delete unless the statement opts in with
-    ``execution_options(include_dry_run=True)`` (engine, job detail API). ``session.get`` returns None too."""
+    ``execution_options(include_dry_run=True)`` (engine, job detail API). ``session.get`` returns None too.
+    It only filters Job itself: a query on a child table (steps, events, effects) must join Job or it leaks."""
     if (state.is_select or state.is_update or state.is_delete) and not state.execution_options.get(
         "include_dry_run"
     ):

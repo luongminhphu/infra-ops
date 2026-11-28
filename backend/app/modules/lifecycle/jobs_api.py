@@ -5,18 +5,21 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.audit.service import Actor, record
 from app.core.auth.deps import CurrentUser, require
+from app.core.connections.models import ConnectionProfile
 from app.core.connections.service import open_connection
 from app.core.connectors.base import Purpose
 from app.core.connectors.biostar import BioStarClient
 from app.core.db import get_session
-from app.core.errors import AppError, Conflict, NotFound, PersonalCredentialMissing
+from app.core.errors import AppError, Conflict, NotFound, PermissionDenied, PersonalCredentialMissing
+from app.core.permissions import DRY_RUN_PERMISSION
 from app.core.scheduler.service import request_run
 from app.core.workflow import engine
 from app.core.workflow.api import check_job_scope, job_out
@@ -94,8 +97,62 @@ def job_params(req: LifecycleRequest) -> dict[str, Any]:
     return params
 
 
+# Workflow `writes` label -> connection system_type (the systems a dry run still has to READ from).
+_WRITES_SYSTEM = {
+    "sdp": "sdp",
+    "biostar": "biostar",
+    "ad": "active_directory",
+    "exchange": "exchange",
+    "m365": "msgraph",
+}
+_SYSTEM_LABEL = {
+    "sdp": "ServiceDesk Plus",
+    "biostar": "BioStar",
+    "active_directory": "Active Directory",
+    "exchange": "Exchange",
+    "msgraph": "Microsoft 365 (Graph)",
+}
+
+
+async def _dry_run_preflight(session: AsyncSession, settings: Any, wf: Any, params: dict[str, Any]) -> None:
+    """A dry run reads with the shared Read credential: every system the steps will touch must have one.
+    Only checks that the credential exists (never decrypts it)."""
+    systems = {"sdp"} | {_WRITES_SYSTEM[w] for s in wf.steps if s.when(params) for w in s.writes}
+    chosen = {
+        "sdp": settings.sdp_profile_id,
+        "exchange": settings.exchange_profile_id,
+        "active_directory": settings.ad_profile_id,
+        "msgraph": settings.graph_profile_id,
+        "biostar": main_biostar(settings).get("profile_id"),
+    }
+    missing: list[str] = []
+    for system in sorted(systems):
+        stmt = select(ConnectionProfile).options(selectinload(ConnectionProfile.credentials))
+        stmt = stmt.where(ConnectionProfile.system_type == system)
+        if chosen[system]:
+            stmt = stmt.where(ConnectionProfile.id == chosen[system])
+        else:
+            stmt = stmt.where(ConnectionProfile.environment == "prod", ConnectionProfile.enabled.is_(True))
+            if system == "biostar":
+                stmt = stmt.where(
+                    ConnectionProfile.id.not_in([s.profile_id for s in settings.biostar_sources])
+                )
+        profile = (await session.scalars(stmt.order_by(ConnectionProfile.created_at))).first()
+        label = _SYSTEM_LABEL[system]
+        if profile is None or not profile.enabled:
+            missing.append(f"Kết nối {label} chưa có credential Read")
+        elif not any(c.purpose == Purpose.READ.value for c in profile.credentials):
+            missing.append(f"Kết nối {profile.name} ({label}) chưa có credential Read")
+    if missing:
+        raise AppError(
+            "Chưa chạy thử được: " + "; ".join(missing) + ". Chạy thử đọc dữ liệu thật bằng credential Read.",
+            code="dry_run_missing_read",
+            details={"missing": missing},
+        )
+
+
 async def create_job_for_request(
-    session: AsyncSession, actor: Actor, req: LifecycleRequest, key_suffix: str = ""
+    session: AsyncSession, actor: Actor, req: LifecycleRequest, key_suffix: str = "", *, dry_run: bool = False
 ) -> tuple[Job, bool]:
     if req.kind not in WORKFLOW_BY_KIND:
         raise AppError(
@@ -108,7 +165,7 @@ async def create_job_for_request(
             "Request chưa có Mã NV hợp lệ. Sửa nội dung request trên SDP rồi đồng bộ lại.", code="no_employee"
         )
     settings = await load_module_settings(session)
-    if settings.is_closed(req.status):
+    if settings.is_closed(req.status) and not dry_run:  # a dry run only warns (the caller adds the event)
         raise AppError(
             f"Request #{req.display_id or req.id} đã đóng trên SDP (“{req.status}”) – không tạo Job.",
             code="request_closed",
@@ -119,6 +176,8 @@ async def create_job_for_request(
     params["sdp_user_id"], params["sdp_user_name"] = await _sdp_user_guess(session, req.employee_id)
     if params["sdp_user_id"] is None:
         params["sdp_user_name"] = None
+    if dry_run:
+        await _dry_run_preflight(session, settings, wf, params)
     job, new = await engine.create_job(
         session,
         actor,
@@ -128,8 +187,9 @@ async def create_job_for_request(
         subject_label=f"{req.full_name or req.employee_id} ({req.employee_id})",
         external_ref=req.id,
         idempotency_key=f"lifecycle:{req.kind}:{req.id}{key_suffix}",
+        dry_run=dry_run or None,
     )
-    if new:
+    if new and not dry_run:  # a dry run must not copy (or write back) the SDP technician
         await session.flush()
         await assign_from_request(session, job, req)
     return job, new
@@ -267,6 +327,71 @@ async def create_job(
     return job_out(job)
 
 
+@router.post("/jobs/dry-run")
+async def create_dry_run_job(
+    body: CreateIn,
+    response: Response,
+    user: CurrentUser = Depends(require(DRY_RUN_PERMISSION)),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Phase 79: a draft dry-run Job for a real RTR request (nothing is written to any system)."""
+    req = await session.get(LifecycleRequest, body.request_id)
+    if req is None:
+        raise NotFound("Không tìm thấy request. Đồng bộ dữ liệu trước.")
+    wf = WORKFLOW_BY_KIND.get(req.kind)
+    if wf is None:
+        raise AppError("Loại request này không có quy trình để chạy thử.", code="unsupported_kind")
+    need = [wf.execute_permission, *([wf.view_all_permission] if wf.view_all_permission else [])]
+    if missing := [c for c in need if not user.has(c)]:
+        raise PermissionDenied("Bạn không có quyền thực hiện thao tác này.", details={"missing": missing})
+    settings = await load_module_settings(session)
+    if not settings.dry_run_enabled:
+        raise Conflict(
+            "Chạy thử đang tắt. Bật ở Cấu hình module sau khi đã cập nhật xong mọi máy chủ.",
+            code="dry_run_disabled",
+        )
+    # Double click: reuse the unfinished dry run of the same person for the same request.
+    open_one = await session.scalar(
+        select(Job)
+        .where(
+            Job.workflow_key == wf.key,
+            Job.external_ref == req.id,
+            Job.created_by == (user.upn or "system"),
+            Job.dry_run.is_(True),
+            Job.status.notin_(["completed", "cancelled", "failed"]),
+        )
+        .order_by(Job.created_at.desc())
+        .limit(1)
+        .execution_options(include_dry_run=True)
+    )
+    if open_one is not None:
+        return {**job_out(open_one), "warnings": []}
+    job, _ = await create_job_for_request(session, user.actor, req, dry_run=True)
+    warnings: list[str] = []
+    if settings.is_closed(req.status):
+        warnings.append("Request đã đóng trên SDP – khi chạy thật sẽ không tạo được Job.")
+        engine.event(
+            session, job, "Request đã đóng trên SDP – khi chạy thật sẽ không tạo được Job", level="warn"
+        )
+    await engine.set_assignee(
+        session, job, user_id=user.id, name=user.display_name, actor=user.upn, source="app", reason="Chạy thử"
+    )
+    await record(
+        session,
+        actor=user.actor,
+        module_id=MODULE_ID,
+        action="lifecycle.dry_run_created",
+        target_type="job",
+        target_id=str(job.id),
+        target_label=engine.job_label(job, job.subject_label),
+        after={"workflow": wf.key, "request": req.id, "warnings": warnings},
+    )
+    await session.commit()
+    await session.refresh(job)
+    response.status_code = 201
+    return {**job_out(job), "warnings": warnings}
+
+
 class AssetIn(BaseModel):
     id: str = Field(max_length=32)
     name: str = Field(max_length=200)
@@ -333,7 +458,7 @@ async def update_params(
     user: CurrentUser = Depends(execute),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
-    job = await engine.get_job(session, job_id, for_update=True)
+    job = await engine.get_job_for(session, user.permissions, job_id, for_update=True)
     if job.module_id != MODULE_ID:
         raise NotFound("Không tìm thấy Job.")
     check_job_scope(user, job)
@@ -376,7 +501,7 @@ async def update_params(
         action="workflow.job_params_updated",
         target_type="job",
         target_id=str(job.id),
-        target_label=job.subject_label,
+        target_label=engine.job_label(job, job.subject_label),
         before=before,
         after={
             "assets": [a["id"] for a in params.get("assets", [])],
@@ -514,7 +639,7 @@ async def assign_job(
     """Hand a job to another operator: the worker sets the request's technician on SDP, then the job."""
     from app.core.auth.models import User
 
-    job = await engine.get_job(session, job_id)
+    job = await engine.get_job_for(session, user.permissions, job_id)
     return await _request_assignment(session, user, job, await session.get(User, body.user_id), body.reason)
 
 
@@ -528,7 +653,9 @@ async def claim_job(
     from app.core.auth.models import User
 
     # Locked: two people pressing "Nhận" at once must not both take it.
-    job = await engine.get_job(session, job_id, for_update=True)
+    job = await engine.get_job_for(session, user.permissions, job_id, for_update=True)
+    if job.dry_run:
+        raise Conflict("Job chạy thử không chuyển giao.", code="dry_run_job")
     if job.assignee_user_id is not None:
         raise Conflict(f"Job đã do {job.assignee_name or 'người khác'} phụ trách.", code="job_assigned")
     # Taken a moment ago: the SDP write-back (an assignment job) has not finished yet.
@@ -553,10 +680,12 @@ async def job_assignment(
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     """Latest hand-over of this job to someone (so an operator can see "being assigned" / a failure)."""
-    job = await engine.get_job(session, job_id)
+    job = await engine.get_job_for(session, user.permissions, job_id)
     if job.workflow_key not in JOB_WORKFLOWS:
         raise NotFound("Không tìm thấy Job onboard/offboard.")
     check_job_scope(user, job)
+    if job.dry_run:  # never ask SDP about a dry run
+        return {"pending": False}
     a = await session.scalar(
         select(Job)
         .where(Job.workflow_key == "lifecycle.assign", Job.external_ref == str(job.id))
@@ -589,6 +718,8 @@ async def _request_assignment(
 ) -> dict[str, Any]:
     if job.workflow_key not in JOB_WORKFLOWS:
         raise NotFound("Không tìm thấy Job onboard/offboard.")
+    if job.dry_run:
+        raise Conflict("Job chạy thử không chuyển giao.", code="dry_run_job")
     if job.status in ("completed", "cancelled"):
         raise Conflict("Job đã kết thúc.", code="job_finished")
     req = await session.get(LifecycleRequest, job.external_ref)

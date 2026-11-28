@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 import uuid
 from datetime import timedelta
 from pathlib import Path
@@ -187,7 +188,7 @@ async def _ok(ctx: StepContext) -> StepOutcome:
 def _wf() -> WorkflowDefinition:
     return WorkflowDefinition(
         key="t.vis", title="Test", view_permission="x", execute_permission="x", override_permission="x",
-        steps=(StepDefinition(key="a", title="a", kind="auto", run=_ok),),
+        dry_run_supported=True, steps=(StepDefinition(key="a", title="a", kind="auto", run=_ok),),
     )  # fmt: skip
 
 
@@ -240,11 +241,10 @@ async def test_create_job_idempotent_in_recorder_and_dry_never_shares_a_real_key
         await s.rollback()
 
 
-async def test_load_requires_dry_run_permission_or_404(admin, client, monkeypatch, pair) -> None:  # type: ignore[no-untyped-def]
+async def test_load_requires_dry_run_permission_or_404(admin, client, pair) -> None:  # type: ignore[no-untyped-def]
     real_id, dry_id = pair
-    # T-06a declares core.workflow.dry_run; until then use a code the admin has and an operator lacks.
-    monkeypatch.setattr("app.core.workflow.api.DRY_RUN_PERMISSION", "core.audit.view")
     await _user(admin, "operator", f"vis-op-{TAG}@test.local")
+    await _user(admin, "supervisor", f"vis-sup-{TAG}@test.local")
     await client.login(f"vis-op-{TAG}@test.local")
     async with get_sessionmaker()() as s:  # make the jobs unassigned so scope is not what answers 404
         await s.execute(Job.__table__.update().where(Job.id.in_(pair)).values(assignee_user_id=None))
@@ -252,6 +252,8 @@ async def test_load_requires_dry_run_permission_or_404(admin, client, monkeypatc
     assert (await client.get(f"/api/core/jobs/{real_id}")).status_code == 200
     assert (await client.get(f"/api/core/jobs/{dry_id}")).status_code == 404
     assert (await admin.get(f"/api/core/jobs/{dry_id}")).status_code == 200  # holds the permission
+    await client.login(f"vis-sup-{TAG}@test.local")  # a supervisor holds core.workflow.dry_run by default
+    assert (await client.get(f"/api/core/jobs/{dry_id}")).status_code == 200
 
 
 def test_step_context_is_built_only_in_the_engine() -> None:
@@ -277,3 +279,30 @@ def test_not_yet_effective_never_waits_in_a_dry_run() -> None:
     assert not_yet_effective(future) is not None
     with dryrun.use(dryrun.DryRunRecorder(uuid.uuid4(), [])):
         assert not_yet_effective(future) is None
+
+
+def test_job_table_is_only_touched_where_the_dry_run_filter_is_accounted_for() -> None:
+    """The loader criteria covers ORM statements on Job only: raw SQL or Core on core_job must be allow-listed."""
+    root = Path(__file__).resolve().parents[1] / "app"
+    allowed = {
+        "core/workflow/models.py",  # the table itself + child foreign keys
+        "modules/playbook/models.py",
+        "core/documents/models.py",
+        "modules/workload/purchases_api.py",  # raw SQL that adds AND NOT j.dry_run
+    }
+    for p in root.rglob("*.py"):
+        text = p.read_text()
+        rel = p.relative_to(root).as_posix()
+        assert "Job.__table__" not in text, rel
+        if re.search(r"core_job(?![a-z_])", text):
+            assert rel in allowed, rel
+
+
+async def test_refresh_of_a_dry_job_is_not_hidden(pair) -> None:  # type: ignore[no-untyped-def]
+    """Pins SQLAlchemy behaviour the API relies on: session.refresh() is not filtered by the loader criteria."""
+    _, dry_id = pair
+    async with get_sessionmaker()() as s:
+        job = await engine.get_job(s, dry_id, include_dry_run=True)
+        job.subject_label = "changed in memory"
+        await s.refresh(job)
+        assert job.subject_label == f"ZZDRY{TAG}"

@@ -64,7 +64,7 @@ async def s_wait(ctx: StepContext) -> StepOutcome:
 def wf_of(*steps: StepDefinition, verify: bool = False) -> WorkflowDefinition:
     return WorkflowDefinition(
         key="t.wf", title="Test", steps=steps, view_permission="x", execute_permission="x",
-        override_permission="x", verify_steps=verify,
+        override_permission="x", verify_steps=verify, dry_run_supported=True,
     )  # fmt: skip
 
 

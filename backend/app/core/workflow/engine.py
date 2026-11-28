@@ -22,6 +22,7 @@ from app.core.connectors import dryrun
 from app.core.errors import AppError, Conflict, NotFound, PermissionDenied, PersonalCredentialMissing
 from app.core.logging import correlation_id_var, get_logger
 from app.core.modules.registry import get_registry
+from app.core.permissions import DRY_RUN_PERMISSION
 from app.core.timeutil import today_vn
 from app.core.workflow.checklist import check_verification, snapshot, verifies
 from app.core.workflow.definitions import StepContext, StepDefinition, StepOutcome, WorkflowDefinition
@@ -156,11 +157,13 @@ async def create_job(
         dry_run = rec is not None
     if rec is not None and not dry_run:
         raise AppError("Chạy thử không được tạo Job thật.", code="dry_run_real_job")
+    module_id, wf = workflow_or_404(workflow_key)
+    if dry_run and not wf.dry_run_supported:
+        raise AppError(f"Quy trình “{wf.title}” chưa hỗ trợ chạy thử.", code="dry_run_unsupported_workflow")
     if idempotency_key is None:
         idempotency_key = f"{workflow_key}:{uuid4()}"
     if dry_run:  # never share a key with a real job (a dry run outside a recorder gets a private one)
         idempotency_key = f"dryrun:{rec.job_id if rec else uuid4()}:{idempotency_key}"
-    module_id, wf = workflow_or_404(workflow_key)
     existing = await session.scalar(
         select(Job).where(Job.idempotency_key == idempotency_key).execution_options(include_dry_run=True)
     )
@@ -217,7 +220,9 @@ async def create_job(
 async def get_job(
     session: AsyncSession, job_id: Any, *, for_update: bool = False, include_dry_run: bool = False
 ) -> Job:
-    """Fail closed: a dry-run job is NotFound unless the caller opts in (it must then check the permission)."""
+    """Fail closed: a dry-run job is NotFound unless the caller opts in (it must then check the permission).
+    Caveat: the loader criteria only filters SQL. A dry-run job already in this session's identity map (created
+    or loaded with include_dry_run in the same session) is returned as is, so open it in a fresh session."""
     # populate_existing: a locked re-read must not keep stale attributes from the identity map.
     job = await session.get(
         Job,
@@ -229,6 +234,20 @@ async def get_job(
     if job is None:
         raise NotFound("Không tìm thấy Job.")
     return job
+
+
+async def get_job_for(
+    session: AsyncSession, user_permissions: set[str], job_id: Any, *, for_update: bool = False
+) -> Job:
+    """get_job for endpoints that also serve dry-run jobs: they are visible only with ``core.workflow.dry_run``."""
+    return await get_job(
+        session, job_id, for_update=for_update, include_dry_run=DRY_RUN_PERMISSION in user_permissions
+    )
+
+
+def job_label(job: Job, text: str) -> str:
+    """Audit target_label for a job: tagged when it is a dry run."""
+    return _lbl(job, text)
 
 
 def need(user_perms: set[str], code: str) -> None:

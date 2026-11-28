@@ -842,6 +842,7 @@ CLOSE = StepDefinition(
 
 ONBOARD = WorkflowDefinition(
     key="lifecycle.onboard",
+    dry_run_supported=True,
     subject_is_employee=True,
     title="Onboard nhân sự",
     view_permission=VIEW,
@@ -966,6 +967,7 @@ ONBOARD = WorkflowDefinition(
 
 OFFBOARD = WorkflowDefinition(
     key="lifecycle.offboard",
+    dry_run_supported=True,
     subject_is_employee=True,
     title="Offboard nhân sự",
     view_permission=VIEW,
@@ -1096,6 +1098,7 @@ OFFBOARD = WorkflowDefinition(
 # Created by the offboard job when a mailbox is kept: runs on the retention end date.
 MAILBOX_RELEASE = WorkflowDefinition(
     key="lifecycle.mailbox_release",
+    dry_run_supported=True,
     subject_is_employee=True,
     title="Hết hạn giữ mailbox – chuyển Ban_Users",
     view_permission=VIEW,
@@ -1129,6 +1132,7 @@ MAILBOX_RELEASE = WorkflowDefinition(
 # groups); transfer is not automated yet (Phase 69 covers onboard/offboard only), so these are verified manual steps.
 TRANSFER = WorkflowDefinition(
     key="lifecycle.transfer",
+    dry_run_supported=True,
     subject_is_employee=True,
     title="Thuyên chuyển / đổi cấp trên",
     view_permission=VIEW,
@@ -1250,6 +1254,7 @@ TRANSFER = WorkflowDefinition(
 # groups or BioStar (C-01), and no handover record.
 TITLE_CHANGE = WorkflowDefinition(
     key="lifecycle.title_change",
+    dry_run_supported=True,
     subject_is_employee=True,
     title="Đổi chức danh",
     view_permission=VIEW,

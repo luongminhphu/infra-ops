@@ -96,3 +96,5 @@ class WorkflowDefinition:
     view_all_permission: str | None = None
     # subject_key is an employee ID, so module data about that person (e.g. Playbook facts) may be read.
     subject_is_employee: bool = False
+    # Phase 79: only workflows whose steps all go through guarded connectors may run as a dry run.
+    dry_run_supported: bool = False

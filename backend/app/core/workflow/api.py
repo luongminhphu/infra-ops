@@ -182,7 +182,7 @@ async def _load(
 async def _done(session: AsyncSession, user: CurrentUser, job: Job, wf: WorkflowDefinition) -> dict[str, Any]:
     await request_run(session, engine.PUMP_TASK_KEY, user.upn)
     await session.commit()
-    await session.execute(  # refresh() would hide a dry-run job
+    await session.execute(  # reload the row; session.refresh() is not hidden by the dry-run filter (pinned by a test), this is just explicit
         select(Job).where(Job.id == job.id).execution_options(populate_existing=True, include_dry_run=True)
     )
     events = (
