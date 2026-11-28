@@ -250,7 +250,7 @@ async def _document_step(ctx: StepContext, kind_short: str) -> StepOutcome:
             return StepOutcome("failed", exc.message)
         return StepOutcome(
             "done",
-            f"[Giả định] Biên bản {kind.title.lower()} sẽ được lập, chốt số và ký. Xem bản xem trước (số DRY RUN).",
+            f"[Giả định] {kind.title} sẽ được lập, chốt số và ký. Xem bản xem trước (số DRY RUN).",
             {"dry_run_document": {"kind": kind.key, "data": data}, "number": "DRY RUN"},
         )
     doc = await documents.create_draft(ctx.session, ctx.actor, kind, MODULE_ID, data, job_id=ctx.job.id)

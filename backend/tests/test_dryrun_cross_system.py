@@ -185,7 +185,8 @@ async def test_account_disable_assumes_entra_sync(off, rec) -> None:  # type: ig
     out = await ms.account_disable(off_ctx())
     fx = assumed(rec, "msgraph", f"PATCH /users/{GUID}")
     assert fx.payload == {"accountEnabled": False} and "Entra" in fx.note
-    # the fake Graph ignores the overlay (module-level fake): the real GraphClient shows what the step assumed
+    # Here the module-level fake Graph ignores the overlay, hence "waiting"; with the real GraphClient the step is done
+    # on its first run (tests/test_dryrun_e2e_workflows.py). Below, the real client shows what the step assumed.
     assert out.status == "waiting"
     with graph_router() as r:
         r.get(f"{G}/users/{GUID}").mock(
