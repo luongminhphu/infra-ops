@@ -68,6 +68,7 @@ def job_out(
         "workflow_key": job.workflow_key,
         "workflow_title": wf.title,
         "status": job.status,
+        "dry_run": job.dry_run,
         "subject_key": job.subject_key,
         "subject_label": job.subject_label,
         "external_ref": job.external_ref,

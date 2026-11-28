@@ -24,6 +24,7 @@ import { AccountPlanForm, CollectAssetsForm, DocumentLink, DraftConfig, EnrollFo
 import { EmpLink } from "./EmployeePanel";
 import { StepVerification } from "./StepVerification";
 import { AssignJobButton, PendingAssignment } from "./AssignJob";
+import { DryRunBanner } from "./DryRunBanner";
 import { useAssignment, useClaimJob } from "../useClaimJob";
 import { Swimlane } from "@/core/ui/swimlane";
 import { useModules } from "@/core/modules";
@@ -154,7 +155,7 @@ export function StepDetail({ job, step, act, focus = false }: { job: Job; step: 
             )}
           </>
         )}
-        {isDoc && <DocumentLink step={step} />}
+        {isDoc && <DocumentLink step={step} jobId={job.id} />}
         {(!focus || ["verify", "done"].includes(step.status)) && <StepVerification job={job} step={step} canRun={canRun} />}
 
         {canRun && active && (step.status === "failed" || (step.skippable && !job.stalled_minutes && !["done", "skipped", "verify"].includes(step.status))) && (
@@ -356,7 +357,7 @@ export function JobPage() {
         actions={
           <span className="inline-flex flex-wrap gap-2">
             {/* One primary action: take an unassigned job first, otherwise work it step by step. */}
-            {canRun && !finished && !job.assignee && (
+            {canRun && !finished && !job.assignee && !job.dry_run && (
               <Button variant="primary" loading={claim.isPending || !!assignment.data?.pending} onClick={() => claim.mutate()}>
                 <Hand className="size-4" aria-hidden="true" />Nhận Job
               </Button>
@@ -366,7 +367,7 @@ export function JobPage() {
                 <ListChecks className="size-4" aria-hidden="true" />Làm từng bước
               </Button>
             )}
-            {can("lifecycle.job.assign") && !finished && <AssignJobButton job={job} />}
+            {can("lifecycle.job.assign") && !finished && !job.dry_run && <AssignJobButton job={job} />}
             <Menu
               label="Thao tác khác"
               trigger={(p) => (
@@ -411,6 +412,7 @@ export function JobPage() {
         }
       />
 
+      <DryRunBanner job={job} />
       <PendingAssignment job={job} />
       {job.close_reason && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-sm bg-surface-2 px-3 py-2 text-sm">

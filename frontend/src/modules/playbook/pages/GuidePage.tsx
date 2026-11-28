@@ -5,6 +5,7 @@ import { ChevronLeft, Pencil } from "lucide-react";
 import { api } from "@/core/api/client";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { buttonVariants } from "@/core/ui/button";
+import { FlaskConical } from "lucide-react";
 import { ErrorState, LoadingRows, PageHeader, Panel } from "@/core/ui/feedback";
 import { Field, Select } from "@/core/ui/field";
 import { formatDate } from "@/core/lib/format";
@@ -37,6 +38,14 @@ export function GuidePage() {
   if (q.isLoading) return <>{back}<LoadingRows rows={8} /></>;
   if (q.isError || !g) return <>{back}<ErrorState error={q.error} onRetry={() => q.refetch()} /></>;
   const node = selected ? g.tree.nodes[selected] : undefined;
+  // The guide's Job steps name the workflow; one kind -> filter the request list by it, otherwise no kind.
+  const kinds = new Set(Object.values(g.tree.nodes).flatMap((n) => (n.job ? [n.job.workflow.replace("lifecycle.", "")] : [])));
+  const kind = kinds.size === 1 && ["onboard", "offboard", "transfer", "title_change"].includes([...kinds][0]!) ? [...kinds][0] : "";
+  const dryRun = (
+    <Link to={`/lifecycle/requests?dry_run=1${kind ? `&kind=${kind}` : ""}`} className={buttonVariants({})}>
+      <FlaskConical className="size-4" aria-hidden="true" />Chạy thử với một request
+    </Link>
+  );
   return (
     <>
       <nav aria-label="Đường dẫn">{back}</nav>
@@ -48,7 +57,12 @@ export function GuidePage() {
             <span className="block">Phiên bản {g.version} · xuất bản {formatDate(g.published_at)}{g.published_by ? ` bởi ${g.published_by}` : ""}. Bấm vào từng bước trên sơ đồ để đọc hướng dẫn.</span>
           </>
         }
-        actions={can("playbook.guides.edit") && <Link to={`/playbook/${id}/edit`} className={buttonVariants({})}><Pencil className="size-4" aria-hidden="true" />Soạn</Link>}
+        actions={
+          <span className="inline-flex flex-wrap gap-2">
+            {kinds.size > 0 && can("core.workflow.dry_run") && dryRun}
+            {can("playbook.guides.edit") && <Link to={`/playbook/${id}/edit`} className={buttonVariants({})}><Pencil className="size-4" aria-hidden="true" />Soạn</Link>}
+          </span>
+        }
       />
       {can("playbook.guides.edit") && (history.data?.length ?? 0) > 1 && (
         <Field label="Phiên bản" className="mb-3 w-64">

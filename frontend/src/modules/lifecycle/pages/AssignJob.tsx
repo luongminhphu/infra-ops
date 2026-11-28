@@ -106,7 +106,7 @@ export function ClaimCard({ job }: { job: Job }) {
   const { can } = useAuth();
   const claim = useClaimJob(job.id);
   const assignment = useAssignment(job.id);
-  if (["completed", "cancelled"].includes(job.status)) return null;
+  if (job.dry_run || ["completed", "cancelled"].includes(job.status)) return null;
   const a = assignment.data;
   if (job.assignee) {
     return job.assignee.user_id ? null : (

@@ -17,6 +17,7 @@ import { JobPanels, StepDetail, mailboxOptionOpen, useJobActions } from "./JobPa
 import { buyLink, proposedFor } from "../buy";
 import { AssetPicker, MailboxOption } from "./JobStepPanels";
 import { ClaimCard } from "./AssignJob";
+import { DryRunBanner } from "./DryRunBanner";
 
 interface Asset {
   id: string;
@@ -92,6 +93,7 @@ export function JobWizard({ job, onFull }: { job: Job; onFull: () => void }) {
         </>
       }
     />
+    <DryRunBanner job={job} />
     <ClaimCard job={job} />
     </>
   );

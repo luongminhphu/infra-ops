@@ -76,6 +76,8 @@ export interface Job {
   workflow_key: "lifecycle.onboard" | "lifecycle.offboard" | "lifecycle.transfer" | "lifecycle.title_change" | string;
   workflow_title: string;
   status: JobStatus;
+  /** A rehearsal: reads real data, writes nothing (Phase 79). */
+  dry_run?: boolean;
   subject_key: string;
   subject_label: string;
   external_ref: string | null;
