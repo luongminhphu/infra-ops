@@ -25,6 +25,7 @@ async def _profile(session, *, with_write=True) -> ConnectionProfile:  # type: i
         environment="test",
         config={"edition": "onprem"},
     )
+    p.credentials = []  # avoid a lazy load on the pending object
     session.add(p)
     await session.flush()
     apply_credential(p, None, "read", "api_key", {}, {"api_key": READ}, None, None)

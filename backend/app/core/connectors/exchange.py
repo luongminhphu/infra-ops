@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
+from app.core.connectors import dryrun
 from app.core.connectors.base import (
     ConnectionContext,
     ConnectorType,
@@ -149,6 +150,13 @@ class ExchangeClient:
         await asyncio.to_thread(self._close)
 
     def _run(self, cmdlet: str, params: dict[str, Any]) -> list[dict[str, str]]:
+        if self.ctx.dry_run:
+            rec = dryrun.require_recorder()
+            if not cmdlet.startswith("Get-"):
+                rec.write("exchange", cmdlet, str(params.get("Identity", "")), params, {})
+                return []
+        elif dryrun.active() is not None:
+            raise RuntimeError("dry-run active but connection is not a dry-run context")
         from pypsrp.powershell import PowerShell
 
         ps = PowerShell(self._pool)

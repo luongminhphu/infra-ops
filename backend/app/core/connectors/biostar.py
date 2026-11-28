@@ -33,13 +33,26 @@ class BioStarError(http.ConnectorHttpError):
     pass
 
 
+# POSTs that change nothing: session handling and the event search used by `_read`.
+_READ_POSTS = frozenset({"/api/login", "/api/logout", "/api/events/search"})
+
+
+def _is_read(method: str, path: str) -> bool:
+    return method == "GET" or (method == "POST" and path in _READ_POSTS)
+
+
 class BioStarClient:
     """Login with ``/api/login``, keep ``bs-session-id`` and re-login once when the session expires."""
 
     def __init__(self, ctx: ConnectionContext) -> None:
         self.ctx = ctx
         config: BioStarConfig = ctx.config  # type: ignore[assignment]
-        self._client = http.make_client(ctx.base_url, verify=config.verify_tls, timeout=ctx.timeout)
+        self._client = http.make_client(
+            ctx.base_url,
+            verify=config.verify_tls,
+            timeout=ctx.timeout,
+            dry_run_reads=_is_read if ctx.dry_run else None,
+        )
         self.session_id: str | None = None
         self.login_user: dict[str, Any] = {}
 
@@ -79,6 +92,8 @@ class BioStarClient:
         self, method: str, path: str, *, params: dict[str, Any] | None = None, json: Any = None
     ) -> dict[str, Any]:
         """A call that changes nothing (GET, or a POST search): retried, with one re-login on 401."""
+        if self.ctx.dry_run and not _is_read(method, path):
+            raise http.DryRunBlocked(f"Chạy thử: chặn lệnh ghi {method} {path}")
         if not self.session_id:
             await self.login()
         for _ in range(2):
@@ -114,6 +129,17 @@ class BioStarClient:
         params: dict[str, Any] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         """Write call with one re-login on an expired session. Never retried otherwise."""
+        if rec := http.dry_run_recorder(self.ctx.dry_run):
+            if method == "GET":
+                raise http.DryRunBlocked("Chạy thử: send() chỉ dành cho lệnh ghi")
+            target = path + "".join(f" {k}={v}" for k, v in sorted((params or {}).items()))
+            fake: dict[str, Any] = {"Response": {"code": "0"}}
+            uid = ((json_body or {}).get("User") or {}).get("user_id")
+            if method == "POST" and path == "/api/users" and uid is not None:
+                fake["UserCollection"] = {"rows": [{"user_id": uid}]}
+            return 200, rec.write(
+                "biostar", f"{method} {path}", target, {"json": json_body, "params": params}, fake
+            )
         if not self.session_id:
             await self.login()
         for attempt in range(2):

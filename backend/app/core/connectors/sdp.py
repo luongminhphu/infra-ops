@@ -63,7 +63,11 @@ class SdpClient:
         self.ctx = ctx
         self.config: SdpConfig = ctx.config  # type: ignore[assignment]
         self._client = http.make_client(
-            ctx.base_url, verify=self.config.verify_tls, timeout=ctx.timeout, headers={"Accept": ACCEPT_V3}
+            ctx.base_url,
+            verify=self.config.verify_tls,
+            timeout=ctx.timeout,
+            headers={"Accept": ACCEPT_V3},
+            dry_run_reads=(lambda m, p: m == "GET") if ctx.dry_run else None,
         )
         self._access_token: str | None = None
 
@@ -166,6 +170,17 @@ class SdpClient:
 
     async def write(self, method: str, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         """API v3 write: the JSON body goes in the ``input_data`` form field. Not retried (avoid duplicates)."""
+        if rec := http.dry_run_recorder(self.ctx.dry_run):
+            root = next(iter(payload), "")
+            body = payload.get(root)
+            obj = dict(body) if isinstance(body, dict) else {}
+            last = path.rstrip("/").rsplit("/", 1)[-1]
+            if method == "POST":
+                obj["id"] = rec.fake_number()
+            elif last.isdigit():
+                obj["id"] = last
+            fake = {root: obj, "response_status": {"status_code": 2000, "status": "success"}}
+            return rec.write("sdp", f"{method} {path}", path, payload, fake)
         resp = await http.request(
             self._client,
             method,
@@ -246,6 +261,10 @@ class SdpClient:
 
     async def post_file(self, path: str, field: str, filename: str, data: bytes, mime: str) -> dict[str, Any]:
         """Multipart upload (e.g. request attachments). Never retried on failure to avoid duplicates."""
+        if rec := http.dry_run_recorder(self.ctx.dry_run):
+            payload = {"field": field, "filename": filename, "mime": mime, "data": data}
+            fake = {"files": [{"id": rec.fake_number(), "name": filename}]}
+            return rec.write("sdp", f"POST {path}", path, payload, fake)
         resp = await http.request(
             self._client,
             "POST",

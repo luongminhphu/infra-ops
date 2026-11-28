@@ -27,6 +27,7 @@ from ldap3.utils.conv import escape_filter_chars
 from ldap3.utils.dn import escape_rdn, parse_dn, safe_rdn
 from pydantic import BaseModel, Field
 
+from app.core.connectors import dryrun
 from app.core.connectors.base import (
     ConnectionContext,
     ConnectorType,
@@ -138,6 +139,7 @@ class AdClient:
             authentication=SIMPLE,
             receive_timeout=self.cfg.timeout_seconds,
             raise_exceptions=False,
+            read_only=self.ctx.dry_run,  # second line of defence behind the _do guard
         )
         if not self._conn.bind():
             res = self._conn.result or {}
@@ -185,7 +187,26 @@ class AdClient:
             return []
         return [_flat(e) for e in (self._conn.response or []) if e.get("type") == "searchResEntry"]
 
+    def _dry(self) -> dryrun.DryRunRecorder | None:
+        """Recorder when this write must only be recorded; raises on a dry-run/context mismatch (fail closed)."""
+        if self.ctx.dry_run:
+            return dryrun.require_recorder()
+        if dryrun.active() is not None:
+            raise RuntimeError("dry-run active but connection is not a dry-run context")
+        return None
+
     def _do(self, op: str, *args: Any, **kwargs: Any) -> None:
+        if (rec := self._dry()) is not None:
+            if op == "modify_dn":
+                payload: dict[str, Any] = {"new_rdn": args[1], "new_superior": kwargs.get("new_superior")}
+            elif op == "add":
+                payload = {"object_class": args[1], "attributes": args[2]}
+            elif op == "modify":
+                payload = {"changes": args[1]}
+            else:
+                payload = {}
+            rec.write("active_directory", op, args[0], payload, {"result": 0})
+            return
         getattr(self._conn, op)(*args, **kwargs)
         self._result_ok()
 
@@ -248,6 +269,10 @@ class AdClient:
         await self._t(self._do, "modify", dn, ops)
 
     def _member_op(self, op: str, allow: tuple[int, ...], group_dn: str, user_dn: str) -> None:
+        if (rec := self._dry()) is not None:
+            name = "member_add" if op == MODIFY_ADD else "member_remove"
+            rec.write("active_directory", name, group_dn, {"member": user_dn}, {"result": 0})
+            return
         # MODIFY_ADD / MODIFY_DELETE of a single value only; never REPLACE (it would drop other members).
         self._conn.modify(group_dn, {"member": [(op, [user_dn])]})
         self._result_ok(allow)

@@ -73,8 +73,20 @@ class GraphClient:
                     "Microsoft Graph chỉ hỗ trợ HTTPS.", hint="Dùng địa chỉ bắt đầu bằng https://"
                 )
         timeout = min(ctx.timeout, self.config.timeout_seconds)
-        self._client = http.make_client(ctx.base_url, verify=True, timeout=timeout)
-        self._auth = http.make_client(self.config.authority_host, verify=True, timeout=timeout)
+        self._client = http.make_client(
+            ctx.base_url,
+            verify=True,
+            timeout=timeout,
+            dry_run_reads=(lambda m, p: m == "GET") if ctx.dry_run else None,
+        )
+        self._auth = http.make_client(
+            self.config.authority_host,
+            verify=True,
+            timeout=timeout,
+            dry_run_reads=(lambda m, p: m == "POST" and p.endswith("/oauth2/v2.0/token"))
+            if ctx.dry_run
+            else None,
+        )
         self._token: str | None = None
         self._expires_at = 0.0
 
@@ -124,6 +136,14 @@ class GraphClient:
         headers: dict[str, str] | None = None,
         **kwargs: Any,
     ) -> dict[str, Any] | None:
+        if method != "GET" and (rec := http.dry_run_recorder(self.ctx.dry_run)):
+            body = kwargs.get("json") or {}
+            fake: dict[str, Any] = {}
+            if method == "POST" and path.rstrip("/") == "/users":
+                fake = {**body, "id": rec.fake_guid("msgraph")}
+            return rec.write(
+                "msgraph", f"{method} {path}", path, {"json": body, "params": kwargs.get("params")}, fake
+            )
         for refreshed in (False, True):
             token = await self.token()
             resp = await http.request(
