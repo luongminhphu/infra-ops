@@ -52,6 +52,10 @@ class Job(UUIDPk, Timestamps, Base):
         UUID(as_uuid=True), ForeignKey("core_user.id", ondelete="SET NULL"), index=True
     )
     assignee_name: Mapped[str | None] = mapped_column(String(256))
+    # "Chạy thử": writes are recorded as core_dry_run_effect rows, never sent to external systems.
+    dry_run: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false", index=True
+    )
 
     steps: Mapped[list[JobStep]] = relationship(
         back_populates="job", cascade="all, delete-orphan", order_by="JobStep.seq", lazy="selectin"
@@ -61,6 +65,29 @@ class Job(UUIDPk, Timestamps, Base):
     )
     assignments: Mapped[list[JobAssignment]] = relationship(
         cascade="all, delete-orphan", order_by="JobAssignment.at", lazy="selectin"
+    )
+
+
+class DryRunEffect(UUIDPk, Base):
+    """A write a dry-run job would have made (recorded instead of sent), in the order it happened."""
+
+    __tablename__ = "core_dry_run_effect"
+    __table_args__ = (UniqueConstraint("job_id", "seq", name="uq_core_dry_run_effect_job_seq"),)
+
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("core_job.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    step_key: Mapped[str | None] = mapped_column(String(64))
+    system: Mapped[str] = mapped_column(String(64), nullable=False)
+    op: Mapped[str] = mapped_column(String(128), nullable=False)
+    target: Mapped[str] = mapped_column(String(512), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    response: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    assumption: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    note: Mapped[str] = mapped_column(String(1000), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 
