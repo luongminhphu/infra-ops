@@ -153,7 +153,7 @@ export function AllocationMatrixEditor({ value, tiers, onChange }: { value: Matr
 
   return (
     <div className="space-y-3">
-      <div className="overflow-x-auto rounded-md border border-line" tabIndex={0} aria-label="Ma trận cấp phát, cuộn ngang khi hẹp">
+      <div className="relative overflow-x-auto rounded-md border border-line" tabIndex={0} role="region" aria-label="Ma trận cấp phát, cuộn ngang khi hẹp">
         <table className="w-full border-collapse text-sm">
           <caption className="sr-only">Ma trận cấp phát: hàng là cấp bậc, cột là thiết bị</caption>
           <thead>
@@ -454,7 +454,7 @@ export function TiersEditor({ value, onChange, used }: { value: DeviceTier[]; on
   const upd = (i: number, patch: Partial<DeviceTier>) => onChange(value.map((t, j) => (j === i ? { ...t, ...patch } : t)));
   return (
     <div className="space-y-3">
-      <div className="overflow-x-auto rounded-md border border-line" tabIndex={0} aria-label="Bảng cấu hình tham chiếu, cuộn ngang khi hẹp">
+      <div className="relative overflow-x-auto rounded-md border border-line" tabIndex={0} role="region" aria-label="Bảng cấu hình tham chiếu, cuộn ngang khi hẹp">
         <table className="w-full border-collapse text-sm">
           <caption className="sr-only">Cấu hình PC / laptop tham chiếu</caption>
           <thead>
