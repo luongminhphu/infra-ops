@@ -98,6 +98,8 @@ def job_params(req: LifecycleRequest) -> dict[str, Any]:
 
 
 # Workflow `writes` label -> connection system_type (the systems a dry run still has to READ from).
+# Limit: the systems are inferred from the labels in `writes`; a step that reads a system it does not list
+# there is not pre-checked (it fails at run time instead).
 _WRITES_SYSTEM = {
     "sdp": "sdp",
     "biostar": "biostar",
@@ -116,6 +118,7 @@ _SYSTEM_LABEL = {
 
 async def _dry_run_preflight(session: AsyncSession, settings: Any, wf: Any, params: dict[str, Any]) -> None:
     """A dry run reads with the shared Read credential: every system the steps will touch must have one.
+    Keep the profile choice below in sync with `open_connection` (it is a copy of that logic).
     Only checks that the credential exists (never decrypts it)."""
     systems = {"sdp"} | {_WRITES_SYSTEM[w] for s in wf.steps if s.when(params) for w in s.writes}
     chosen = {
@@ -139,8 +142,10 @@ async def _dry_run_preflight(session: AsyncSession, settings: Any, wf: Any, para
                 )
         profile = (await session.scalars(stmt.order_by(ConnectionProfile.created_at))).first()
         label = _SYSTEM_LABEL[system]
-        if profile is None or not profile.enabled:
-            missing.append(f"Kết nối {label} chưa có credential Read")
+        if profile is None:
+            missing.append(f"Chưa cấu hình kết nối {label}")
+        elif not profile.enabled:
+            missing.append(f"Kết nối {profile.name} ({label}) đang tắt")
         elif not any(c.purpose == Purpose.READ.value for c in profile.credentials):
             missing.append(f"Kết nối {profile.name} ({label}) chưa có credential Read")
     if missing:

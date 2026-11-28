@@ -188,3 +188,31 @@ async def test_assign_claim_refused_and_endpoints_open_to_dry_jobs(env, client) 
         f"/api/playbook/jobs/{jid}",
     ):
         assert (await client.get(path)).status_code == 404, path
+
+
+async def test_split_roles_and_viewers(env, client) -> None:  # type: ignore[no-untyped-def]
+    """F10 is enforced for odd roles, not only the stock ones."""
+    admin = env
+    sup = await _sup(client)
+    jid = (await sup.post(URL, json={"request_id": "9101"})).json()["id"]
+    base = ["core.workflow.dry_run", "lifecycle.job.view"]
+    cases = {
+        "dr_noall": [*base, "lifecycle.job.execute"],  # no view_all
+        "dr_noexec": [*base, "lifecycle.job.view_all"],  # no execute
+        "dr_viewer": ["lifecycle.job.view", "lifecycle.job.view_all"],  # no dry_run
+    }
+    for code, perms in cases.items():
+        r = await admin.post("/api/core/roles", json={"code": code, "name": code, "permissions": perms})
+        assert r.status_code == 201, r.text
+        await _user(admin, code, f"{code}@test.local")
+        c = await client.login(f"{code}@test.local")
+        if code == "dr_viewer":
+            assert (await c.get(f"/api/core/jobs/{jid}")).status_code == 404
+        else:
+            assert (await c.post(URL, json={"request_id": "9102"})).status_code == 403, code
+    await client.login(OPER)
+    assert (
+        await client.post(f"/api/core/jobs/{jid}/cancel", json={"reason": "thử nghiệm"})
+    ).status_code == 404
+    start = await client.post(f"/api/core/jobs/{jid}/start", json={"version": 1})
+    assert start.status_code == 404
