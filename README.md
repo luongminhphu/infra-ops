@@ -21,7 +21,8 @@ công, nghỉ việc ISO) · Hệ thống. Manager và Supervisor (và Administr
 
 Tài liệu: [cài đặt Ubuntu + Docker](docs/install-ubuntu-docker.md) · [kiến trúc](docs/architecture.md) ·
 [thêm module](docs/adding-a-module.md) · [design system](docs/design-system.md) ·
-[đề xuất & quyết định từng phase](docs/phase-0-proposal.md)
+[đề xuất & quyết định từng phase](docs/phase-0-proposal.md) ·
+[cấu hình tạo/khoá tài khoản tự động](docs/huong-dan-cau-hinh-tai-khoan.md)
 
 ## Tính năng
 

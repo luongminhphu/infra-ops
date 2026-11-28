@@ -226,6 +226,8 @@ Mở `https://infraops.congty.local` và đăng nhập bằng tài khoản ở m
 từng tài khoản: `README.md` mục *Kết nối hệ thống*. Nên tạo kết nối loại **Test** trước, chạy thử Job trên
 request thử rồi mới chuyển sang Production.
 
+Xem tiếp: [cấu hình tạo/khoá tài khoản tự động (AD, Exchange, M365, BioStar, SDP)](huong-dan-cau-hinh-tai-khoan.md).
+
 ### 9.2 Người dùng, vai trò và module
 
 - **Hệ thống → Người dùng & quyền**: tạo tài khoản, gán Viewer / Operator / Supervisor / Manager.

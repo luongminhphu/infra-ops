@@ -365,7 +365,7 @@ function LevelDialog({ level, others, position, onClose, onSave, onRemove }: { l
           <legend className="mb-1 flex items-center gap-1 text-sm font-medium">
             License M365
             <HelpTip title="License M365">
-              <span className="block">Lấy SKU ID ở Microsoft 365 admin center → Billing → Licenses, hoặc nút Kiểm tra kết nối Microsoft Graph.</span>
+              <span className="block">Lấy SKU ID ở Microsoft 365 admin center → Billing → Licenses.</span>
               <span className="block">SKU là GUID, vd. 6fd2c87f-b296-42f0-b197-1e91e994b900. Tên hiển thị chỉ để dễ đọc.</span>
             </HelpTip>
           </legend>
