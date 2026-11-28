@@ -15,6 +15,7 @@ from typing import Any
 from ldap3.utils.dn import escape_rdn
 
 from app.core.connections.service import open_connection
+from app.core.connectors import dryrun
 from app.core.connectors.active_directory import AdClient, inside
 from app.core.connectors.base import Purpose
 from app.core.connectors.biostar import BioStarClient
@@ -352,6 +353,9 @@ async def ad_account(ctx: StepContext) -> StepOutcome:
                 if p.get("manager_dn"):
                     attrs["manager"] = p["manager_dn"]
                 cn = p.get("cn") or p["display_name"]
+                if dryrun.active() is not None and await c.get(ou) is None:
+                    # a real add would fail with noSuchObject; the dry run must not pretend it works
+                    return StepOutcome("failed", f"Không tìm thấy OU {ou} trên AD.", before_state=before)
                 if await c.get(f"CN={escape_rdn(cn)},{ou}"):
                     return StepOutcome(
                         "failed", f"Đã có đối tượng CN={cn} trong OU {ou} – chọn OU khác hoặc sửa trên AD."
@@ -360,6 +364,8 @@ async def ad_account(ctx: StepContext) -> StepOutcome:
                 await c.set_password_random(dn)
                 await c.modify(dn, {"pwdLastSet": 0})
                 await c.enable(dn)
+                if rec := dryrun.active():
+                    _assume_synced_user(rec, s, p)
         async with exchange(ctx, Purpose.WRITE) as x:
             if await x.get_remote_mailbox(upn) is None:
                 routing = f"{sam}@{s.remote_routing_domain}" if s.remote_routing_domain else None
@@ -383,6 +389,67 @@ async def ad_account(ctx: StepContext) -> StepOutcome:
     out = {"dn": dn, "sam": sam, "upn": upn, "employee_id": eid, "mailbox_enabled": True}
     created = "Đã có sẵn" if before["existing"] else "Đã tạo"
     return StepOutcome("done", f"{created} tài khoản {sam} và bật remote mailbox.", out, before_state=before)
+
+
+def _ad_wrote(
+    rec: dryrun.DryRunRecorder, op: str, dn: str, *, key: str | None = None, superior: str | None = None
+) -> bool:
+    """True when this Job's recorded AD writes include `op` on `dn` (modify: touching attribute `key`; modify_dn:
+    ending at `dn` under `superior`)."""
+    for e in rec.effects_for("active_directory"):
+        if e.op != op:
+            continue
+        if (
+            op == "modify"
+            and e.target.casefold() == dn.casefold()
+            and key in (e.payload.get("changes") or {})
+        ):
+            return True
+        if (
+            op == "modify_dn"
+            and f"{e.payload.get('new_rdn')},{e.payload.get('new_superior')}".casefold() == dn.casefold()
+        ):
+            return superior is None or str(e.payload.get("new_superior")).casefold() == superior.casefold()
+    return False
+
+
+def _assume_synced_user(rec: dryrun.DryRunRecorder, s: LifecycleSettings, p: dict[str, Any]) -> None:
+    """Dry run only: a new AD account is assumed to reach Entra (Entra Connect) and SDP (AD import)."""
+    eid, upn, name = str(p["employee_id"]), p["upn"], p["display_name"]
+    rec.assume(
+        "msgraph",
+        "POST /users",
+        "/users",
+        {
+            "id": rec.fake_guid("msgraph"),
+            "employeeId": eid,
+            "userPrincipalName": upn,
+            "mail": upn,
+            "displayName": name,
+            "accountEnabled": True,
+            "assignedLicenses": [],
+            "usageLocation": None,
+        },
+        "Giả định: Entra Connect đồng bộ tài khoản mới lên Entra.",
+    )
+    user: dict[str, Any] = {"id": rec.fake_number(), "name": name, "email_id": upn, "is_technician": False}
+    if p.get("title"):
+        user["job_title"] = p["title"]
+    if p.get("department"):
+        user["department"] = {"name": str(p["department"])}  # normalize.sdp_user reads department.name
+    cur = user
+    *parents, leaf = s.sdp_user_employee_id_field.split(".")
+    if any(dryrun.sanitize({k: "x"})[k] != "x" for k in [*parents, leaf]):
+        # recorder.sanitize would hide the employee id and the next find_users could never match it
+        rec.warn(
+            "sdp", f"Không mô phỏng được user SDP: tên trường Mã NV “{s.sdp_user_employee_id_field}” bị ẩn."
+        )
+    for part in parents:
+        cur = cur.setdefault(part, {})
+    cur[leaf] = eid
+    rec.assume(
+        "sdp", "POST /api/v3/users", "/api/v3/users", {"user": user}, "Giả định: SDP nhập người dùng từ AD."
+    )
 
 
 # ------------------------------------------------------------------ m365_license
@@ -464,6 +531,14 @@ async def m365_license(ctx: StepContext) -> StepOutcome:
                 if str(user.get("usageLocation") or "").upper() != s.usage_location.upper():
                     await g.set_usage_location(uid, s.usage_location.upper())
                 await g.assign_licenses(uid, [sku for sku, _ in missing])
+                if rec := dryrun.active():
+                    rec.assume(
+                        "msgraph",
+                        "provision_plan",
+                        f"/users/{uid}",
+                        {"service": "exchange"},
+                        "Giả định: Exchange Online tạo mailbox ngay sau khi gán license.",
+                    )
             user = await g.get_user(uid) or user
     except AppError:
         raise
@@ -726,6 +801,22 @@ async def account_disable(ctx: StepContext) -> StepOutcome:
                     ):  # best effort: the final revoke below is the one that counts
                         await g.revoke_sessions(entra_id)
                 cur = await g.get_user(entra_id)
+                # Assume the sync only when THIS Job disabled the account on AD; if it was already disabled
+                # before, the real run would wait as well (the engine then reports "chờ …").
+                if (
+                    cur is not None
+                    and cur.get("accountEnabled") is not False
+                    and (rec := dryrun.active())
+                    and _ad_wrote(rec, "modify", dn, key="userAccountControl")
+                ):
+                    rec.assume(
+                        "msgraph",
+                        f"PATCH /users/{entra_id}",
+                        f"/users/{entra_id}",
+                        {"accountEnabled": False},
+                        "Giả định: Entra Connect đồng bộ trạng thái vô hiệu lên Entra.",
+                    )
+                    cur = await g.get_user(entra_id)
                 if cur is not None and cur.get("accountEnabled") is not False:
                     return StepOutcome(
                         "waiting",
@@ -805,6 +896,15 @@ BAN_WARNING = "Chuyển vào Ban_Users: Entra sẽ xoá user, mailbox và licens
 async def schedule_release(ctx: StepContext, s: LifecycleSettings, dn: str, upn: str | None) -> date:
     """Create (once per request) the scheduled job that moves the account to Ban_Users when retention ends."""
     when = today_vn() + timedelta(days=s.mailbox_retention_days)
+    if rec := dryrun.active():  # a dry run never creates the child Job (it could not see this Job's effects)
+        rec.assume(
+            "lifecycle",
+            "schedule_job",
+            RELEASE_KEY,
+            {"workflow": RELEASE_KEY, "run_on": f"{when:%d/%m/%Y}"},
+            f"Khi chạy thật: tạo Job Thu hồi mailbox, chạy ngày {when:%d/%m/%Y}.",
+        )
+        return when
     key = f"lifecycle:mailbox_release:{ctx.params.get('request_id') or ctx.job.id}"
     keep = ("kind", "request_id", "request_display_id", "employee")
     job, new = await engine.create_job(
@@ -883,15 +983,27 @@ async def _move_ban(ctx: StepContext, *, final: bool) -> StepOutcome:
                         return StepOutcome(
                             "failed", f"Đã có tài khoản {new_rdn} trong {target} – xử lý thủ công."
                         )
+                if dryrun.active() is not None and await c.get(target) is None:
+                    return StepOutcome("failed", f"Không tìm thấy OU {target} trên AD.", before_state=before)
                 await c.move(dn, target, new_rdn)
                 dn = f"{new_rdn or rdn},{target}"
             if not keep and ent and not await g.deleted_user(ent["id"]):
-                return StepOutcome(
-                    "waiting",
-                    "Chờ Entra Connect xoá user khỏi Entra ID (OU Ban_Users ngoài phạm vi đồng bộ) …",
-                    before_state=before,
-                    retry_in_seconds=600,
-                )
+                # Assume the deletion only when THIS Job moved the account into Ban_Users; otherwise wait like a real run.
+                if (rec := dryrun.active()) and _ad_wrote(rec, "modify_dn", dn, superior=target):
+                    rec.assume(
+                        "msgraph",
+                        "deleted_user",
+                        ent["id"],
+                        {"deletedDateTime": today_vn().isoformat()},
+                        "Giả định: OU Ban_Users nằm ngoài phạm vi đồng bộ nên Entra xoá user.",
+                    )
+                else:
+                    return StepOutcome(
+                        "waiting",
+                        "Chờ Entra Connect xoá user khỏi Entra ID (OU Ban_Users ngoài phạm vi đồng bộ) …",
+                        before_state=before,
+                        retry_in_seconds=600,
+                    )
             release = await schedule_release(ctx, s, dn, upn) if keep else None
     except AppError:
         raise
@@ -947,6 +1059,8 @@ TRANSFER_WAIT = 3600  # seconds between checks while waiting for the effective d
 
 def not_yet_effective(iso: str | None) -> StepOutcome | None:
     """Transfer steps change access exactly on the effective date: waiting until then (None = go ahead)."""
+    if dryrun.active() is not None:  # a dry run never waits for the date
+        return None
     eff = date.fromisoformat(iso) if iso else None
     if eff and today_vn() < eff:
         return StepOutcome("waiting", f"Chờ ngày hiệu lực {eff:%d/%m/%Y}", retry_in_seconds=TRANSFER_WAIT)

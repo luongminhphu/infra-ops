@@ -218,6 +218,9 @@ manifest = ModuleManifest(
             "lifecycle.stocktake.view",
             NAV_WORK,
         ),
+        NavItem(
+            "Các lần chạy thử", "/lifecycle/dry-runs", "flask-conical", "core.workflow.dry_run", NAV_WORK
+        ),
         NavItem("Request RTR", "/lifecycle/requests", "ticket", RECON_VIEW, NAV_SOURCES),
         NavItem("Đồng bộ dữ liệu", "/lifecycle/sync", "refresh-cw", RECON_VIEW, NAV_SOURCES),
         # Configuration of the Jobs (steps, checklists): for checklist managers. Operators read each step's checklist in

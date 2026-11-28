@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import random
+from collections.abc import Callable
 from typing import Any
 
 import httpx
 
+from app.core.connectors import dryrun
 from app.core.logging import get_logger
 
 log = get_logger(__name__)
@@ -23,10 +25,38 @@ class ConnectorHttpError(Exception):
         self.hint = hint
 
 
+class DryRunBlocked(ConnectorHttpError, dryrun.DryRunBlocked):
+    pass
+
+
+def dry_run_recorder(ctx_dry_run: bool) -> dryrun.DryRunRecorder | None:
+    """Recorder for a write primitive: required in dry run, forbidden on a live connection (fail closed)."""
+    if ctx_dry_run:
+        return dryrun.require_recorder()
+    if dryrun.active() is not None:
+        raise DryRunBlocked("dry-run recorder active but connection is live")
+    return None
+
+
 def make_client(
-    base_url: str, *, verify: bool, timeout: float, headers: dict[str, str] | None = None
+    base_url: str,
+    *,
+    verify: bool,
+    timeout: float,
+    headers: dict[str, str] | None = None,
+    dry_run_reads: Callable[[str, str], bool] | None = None,
 ) -> httpx.AsyncClient:
+    """``dry_run_reads(method, path)`` set = dry-run backstop: any request it rejects never leaves the process."""
+    hooks: dict[str, list[Callable[..., Any]]] = {}
+    if dry_run_reads is not None:
+
+        async def _block(req: httpx.Request) -> None:
+            if not dry_run_reads(req.method, req.url.path):
+                raise DryRunBlocked(f"Chạy thử: chặn lệnh ghi {req.method} {req.url.path}")
+
+        hooks["request"] = [_block]
     return httpx.AsyncClient(
+        event_hooks=hooks,
         base_url=base_url.rstrip("/"),
         verify=verify,
         timeout=httpx.Timeout(timeout, connect=min(timeout, 10)),

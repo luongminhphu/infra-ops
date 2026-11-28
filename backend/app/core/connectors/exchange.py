@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
+from app.core.connectors import dryrun
 from app.core.connectors.base import (
     ConnectionContext,
     ConnectorType,
@@ -149,6 +150,13 @@ class ExchangeClient:
         await asyncio.to_thread(self._close)
 
     def _run(self, cmdlet: str, params: dict[str, Any]) -> list[dict[str, str]]:
+        if self.ctx.dry_run:
+            rec = dryrun.require_recorder()
+            if not cmdlet.startswith("Get-"):
+                rec.write("exchange", cmdlet, str(params.get("Identity", "")), params, {})
+                return []
+        elif dryrun.active() is not None:
+            raise dryrun.DryRunBlocked("dry-run active but connection is not a dry-run context")
         from pypsrp.powershell import PowerShell
 
         ps = PowerShell(self._pool)
@@ -172,13 +180,40 @@ class ExchangeClient:
             raise ExchangeError(f"Cmdlet không được phép: {cmdlet}")
         try:
             return await asyncio.to_thread(self._run, cmdlet, params)
-        except ExchangeError:
+        except (ExchangeError, dryrun.DryRunBlocked):
             raise
         except Exception as exc:
             log.warning("exchange_call_failed", cmdlet=cmdlet, error_type=type(exc).__name__)
             raise _friendly(exc) from None
 
+    # Dry-run read-your-writes: Enable-RemoteMailbox(Identity, RemoteRoutingAddress) -> get_remote_mailbox(identity)
+    # returns a fake mailbox (all values strings, like _props) without any Get; it matches the Identity written or,
+    # when that is the DN of a user this Job added in AD, the user's sAMAccountName / UPN / mail (the lifecycle step
+    # enables by DN but looks up by UPN). shortcut: an AD user NOT created by this Job has no such link - upgrade
+    # if a step enables a mailbox for an existing account and then looks it up by another identity.
+    def _fake_mailbox(self, identity: str) -> dict[str, str] | None:
+        want = identity.lower()
+        ad = {e.target.lower(): e.payload.get("attributes") or {} for e in dryrun.writes("active_directory", True) if e.op == "add"}  # fmt: skip
+        for e in dryrun.writes("exchange", self.ctx.dry_run):
+            if e.op != "Enable-RemoteMailbox":
+                continue
+            attrs = ad.get(e.target.lower(), {})
+            names = {e.target.lower(), *(str(attrs.get(k) or "").lower() for k in ("sAMAccountName", "userPrincipalName", "mail"))}  # fmt: skip
+            if want in names - {""}:
+                upn = str(attrs.get("userPrincipalName") or "")
+                return {
+                    "Identity": e.target,
+                    "Alias": str(attrs.get("sAMAccountName") or ""),
+                    "UserPrincipalName": upn,
+                    "PrimarySmtpAddress": str(attrs.get("mail") or upn),
+                    "RemoteRoutingAddress": str(e.payload.get("RemoteRoutingAddress") or ""),
+                    "RecipientTypeDetails": "RemoteUserMailbox",
+                }
+        return None
+
     async def get_remote_mailbox(self, identity: str) -> dict[str, str] | None:
+        if (fake := self._fake_mailbox(identity)) is not None:
+            return fake
         try:
             rows = await self.run("Get-RemoteMailbox", {"Identity": identity})
         except ExchangeNotFound:
@@ -195,6 +230,7 @@ class ExchangeClient:
 @register
 class ExchangeConnector(ConnectorType):
     system_type = "exchange"
+    dry_run_guarded = True
     display_name = "Microsoft Exchange (PowerShell từ xa)"
     description = "Tạo remote mailbox cho Microsoft 365 hybrid qua WinRM/PowerShell của Exchange nội bộ."
     icon = "mail"

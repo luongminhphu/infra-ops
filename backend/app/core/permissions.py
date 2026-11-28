@@ -12,3 +12,4 @@ RBAC_MANAGE = "core.rbac.manage"
 CHECKLIST_MANAGE = "core.workflow.checklist.manage"
 BRANDING_MANAGE = "core.branding.manage"
 NOTIFICATIONS_MANAGE = "core.notifications.manage"
+DRY_RUN_PERMISSION = "core.workflow.dry_run"  # declared in the manifest by the dry-run API (T-06a)

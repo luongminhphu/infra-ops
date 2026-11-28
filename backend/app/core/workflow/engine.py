@@ -9,7 +9,7 @@ external systems never happen inside an HTTP request. Each job is advanced under
 from __future__ import annotations
 
 import traceback
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -18,18 +18,22 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit.service import Actor, record
+from app.core.connectors import dryrun
 from app.core.errors import AppError, Conflict, NotFound, PermissionDenied, PersonalCredentialMissing
 from app.core.logging import correlation_id_var, get_logger
 from app.core.modules.registry import get_registry
+from app.core.permissions import DRY_RUN_PERMISSION
 from app.core.timeutil import today_vn
 from app.core.workflow.checklist import check_verification, snapshot, verifies
 from app.core.workflow.definitions import StepContext, StepDefinition, StepOutcome, WorkflowDefinition
-from app.core.workflow.models import Job, JobAssignment, JobEvent, JobStep
+from app.core.workflow.models import DryRunEffect, Job, JobAssignment, JobEvent, JobStep
 
 log = get_logger(__name__)
 PUMP_TASK_KEY = "core.workflow"
 ACTIVE = ("running", "waiting")
 FINISHED_STEP = ("done", "skipped")
+DRY_TAG = "[CHẠY THỬ] "
+DRY_MAX_WAITS = 3  # a dry-run step that still "waits" after this many runs cannot be simulated
 
 
 def now() -> datetime:
@@ -60,9 +64,73 @@ def event(
     actor: str | None = None,
     data: dict[str, Any] | None = None,
 ) -> None:
+    if job.dry_run:
+        message = DRY_TAG + message
     session.add(
         JobEvent(job_id=job.id, step_key=step, level=level, message=message[:4000], actor=actor, data=data)
     )
+
+
+def _lbl(job: Job, text: str) -> str:
+    return DRY_TAG + text if job.dry_run else text
+
+
+async def _call_step(
+    session: AsyncSession,
+    job: Job,
+    step_key: str,
+    fn: Callable[[StepContext], Awaitable[Any]],
+    ctx: StepContext,
+    *,
+    persist: bool = True,
+) -> Any:
+    """The only way the engine calls step code. A dry-run job runs it inside its recorder: earlier effects are
+    loaded (read-your-writes), new ones are saved in the caller's transaction (even when ``fn`` raises) unless
+    ``persist`` is False (preview). The caller holds the job row lock, so seq cannot collide."""
+    if not job.dry_run:
+        return await fn(ctx)
+    rows = await session.scalars(
+        select(DryRunEffect).where(DryRunEffect.job_id == job.id).order_by(DryRunEffect.seq)
+    )
+    rec = dryrun.DryRunRecorder(
+        job.id,
+        [
+            dryrun.Effect(
+                r.seq, r.step_key, r.system, r.op, r.target, r.payload, r.response, r.assumption, r.note
+            )
+            for r in rows
+        ],
+    )
+    rec.current_step = step_key
+    try:
+        with dryrun.use(rec):
+            return await fn(ctx)
+    finally:
+        if persist:
+            for e in rec.new_effects():
+                session.add(
+                    DryRunEffect(
+                        job_id=job.id,
+                        seq=e.seq,
+                        step_key=e.step_key,
+                        system=e.system,
+                        op=e.op,
+                        target=e.target,
+                        payload=e.payload,
+                        response=e.response,
+                        assumption=e.assumption,
+                        note=e.note,
+                    )
+                )
+
+
+def _auto_verify(session: AsyncSession, job: Job, step: JobStep) -> None:
+    """Dry run: tick the step's checklist itself; nobody is asked for evidence."""
+    step.status = "done"
+    step.checklist = [{**i, "checked": True} for i in step.checklist or []]
+    step.verified_by = "chạy thử"
+    step.verified_at = now()
+    event(session, job, f"Tự xác minh “{step.title}”.", step=step.key)
 
 
 def outputs_of(job: Job) -> dict[str, dict[str, Any]]:
@@ -80,13 +148,28 @@ async def create_job(
     subject_label: str,
     external_ref: str | None,
     idempotency_key: str | None = None,
+    dry_run: bool | None = None,
 ) -> tuple[Job, bool]:
-    """Create a draft job, or return the existing one for the same idempotency key (default: always new)."""
+    """Create a draft job, or return the existing one for the same idempotency key (default: always new).
+    Created inside a dry-run step (recorder active) the job is a dry run too, keyed under the parent job."""
+    rec = dryrun.active()
+    if dry_run is None:
+        dry_run = rec is not None
+    if rec is not None and not dry_run:
+        raise AppError("Chạy thử không được tạo Job thật.", code="dry_run_real_job")
+    module_id, wf = workflow_or_404(workflow_key)
+    if dry_run and not wf.dry_run_supported:
+        raise AppError(f"Quy trình “{wf.title}” chưa hỗ trợ chạy thử.", code="dry_run_unsupported_workflow")
     if idempotency_key is None:
         idempotency_key = f"{workflow_key}:{uuid4()}"
-    module_id, wf = workflow_or_404(workflow_key)
-    existing = await session.scalar(select(Job).where(Job.idempotency_key == idempotency_key))
+    if dry_run:  # never share a key with a real job (a dry run outside a recorder gets a private one)
+        idempotency_key = f"dryrun:{rec.job_id if rec else uuid4()}:{idempotency_key}"
+    existing = await session.scalar(
+        select(Job).where(Job.idempotency_key == idempotency_key).execution_options(include_dry_run=True)
+    )
     if existing is not None:
+        if existing.dry_run != dry_run:
+            raise Conflict("Khoá idempotency đã dùng cho Job khác loại.", code="dry_run_conflict")
         return existing, False
     job = Job(
         workflow_key=wf.key,
@@ -96,6 +179,7 @@ async def create_job(
         subject_label=subject_label[:256],
         external_ref=external_ref,
         idempotency_key=idempotency_key,
+        dry_run=dry_run,
         params=params,
         created_by=actor.upn or "system",
         steps=[],
@@ -127,18 +211,43 @@ async def create_job(
         action="workflow.job_created",
         target_type="job",
         target_id=str(job.id),
-        target_label=f"{wf.title} – {subject_label}",
+        target_label=f"{DRY_TAG}{wf.title} – {subject_label}" if dry_run else f"{wf.title} – {subject_label}",
         after={"workflow": wf.key, "subject": subject_key, "external_ref": external_ref},
     )
     return job, True
 
 
-async def get_job(session: AsyncSession, job_id: Any, *, for_update: bool = False) -> Job:
+async def get_job(
+    session: AsyncSession, job_id: Any, *, for_update: bool = False, include_dry_run: bool = False
+) -> Job:
+    """Fail closed: a dry-run job is NotFound unless the caller opts in (it must then check the permission).
+    Caveat: the loader criteria only filters SQL. A dry-run job already in this session's identity map (created
+    or loaded with include_dry_run in the same session) is returned as is, so open it in a fresh session."""
     # populate_existing: a locked re-read must not keep stale attributes from the identity map.
-    job = await session.get(Job, job_id, with_for_update=for_update, populate_existing=for_update)
+    job = await session.get(
+        Job,
+        job_id,
+        with_for_update=for_update,
+        populate_existing=for_update,
+        execution_options={"include_dry_run": include_dry_run},
+    )
     if job is None:
         raise NotFound("Không tìm thấy Job.")
     return job
+
+
+async def get_job_for(
+    session: AsyncSession, user_permissions: set[str], job_id: Any, *, for_update: bool = False
+) -> Job:
+    """get_job for endpoints that also serve dry-run jobs: they are visible only with ``core.workflow.dry_run``."""
+    return await get_job(
+        session, job_id, for_update=for_update, include_dry_run=DRY_RUN_PERMISSION in user_permissions
+    )
+
+
+def job_label(job: Job, text: str) -> str:
+    """Audit target_label for a job: tagged when it is a dry run."""
+    return _lbl(job, text)
 
 
 def need(user_perms: set[str], code: str) -> None:
@@ -165,7 +274,7 @@ async def start_job(session: AsyncSession, actor: Actor, job: Job, scheduled_for
     if wf.verify_steps:
         await snapshot(session, job, wf)
     job.started_by = actor.upn
-    if scheduled_for and scheduled_for > today_vn():
+    if scheduled_for and scheduled_for > today_vn() and not job.dry_run:  # a dry run starts right away
         job.status = "scheduled"
         job.scheduled_for = scheduled_for
         msg = f"Đã lên lịch chạy ngày {scheduled_for:%d/%m/%Y}."
@@ -183,7 +292,7 @@ async def start_job(session: AsyncSession, actor: Actor, job: Job, scheduled_for
         action="workflow.job_started",
         target_type="job",
         target_id=str(job.id),
-        target_label=job.subject_label,
+        target_label=_lbl(job, job.subject_label),
         after={
             "status": job.status,
             "scheduled_for": job.scheduled_for.isoformat() if job.scheduled_for else None,
@@ -227,7 +336,7 @@ async def confirm_step(session: AsyncSession, actor: Actor, job: Job, key: str, 
         action="workflow.step_confirmed",
         target_type="job",
         target_id=str(job.id),
-        target_label=f"{job.subject_label} – {step.title}",
+        target_label=_lbl(job, f"{job.subject_label} – {step.title}"),
     )
     return step
 
@@ -248,13 +357,19 @@ async def complete_manual(
         raise Conflict("Hoàn tất các bước trước đó trước.", code="earlier_steps_open")
     ctx = StepContext(session=session, job=job, step=step, actor=actor, outputs=outputs_of(job), input=data)
     try:
-        outcome = await definition.run(ctx) if definition.run else StepOutcome("done", "Đã xác nhận.")
-    except AppError as exc:
+        outcome = (
+            await _call_step(session, job, key, definition.run, ctx)
+            if definition.run
+            else StepOutcome("done", "Đã xác nhận.")
+        )
+    except (
+        AppError
+    ) as exc:  # dry run: effects of this unfinished attempt are dropped with the request (intended)
         raise AppError(exc.message, code="manual_incomplete", details=exc.details) from exc
     if outcome.status != "done":
         raise AppError(outcome.message or "Chưa hoàn tất được bước này.", code="manual_incomplete")
     _apply(step, outcome, actor.upn)
-    if verifies(job):
+    if verifies(job) and not job.dry_run:
         step.status = "verify"
     _resume(job)
     touch(job)
@@ -266,9 +381,11 @@ async def complete_manual(
         action="workflow.step_completed",
         target_type="job",
         target_id=str(job.id),
-        target_label=f"{job.subject_label} – {step.title}",
+        target_label=_lbl(job, f"{job.subject_label} – {step.title}"),
         after=outcome.output or None,
     )
+    if verifies(job) and job.dry_run:
+        _auto_verify(session, job, step)
     return step
 
 
@@ -315,7 +432,7 @@ async def set_assignee(
         action="workflow.job_assigned",
         target_type="job",
         target_id=str(job.id),
-        target_label=job.subject_label,
+        target_label=_lbl(job, job.subject_label),
         before={"assignee": before},
         after={"assignee": name, "source": source},
         message=reason or None,
@@ -358,7 +475,7 @@ async def verify_step(
             result="failure",
             target_type="job",
             target_id=str(job.id),
-            target_label=label,
+            target_label=_lbl(job, label),
             message=note[:1000],
         )
         return step
@@ -377,7 +494,7 @@ async def verify_step(
         action="workflow.step_verified",
         target_type="job",
         target_id=str(job.id),
-        target_label=label,
+        target_label=_lbl(job, label),
         after={
             "checked": [i["text"] for i in step.checklist],
             "evidence": [e.filename or e.url or e.kind for e in job.evidence if e.step_key == key],
@@ -392,6 +509,8 @@ async def retry_step(session: AsyncSession, actor: Actor, job: Job, key: str) ->
     if step.status != "failed":
         raise Conflict("Chỉ chạy lại bước đang lỗi.", code="not_failed")
     step.status = "pending"
+    if job.dry_run:
+        step.attempts = 0  # the waiting limit counts per retry, not cumulatively
     step.next_run_at = now()
     step.waiting_since = None
     _resume(job)
@@ -404,7 +523,7 @@ async def retry_step(session: AsyncSession, actor: Actor, job: Job, key: str) ->
         action="workflow.step_retried",
         target_type="job",
         target_id=str(job.id),
-        target_label=f"{job.subject_label} – {step.title}",
+        target_label=_lbl(job, f"{job.subject_label} – {step.title}"),
     )
     return step
 
@@ -429,7 +548,7 @@ async def reprepare_step(session: AsyncSession, actor: Actor, job: Job, key: str
         action="workflow.step_reprepared",
         target_type="job",
         target_id=str(job.id),
-        target_label=f"{job.subject_label} – {step.title}",
+        target_label=_lbl(job, f"{job.subject_label} – {step.title}"),
     )
     return step
 
@@ -459,7 +578,7 @@ async def skip_step(session: AsyncSession, actor: Actor, job: Job, key: str, rea
         action="workflow.step_skipped",
         target_type="job",
         target_id=str(job.id),
-        target_label=f"{job.subject_label} – {step.title}",
+        target_label=_lbl(job, f"{job.subject_label} – {step.title}"),
         after={"reason": reason},
     )
     return step
@@ -481,7 +600,7 @@ async def cancel_job(session: AsyncSession, actor: Actor, job: Job, reason: str)
         action="workflow.job_cancelled",
         target_type="job",
         target_id=str(job.id),
-        target_label=job.subject_label,
+        target_label=_lbl(job, job.subject_label),
         before={"status": before},
         after={"reason": reason},
     )
@@ -505,6 +624,8 @@ def steps_with_work(job: Job) -> list[str]:
 async def reopen_job(session: AsyncSession, actor: Actor, job: Job, reason: str) -> Job:
     """Bring a cancelled job back to draft when none of its steps did anything (no step finished, none wrote to
     an external system): the case is handed back as not done. Anything else must be redone as a new job."""
+    if job.dry_run:
+        raise Conflict("Không mở lại Job chạy thử; tạo lần chạy thử mới.", code="dry_run_reopen")
     if job.status != "cancelled":
         raise Conflict("Chỉ mở lại được Job đã huỷ.", code="not_cancelled")
     touched = steps_with_work(job)
@@ -531,7 +652,7 @@ async def reopen_job(session: AsyncSession, actor: Actor, job: Job, reason: str)
         action="workflow.job_reopened",
         target_type="job",
         target_id=str(job.id),
-        target_label=job.subject_label,
+        target_label=_lbl(job, job.subject_label),
         before={"status": "cancelled"},
         after={"status": "draft", "reason": reason},
     )
@@ -562,7 +683,7 @@ async def override_close(session: AsyncSession, actor: Actor, job: Job, reason: 
         action="workflow.job_override_closed",
         target_type="job",
         target_id=str(job.id),
-        target_label=job.subject_label,
+        target_label=_lbl(job, job.subject_label),
         before={"status": before, "open_steps": open_steps},
         after={"reason": reason},
     )
@@ -582,8 +703,13 @@ async def preview(session: AsyncSession, actor: Actor, job: Job) -> list[dict[st
             lines = [step.message or "Đã hoàn tất."]
         elif d.preview is not None:
             try:
-                lines = await d.preview(
-                    StepContext(session=session, job=job, step=step, actor=actor, outputs=outputs)
+                lines = await _call_step(
+                    session,
+                    job,
+                    step.key,
+                    d.preview,
+                    StepContext(session=session, job=job, step=step, actor=actor, outputs=outputs),
+                    persist=False,
                 )
             except AppError as exc:
                 error = exc.message
@@ -661,7 +787,7 @@ async def advance(session: AsyncSession, job: Job, worker_actor: Actor) -> None:
                 step.waiting_since = now()
                 if definition.prepare is not None:
                     try:
-                        prep = await definition.prepare(ctx)
+                        prep = await _call_step(session, job, step.key, definition.prepare, ctx)
                         _apply(step, StepOutcome("waiting", prep.message, prep.output), None)
                     except AppError as exc:
                         step.message = f"Không chuẩn bị được dữ liệu: {exc.message}"
@@ -682,7 +808,7 @@ async def advance(session: AsyncSession, job: Job, worker_actor: Actor) -> None:
                 event(session, job, f"Chờ xác nhận trước khi chạy “{step.title}”.", step=step.key)
             job.status = "waiting"
             return
-        if step.next_run_at and step.next_run_at > now():
+        if step.next_run_at and step.next_run_at > now() and not job.dry_run:
             job.status = "waiting"
             return
         # Run the automatic step.
@@ -692,7 +818,7 @@ async def advance(session: AsyncSession, job: Job, worker_actor: Actor) -> None:
         await session.flush()
         try:
             assert definition.run is not None
-            outcome = await definition.run(ctx)
+            outcome = await _call_step(session, job, step.key, definition.run, ctx)
         except PersonalCredentialMissing as exc:
             # Not a failure: the responsible person enters their own key, the step runs on its next check.
             outcome = StepOutcome("waiting", exc.message, retry_in_seconds=120)
@@ -710,11 +836,18 @@ async def advance(session: AsyncSession, job: Job, worker_actor: Actor) -> None:
             outcome = StepOutcome(
                 "failed", f"Lỗi không mong đợi khi chạy bước (mã tham chiếu: {ref}). Xem nhật ký hệ thống."
             )
+        if outcome.status == "waiting" and job.dry_run and step.attempts >= DRY_MAX_WAITS:
+            outcome = StepOutcome(
+                "failed",
+                f"Khi chạy thật sẽ phải chờ: {outcome.message} (chạy thử dừng tại đây).",
+                outcome.output,
+                outcome.before_state,
+            )
         if outcome.status == "waiting":
             _apply(step, outcome, None)
             step.status = "waiting"
             step.waiting_since = step.waiting_since or now()
-            step.next_run_at = now() + timedelta(seconds=outcome.retry_in_seconds)
+            step.next_run_at = now() + timedelta(seconds=0 if job.dry_run else outcome.retry_in_seconds)
             timeout = definition.wait_timeout_seconds
             if timeout and step.waiting_since + timedelta(seconds=timeout) < now():
                 step.status = "failed"
@@ -739,7 +872,7 @@ async def advance(session: AsyncSession, job: Job, worker_actor: Actor) -> None:
                 result="failure",
                 target_type="job",
                 target_id=str(job.id),
-                target_label=f"{job.subject_label} – {step.title}",
+                target_label=_lbl(job, f"{job.subject_label} – {step.title}"),
                 message=outcome.message[:1000],
             )
             job.status = "failed"
@@ -755,11 +888,14 @@ async def advance(session: AsyncSession, job: Job, worker_actor: Actor) -> None:
                 system_type=",".join(definition.writes),
                 target_type="job",
                 target_id=str(job.id),
-                target_label=f"{job.subject_label} – {step.title}",
+                target_label=_lbl(job, f"{job.subject_label} – {step.title}"),
                 before=step.before_state,  # merged first-seen state, not just the last run
                 after=outcome.output or None,
-                message=outcome.message[:1000],
+                message=(f"{DRY_TAG}sẽ: " if job.dry_run else "") + outcome.message[:1000],
             )
+        if verifies(job) and job.dry_run:
+            _auto_verify(session, job, step)
+            continue
         if verifies(job):
             step.status = "verify"
             event(session, job, f"Chờ kiểm tra và xác nhận “{step.title}”.", step=step.key)
@@ -784,6 +920,7 @@ async def pump(session: AsyncSession) -> dict[str, Any]:
             )
             # No LIMIT: jobs waiting on people never change, so a capped oldest-first page starves new ones.
             .order_by(Job.updated_at)
+            .execution_options(include_dry_run=True)
         )
     ).all()
     waiting = [r.id for r in rows if r.status == "waiting"]
@@ -798,7 +935,9 @@ async def pump(session: AsyncSession) -> dict[str, Any]:
                 JobStep.requires_confirm,
                 JobStep.confirmed_at,
                 JobStep.next_run_at,
-            ).where(JobStep.job_id.in_(select(Job.id).where(Job.status == "waiting")))
+            )
+            .where(JobStep.job_id.in_(select(Job.id).where(Job.status == "waiting")))
+            .execution_options(include_dry_run=True)
         )
         for r in step_rows:
             steps.setdefault(r.job_id, []).append(r)
@@ -809,7 +948,7 @@ async def pump(session: AsyncSession) -> dict[str, Any]:
             select(Job)
             .where(Job.id == job_id)
             .with_for_update(skip_locked=True)
-            .execution_options(populate_existing=True)
+            .execution_options(populate_existing=True, include_dry_run=True)
         )
         if job is None:
             continue

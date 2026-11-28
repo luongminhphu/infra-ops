@@ -56,6 +56,7 @@ interface Values {
   device_tiers: DeviceTier[];
   allocation_past_days: number;
   microsoft_enabled: boolean;
+  dry_run_enabled: boolean;
   exchange_profile_id: string | null;
   ad_profile_id: string | null;
   graph_profile_id: string | null;
@@ -344,6 +345,12 @@ export function SettingsPage() {
           description="Tài khoản AD, mailbox Exchange và license Microsoft 365 cho Job onboard / offboard. License và Office tools sửa theo từng cấp bậc trong ma trận bên dưới."
         >
           <Switch label="Bật tích hợp Microsoft" checked={v.microsoft_enabled} onChange={(x) => set("microsoft_enabled", x)} />
+          <div className="mt-4 flex items-center gap-1">
+            <Switch label="Cho phép chạy thử" description="Manager / Supervisor chạy thử Job trên dữ liệu thật mà không ghi gì ra hệ thống." checked={v.dry_run_enabled} onChange={(x) => set("dry_run_enabled", x)} />
+            <HelpTip title="Chạy thử">
+              <span className="block">Chỉ bật sau khi mọi máy chủ (api, worker) đã cập nhật phiên bản có chạy thử. Trước khi hạ phiên bản: tắt, rồi huỷ hết lần chạy thử.</span>
+            </HelpTip>
+          </div>
           <div className="mt-4 grid gap-4 sm:grid-cols-3">
             {msProfile("Kết nối Exchange", "exchange_profile_id", "exchange")}
             {msProfile("Kết nối Active Directory", "ad_profile_id", "active_directory")}

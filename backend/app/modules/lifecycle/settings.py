@@ -413,6 +413,9 @@ class LifecycleSettings(BaseModel):
 
     # Microsoft (Entra / AD / Exchange): off until an admin enables it. None profile = first enabled of that type.
     microsoft_enabled: bool = False
+    # Phase 79: dry runs stay off until every server runs the version that knows them (an old worker would run a
+    # dry-run job for real). Turn it on after the rollout.
+    dry_run_enabled: bool = False
     exchange_profile_id: uuid.UUID | None = None
     ad_profile_id: uuid.UUID | None = None
     graph_profile_id: uuid.UUID | None = None

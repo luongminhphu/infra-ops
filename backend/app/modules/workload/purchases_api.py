@@ -594,7 +594,7 @@ _USED_SERIAL = text(
     WHERE p.id <> :pid AND lower(u->>'serial') = ANY(:serials)
     UNION ALL
     SELECT u->>'serial' FROM core_job j, jsonb_array_elements(j.params->'units') u
-    WHERE j.workflow_key = 'workload.receive' AND j.status <> 'cancelled'
+    WHERE j.workflow_key = 'workload.receive' AND j.status <> 'cancelled' AND NOT j.dry_run
       AND j.external_ref <> :ref AND lower(u->>'serial') = ANY(:serials)
     LIMIT 1
     """

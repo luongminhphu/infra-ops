@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.connections.models import ConnectionProfile, Credential, UserCredential
+from app.core.connectors import dryrun
 from app.core.connectors.base import AUTH_TYPES, AuthTypeSpec, ConnectionContext, ConnectorType, Purpose
 from app.core.connectors.registry import get_connector
 from app.core.errors import AppError, CapabilityUnavailable, NotFound, PersonalCredentialMissing
@@ -139,14 +140,28 @@ def apply_credential(
 
 def build_context(profile: ConnectionProfile, purpose: Purpose, timeout: float) -> ConnectionContext:
     connector = connector_or_404(profile.system_type)
-    cred = next((c for c in profile.credentials if c.purpose == purpose.value), None)
-    if cred is None:
+    recorder = dryrun.active()
+    # Dry run: a WRITE context carries the Read credential; the Write credential is never decrypted.
+    source = Purpose.READ if recorder is not None and purpose == Purpose.WRITE else purpose
+    if recorder is not None and not connector.dry_run_guarded:
         raise CapabilityUnavailable(
-            f"Kết nối “{profile.name}” chưa có credential {PURPOSE_LABEL[purpose.value]}.",
-            details={"profile_id": str(profile.id), "purpose": purpose.value},
+            f"Hệ thống “{profile.system_type}” chưa hỗ trợ chạy thử.", code="dry_run_unsupported"
+        )
+    if recorder is not None and purpose == Purpose.WRITE:
+        if not any(c.purpose == Purpose.WRITE.value for c in profile.credentials):
+            recorder.warn(
+                profile.system_type,
+                f"Khi chạy thật: kết nối “{profile.name}” chưa có thông tin đăng nhập quyền ghi.",
+            )
+    cred = next((c for c in profile.credentials if c.purpose == source.value), None)
+    if cred is None:
+        extra = " (cần credential Read để chạy thử)" if recorder is not None else ""
+        raise CapabilityUnavailable(
+            f"Kết nối “{profile.name}” chưa có credential {PURPOSE_LABEL[source.value]}{extra}.",
+            details={"profile_id": str(profile.id), "purpose": source.value},
         )
     secrets = get_keyring().decrypt_json(
-        Encrypted(cred.key_version, cred.ciphertext), credential_aad(profile.id, purpose.value)
+        Encrypted(cred.key_version, cred.ciphertext), credential_aad(profile.id, source.value)
     )
     return ConnectionContext(
         base_url=profile.base_url,
@@ -156,6 +171,7 @@ def build_context(profile: ConnectionProfile, purpose: Purpose, timeout: float) 
         public=dict(cred.public),
         secrets=secrets,
         timeout=timeout,
+        dry_run=recorder is not None,
     )
 
 
@@ -215,6 +231,23 @@ async def personal_context(
         if isinstance(user, uuid.UUID)
         else session.scalar(select(User).where(User.upn == user.lower()))
     )
+    recorder = dryrun.active()
+    if recorder is not None:  # dry run: check the key exists, never decrypt it; shared Read stands in
+        if who is None:
+            recorder.warn(
+                profile.system_type,
+                f"Khi chạy thật: không xác định được người chịu trách nhiệm cho kết nối “{profile.name}”; bước sẽ chờ.",
+            )
+        elif not await session.scalar(
+            select(UserCredential.id).where(
+                UserCredential.user_id == who.id, UserCredential.profile_id == profile.id
+            )
+        ):
+            recorder.warn(
+                profile.system_type,
+                f"Khi chạy thật: {who.display_name or who.upn} chưa nhập Khoá API cá nhân cho “{profile.name}”; bước sẽ chờ.",
+            )
+        return build_context(profile, purpose, call_timeout)
     if who is None:
         raise PersonalCredentialMissing(
             f"Không xác định được người chịu trách nhiệm để dùng API key cá nhân cho kết nối “{profile.name}”."

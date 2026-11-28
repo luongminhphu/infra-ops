@@ -8,7 +8,7 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel, Field
 
-from app.core.connectors import http
+from app.core.connectors import dryrun, http
 from app.core.connectors.base import (
     ConnectionContext,
     ConnectorType,
@@ -56,6 +56,18 @@ class SdpError(http.ConnectorHttpError):
     pass
 
 
+def _field(obj: dict[str, Any], dotted: str) -> Any:
+    cur: Any = obj
+    for part in dotted.split("."):
+        cur = cur.get(part) if isinstance(cur, dict) else None
+    return cur
+
+
+def _matches(obj: dict[str, Any], dotted: str, value: str) -> bool:
+    cur = _field(obj, dotted)
+    return cur is not None and str(cur).casefold() == str(value).casefold()
+
+
 class SdpClient:
     """Thin API v3 client shared by connection tests and module adapters."""
 
@@ -63,7 +75,11 @@ class SdpClient:
         self.ctx = ctx
         self.config: SdpConfig = ctx.config  # type: ignore[assignment]
         self._client = http.make_client(
-            ctx.base_url, verify=self.config.verify_tls, timeout=ctx.timeout, headers={"Accept": ACCEPT_V3}
+            ctx.base_url,
+            verify=self.config.verify_tls,
+            timeout=ctx.timeout,
+            headers={"Accept": ACCEPT_V3},
+            dry_run_reads=(lambda m, p: m == "GET") if ctx.dry_run else None,
         )
         self._access_token: str | None = None
 
@@ -166,6 +182,17 @@ class SdpClient:
 
     async def write(self, method: str, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         """API v3 write: the JSON body goes in the ``input_data`` form field. Not retried (avoid duplicates)."""
+        if rec := http.dry_run_recorder(self.ctx.dry_run):
+            root = next(iter(payload), "")
+            body = payload.get(root)
+            obj = dict(body) if isinstance(body, dict) else {}
+            last = path.rstrip("/").rsplit("/", 1)[-1]
+            if method == "POST":
+                obj["id"] = rec.fake_number()
+            elif last.isdigit():
+                obj["id"] = last
+            fake = {root: obj, "response_status": {"status_code": 2000, "status": "success"}}
+            return rec.write("sdp", f"{method} {path}", path, payload, fake)
         resp = await http.request(
             self._client,
             method,
@@ -176,36 +203,111 @@ class SdpClient:
         )
         return self._parse(resp)
 
+    # -- dry-run read-your-writes overlay ------------------------------------------------
+    # Only when ctx.dry_run: a read returns the real data with this Job's recorded writes applied, in seq order
+    # (a plain dict.update per write: the new value replaces the old one, no deep merge). Write -> read affected:
+    #   create_asset(asset)             -> get_asset(fake id) returns the fake asset, no GET (the id is fake);
+    #                                      find_assets(field, value) adds it when the field equals value;
+    #                                      assets_of_user(user) adds it when its user.id is that user
+    #   update_asset / set_asset_state  -> get_asset(id) with state/user replaced; assets_of_user(user) drops an
+    #                                      asset moved away and adds one moved to the user (read with a GET by id);
+    #                                      find_assets drops a hit whose searched field was patched and no longer
+    #                                      matches. shortcut: an asset patched INTO a find_assets match is not
+    #                                      added (only assets_of_user does that); upgrade if a step needs it.
+    #   add_note(request, html)         -> request_notes(request) gets the fake note (description, id)
+    #   post_file(path, ...)            -> request_attachments(request) gets {id, name} when path is under
+    #                                      /requests/<id>/
+    #   set_request_status / _technician-> get_request(id) with status / technician replaced
+    def _sdp_writes(self) -> list[tuple[str, list[str], dict[str, Any], dict[str, Any], dryrun.Effect]]:
+        out = []
+        for e in dryrun.writes("sdp", self.ctx.dry_run):
+            method, _, path = e.op.partition(" ")
+            seg = path.strip("/").split("/")[2:]  # after api/v3
+            root = next(iter(e.payload), "")
+            body = e.payload.get(root)
+            out.append((method, seg, body if isinstance(body, dict) else {}, e.response, e))
+        return out
+
+    def _asset_overlay(self) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+        created: dict[str, dict[str, Any]] = {}
+        patch: dict[str, dict[str, Any]] = {}
+        for method, seg, body, response, _ in self._sdp_writes():
+            if seg[:1] != ["assets"]:
+                continue
+            if method == "POST" and len(seg) == 1:
+                asset = dict(response.get("asset") or {})
+                created[str(asset.get("id"))] = asset
+            elif method == "PUT" and len(seg) == 2:
+                (created[seg[1]] if seg[1] in created else patch.setdefault(seg[1], {})).update(body)
+        return created, patch
+
     # -- typed helpers used by workflows ------------------------------------------------
     async def get_request(self, request_id: str) -> dict[str, Any]:
-        return (await self.get(f"/api/v3/requests/{request_id}")).get("request") or {}
+        request = (await self.get(f"/api/v3/requests/{request_id}")).get("request") or {}
+        for method, seg, body, _, _ in self._sdp_writes():
+            if method == "PUT" and seg == ["requests", str(request_id)]:
+                request.update(body)
+        return request
 
     async def get_asset(self, asset_id: str) -> dict[str, Any]:
-        return (await self.get(f"/api/v3/assets/{asset_id}")).get("asset") or {}
+        created, patch = self._asset_overlay()
+        if str(asset_id) in created:
+            return dict(created[str(asset_id)])
+        asset = (await self.get(f"/api/v3/assets/{asset_id}")).get("asset") or {}
+        return {**asset, **patch.get(str(asset_id), {})}
 
     async def find_users(self, field: str, value: str) -> list[dict[str, Any]]:
-        return await self.list_all(
+        rows = await self.list_all(
             "/api/v3/users",
             "users",
             search_criteria={"field": field, "condition": "is", "value": value},
             max_rows=20,
         )
+        # Users the dry run assumes SDP imported from AD (recorder.assume, op "POST /api/v3/users").
+        fake = [
+            u
+            for e in dryrun.writes("sdp", self.ctx.dry_run)
+            if e.assumption and e.op == "POST /api/v3/users" and isinstance(u := e.payload.get("user"), dict)
+        ]
+        fake = [u for u in fake if _matches(u, field, value)]
+        if rows and fake and (rec := dryrun.active()):
+            # Re-hire: SDP already has a user with this id. Never add a second (fake) one; the real AD import may
+            # or may not merge them, which a dry run cannot tell.
+            rec.warn("sdp", "SDP đã có user cùng Mã NV – khi chạy thật kiểm tra AD import có gộp không.")
+            fake = []
+        return rows + fake
 
     async def assets_of_user(self, user_id: str) -> list[dict[str, Any]]:
-        return await self.list_all(
+        rows = await self.list_all(
             "/api/v3/assets",
             "assets",
             search_criteria={"field": "user.id", "condition": "is", "value": user_id},
             max_rows=200,
         )
+        created, patch = self._asset_overlay()
+        if not created and not patch:
+            return rows
+        by_id = {str(a.get("id")): {**a, **patch.get(str(a.get("id")), {})} for a in rows}
+        for aid, p in patch.items():
+            if aid not in by_id and str((p.get("user") or {}).get("id")) == str(user_id):
+                by_id[aid] = await self.get_asset(aid)
+        return [a for a in [*by_id.values(), *created.values()] if _matches(a, "user.id", user_id)]
 
     async def find_assets(self, field: str, value: str) -> list[dict[str, Any]]:
-        return await self.list_all(
+        rows = await self.list_all(
             "/api/v3/assets",
             "assets",
             search_criteria={"field": field, "condition": "is", "value": value},
             max_rows=20,
         )
+        created, patch = self._asset_overlay()
+        out = []
+        for a in rows:
+            p = patch.get(str(a.get("id")), {})
+            merged = {**a, **p}
+            if field.split(".")[0] not in p or _matches(merged, field, value):
+                out.append(merged)
+        return [*out, *(a for a in created.values() if _matches(a, field, value))]
 
     async def create_asset(self, asset: dict[str, Any]) -> dict[str, Any]:
         return (await self.write("POST", "/api/v3/assets", {"asset": asset})).get("asset") or {}
@@ -229,10 +331,26 @@ class SdpClient:
         return await self.write("POST", f"/api/v3/requests/{request_id}/notes", {"note": note})
 
     async def request_notes(self, request_id: str) -> list[dict[str, Any]]:
-        return await self.list_all(f"/api/v3/requests/{request_id}/notes", "notes", max_rows=500)
+        rows = await self.list_all(f"/api/v3/requests/{request_id}/notes", "notes", max_rows=500)
+        fake = [
+            r["note"]
+            for m, seg, _, r, _ in self._sdp_writes()
+            if m == "POST"
+            and seg == ["requests", str(request_id), "notes"]
+            and isinstance(r.get("note"), dict)
+        ]
+        return [*rows, *fake]
 
     async def request_attachments(self, request_id: str) -> list[dict[str, Any]]:
-        return await self.list_all(f"/api/v3/requests/{request_id}/attachments", "attachments", max_rows=500)
+        rows = await self.list_all(f"/api/v3/requests/{request_id}/attachments", "attachments", max_rows=500)
+        marker = f"/requests/{request_id}/"
+        fake = [
+            f
+            for *_, e in self._sdp_writes()
+            if "filename" in e.payload and marker in e.target + "/"
+            for f in e.response.get("files") or []
+        ]
+        return [*rows, *fake]
 
     async def set_request_status(self, request_id: str, status: str) -> dict[str, Any]:
         return await self.write(
@@ -246,6 +364,10 @@ class SdpClient:
 
     async def post_file(self, path: str, field: str, filename: str, data: bytes, mime: str) -> dict[str, Any]:
         """Multipart upload (e.g. request attachments). Never retried on failure to avoid duplicates."""
+        if rec := http.dry_run_recorder(self.ctx.dry_run):
+            payload = {"field": field, "filename": filename, "mime": mime, "data": data}
+            fake = {"files": [{"id": rec.fake_number(), "name": filename}]}
+            return rec.write("sdp", f"POST {path}", path, payload, fake)
         resp = await http.request(
             self._client,
             "POST",
@@ -290,6 +412,7 @@ class SdpClient:
 @register
 class SdpConnector(ConnectorType):
     system_type = "sdp"
+    dry_run_guarded = True
     display_name = "ServiceDesk Plus"
     description = "ITSM: request onboard/offboard, tài sản, worklog, đính kèm."
     icon = "ticket"

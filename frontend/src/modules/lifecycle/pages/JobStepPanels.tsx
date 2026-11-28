@@ -269,7 +269,14 @@ export function EnrollForm({ onSubmit, busy }: { onSubmit: (data: Record<string,
   );
 }
 
-export function DocumentLink({ step }: { step: JobStep }) {
+export function DocumentLink({ step, jobId }: { step: JobStep; jobId?: string }) {
+  if (step.output.dry_run_document && jobId)
+    return (
+      <a href={`/api/lifecycle/jobs/${jobId}/dry-run-document/${step.key}.pdf`} target="_blank" rel="noreferrer" className="inline-flex h-8 items-center gap-1.5 rounded-sm bg-primary px-3 font-medium text-on-primary hover:bg-primary-hover">
+        <FileText className="size-4" aria-hidden="true" />
+        Xem trước biên bản (PDF)
+      </a>
+    );
   const id = step.output.document_id as string | undefined;
   if (!id) return null;
   return (

@@ -8,7 +8,7 @@ and `docs/adding-a-module.md` before structural changes; `docs/design-system.md`
 - `backend/app/core/*` – platform core. `backend/app/modules/<id>/` – modules (manifest.py required).
 - `frontend/src/core/*` – shell, design system (`ui/`), core pages. `frontend/src/modules/<id>/` – module UI.
 - `backend/migrations/<branch>/versions` – one Alembic branch per module (`core`, `lifecycle`, `workload`, `playbook`).
-- `docs/phase-0-proposal.md` – decisions and open questions; add a section per phase (latest: §78).
+- `docs/phase-0-proposal.md` – decisions and open questions; add a section per phase (latest: §79).
 
 ## Conventions
 
@@ -67,6 +67,12 @@ and `docs/adding-a-module.md` before structural changes; `docs/design-system.md`
   never in API requests; give each step a default `checklist` (+ `evidence_required`) when the workflow sets
   `verify_steps=True` (operators confirm every step; managers edit checklists in the UI); every write step must read current state first (idempotent on retry), return
   `before_state`, and never roll back automatically. Dangerous steps use `confirm=True`.
+- Dry run ("Chạy thử", Phase 79): step code runs only through engine `_call_step` (recorder of `app.core.connectors.dryrun`).
+  A connector that writes sets `dry_run_guarded = True` and turns every write primitive into `recorder.write(...)` when
+  `ctx.dry_run` (plus a read overlay); unguarded connectors are refused in a dry run. Dry-run Jobs are hidden by an ORM
+  listener: query child tables (JobStep, JobEvent, …) only joined to `Job`, never `Job.__table__`/raw SQL on `core_job`;
+  endpoints that must open one use `engine.get_job_for`. A step that waits on cross-system sync records
+  `recorder.assume(...)` only for changes this dry run made. Workflows opt in with `dry_run_supported=True`.
 - Tests: edit files with assertions (`assert old in s`) or the Edit tool – silent no-op edits have
   caused bugs; cover each wiring path (e.g. sync → auto-created jobs) with a test.
 - Tests never contact real systems (mock with `respx`). Backend tests need PostgreSQL

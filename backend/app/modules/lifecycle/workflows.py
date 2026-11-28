@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth.models import User
 from app.core.connections.service import open_connection
+from app.core.connectors import dryrun
 from app.core.connectors.base import Purpose
 from app.core.connectors.http import ConnectorHttpError
 from app.core.connectors.sdp import SdpClient
@@ -116,6 +117,13 @@ async def check_request(ctx: StepContext) -> StepOutcome:
         return StepOutcome("failed", f"Không đọc được request #{rid} trên SDP: {_err(exc)}")
     status = ((req.get("status") or {}).get("name")) or ""
     out = {"status": status, "subject": req.get("subject")}
+    if s.is_closed(status) and (rec := dryrun.active()):
+        # A dry run only warns: the real run fails here (the person reopens the request or cancels the Job).
+        rec.warn(
+            "sdp",
+            f"Khi chạy thật: request đang ở trạng thái “{status}” – bước này sẽ dừng cho tới khi mở lại request.",
+        )
+        return StepOutcome("done", f"[Giả định] Request đang ở trạng thái “{status}” (chỉ cảnh báo).", out)
     if s.is_closed(status):
         return StepOutcome(
             "failed",
@@ -237,6 +245,40 @@ async def _document_step(ctx: StepContext, kind_short: str) -> StepOutcome:
             {"document_id": doc_id},
             retry_in_seconds=60,
         )
+    built = await _document_data(ctx, kind_short)
+    if isinstance(built, StepOutcome):
+        return built
+    data = built
+    if dryrun.active() is not None or ctx.job.dry_run:
+        # A dry run never creates a Document (no number, no signature wait): the PDF is rendered on demand.
+        try:
+            documents.validate_data(kind, data)  # same check (and message) as the real draft
+        except AppError as exc:
+            return StepOutcome("failed", exc.message)
+        if rec := dryrun.active():
+            rec.assume(
+                "lifecycle",
+                "document",
+                kind.key,
+                {"number": "DRY RUN"},
+                f"Khi chạy thật: lập, chốt số và ký {kind.title}.",
+            )
+        return StepOutcome(
+            "done",
+            f"[Giả định] {kind.title} sẽ được lập, chốt số và ký. Xem bản xem trước (số DRY RUN).",
+            {"dry_run_document": {"kind": kind.key, "data": data}, "number": "DRY RUN"},
+        )
+    doc = await documents.create_draft(ctx.session, ctx.actor, kind, MODULE_ID, data, job_id=ctx.job.id)
+    return StepOutcome(
+        "waiting",
+        f"Đã lập bản nháp {kind.title.lower()}. Kiểm tra, chốt, in cho các bên ký và tải bản ký lên.",
+        {"document_id": str(doc.id)},
+        retry_in_seconds=60,
+    )
+
+
+async def _document_data(ctx: StepContext, kind_short: str) -> dict[str, Any] | StepOutcome:
+    """Record data prefilled from the Job (shared by the real draft and the dry-run preview); failed outcome if empty."""
     s = await load_module_settings(ctx.session)
     emp = _emp(ctx)
     today = today_vn().isoformat()
@@ -262,7 +304,7 @@ async def _document_step(ctx: StepContext, kind_short: str) -> StepOutcome:
             "failed", "Không có thiết bị nào để lập biên bản. Bỏ qua bước này nếu không cần biên bản."
         )
     sdp = ctx.outputs.get("find_sdp_user") or {}
-    data = {
+    return {
         "employee": {
             "id": emp["id"],
             "full_name": emp.get("full_name") or emp["id"],
@@ -276,13 +318,6 @@ async def _document_step(ctx: StepContext, kind_short: str) -> StepOutcome:
         "request_id": ctx.params.get("request_id"),
         "assets": assets,
     }
-    doc = await documents.create_draft(ctx.session, ctx.actor, kind, MODULE_ID, data, job_id=ctx.job.id)
-    return StepOutcome(
-        "waiting",
-        f"Đã lập bản nháp {kind.title.lower()}. Kiểm tra, chốt, in cho các bên ký và tải bản ký lên.",
-        {"document_id": str(doc.id)},
-        retry_in_seconds=60,
-    )
 
 
 async def close_request(ctx: StepContext) -> StepOutcome:
@@ -291,7 +326,8 @@ async def close_request(ctx: StepContext) -> StepOutcome:
     rid = ctx.params["request_id"]
     done = dict(ctx.step.output or {})
     doc_key = "handover_doc" if ctx.params.get("kind") == "onboard" else "return_doc"
-    doc_id = (ctx.outputs.get(doc_key) or {}).get("document_id")
+    doc_out = ctx.outputs.get(doc_key) or {}
+    doc_id = doc_out.get("document_id")  # None in a dry run: no Document exists
     try:
         async with await _sdp(ctx, Purpose.WRITE) as c:
             if doc_id and not done.get("attached"):
@@ -315,6 +351,19 @@ async def close_request(ctx: StepContext) -> StepOutcome:
                             doc, {"type": "sdp_attach", "ok": True, "request_id": rid, "by": ctx.actor.upn}
                         )
                     done["attached"] = doc.number
+            if (
+                (rec := dryrun.active())
+                and doc_out.get("dry_run_document")
+                and not done.get("attached_assumed")
+            ):
+                rec.assume(
+                    "sdp",
+                    "attach_document",
+                    f"/api/v3/requests/{rid}",
+                    {"kind": doc_out["dry_run_document"]["kind"]},
+                    "Khi chạy thật: đính kèm biên bản đã ký vào request.",
+                )
+                done["attached_assumed"] = True
             if s.sdp_add_note and not done.get("noted"):
                 # Our note names infra-ops and the employee id; SDP may reformat the HTML, so match text.
                 emp_id = f"({_emp(ctx).get('id')})"
@@ -322,6 +371,19 @@ async def close_request(ctx: StepContext) -> StepOutcome:
                 if not any("infra-ops" in n and emp_id in n for n in notes):
                     await c.add_note(rid, _summary_html(ctx))
                 done["noted"] = True
+            if (
+                (rec := dryrun.active())
+                and s.is_closed((ctx.outputs.get("check_request") or {}).get("status") or "")
+                and not done.get("status_set")
+            ):
+                rec.assume(
+                    "sdp",
+                    "set_status",
+                    f"/api/v3/requests/{rid}",
+                    {},
+                    "Khi chạy thật: request đã đóng – không đổi trạng thái.",
+                )
+                done["status_set"] = (ctx.outputs.get("check_request") or {}).get("status")
             if not done.get("status_set"):
                 await c.set_request_status(rid, s.sdp_close_status)
                 done["status_set"] = s.sdp_close_status
@@ -509,6 +571,10 @@ async def biostar_enroll(ctx: StepContext) -> StepOutcome:
         ) from exc
     if user is None:
         raise AppError(f"Chưa có user BioStar mã {emp['id']}.")
+    if rec := dryrun.active():  # the device enrolment (card / finger / face) cannot be simulated
+        note = "Giả định: đã đăng ký thẻ / vân tay / khuôn mặt tại thiết bị (chạy thử không kiểm đếm)."
+        rec.assume("biostar", "enroll", str(emp["id"]), {}, note)
+        return StepOutcome("done", note)
     n = normalize.biostar_user(user)
     out = {"cards": n["cards"], "fingerprints": n["fingerprints"], "faces": n["faces"]}
     if n["cards"] + n["fingerprints"] + n["faces"] == 0 and not ctx.input.get("force"):
@@ -842,6 +908,7 @@ CLOSE = StepDefinition(
 
 ONBOARD = WorkflowDefinition(
     key="lifecycle.onboard",
+    dry_run_supported=True,
     subject_is_employee=True,
     title="Onboard nhân sự",
     view_permission=VIEW,
@@ -966,6 +1033,7 @@ ONBOARD = WorkflowDefinition(
 
 OFFBOARD = WorkflowDefinition(
     key="lifecycle.offboard",
+    dry_run_supported=True,
     subject_is_employee=True,
     title="Offboard nhân sự",
     view_permission=VIEW,
@@ -1096,6 +1164,7 @@ OFFBOARD = WorkflowDefinition(
 # Created by the offboard job when a mailbox is kept: runs on the retention end date.
 MAILBOX_RELEASE = WorkflowDefinition(
     key="lifecycle.mailbox_release",
+    dry_run_supported=True,
     subject_is_employee=True,
     title="Hết hạn giữ mailbox – chuyển Ban_Users",
     view_permission=VIEW,
@@ -1129,6 +1198,7 @@ MAILBOX_RELEASE = WorkflowDefinition(
 # groups); transfer is not automated yet (Phase 69 covers onboard/offboard only), so these are verified manual steps.
 TRANSFER = WorkflowDefinition(
     key="lifecycle.transfer",
+    dry_run_supported=True,
     subject_is_employee=True,
     title="Thuyên chuyển / đổi cấp trên",
     view_permission=VIEW,
@@ -1250,6 +1320,7 @@ TRANSFER = WorkflowDefinition(
 # groups or BioStar (C-01), and no handover record.
 TITLE_CHANGE = WorkflowDefinition(
     key="lifecycle.title_change",
+    dry_run_supported=True,
     subject_is_employee=True,
     title="Đổi chức danh",
     view_permission=VIEW,

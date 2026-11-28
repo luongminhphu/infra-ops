@@ -200,7 +200,7 @@ async def _view(session: AsyncSession, user: CurrentUser, job: Job, wf: Workflow
 async def get_job_playbook(
     job_id: uuid.UUID, user: CurrentUser = Depends(view), session: AsyncSession = Depends(get_session)
 ) -> dict[str, Any]:
-    job = await engine.get_job(session, job_id)
+    job = await engine.get_job_for(session, user.permissions, job_id)
     wf = engine.workflow_or_404(job.workflow_key)[1]
     check_job_scope(user, job)
     engine.need(user.permissions, wf.view_permission)
@@ -216,7 +216,7 @@ async def _begin(
     With pin=False (undoing something) an unpinned Job stays unpinned: run is None."""
     await session.execute(text(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'"))
     try:
-        job = await engine.get_job(session, job_id, for_update=True)
+        job = await engine.get_job_for(session, user.permissions, job_id, for_update=True)
     except DBAPIError as e:
         if not _is_lock_timeout(e):
             raise
@@ -269,7 +269,7 @@ async def _audit(
     after: dict[str, Any],
 ) -> None:
     await record(session, actor=user.actor, module_id=MODULE_ID, action=action, target_type="job",
-                 target_id=str(job.id), target_label=job.subject_label, before=before, after=after)  # fmt: skip
+                 target_id=str(job.id), target_label=engine.job_label(job, job.subject_label), before=before, after=after)  # fmt: skip
 
 
 async def _finish(

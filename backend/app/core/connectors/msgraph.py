@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.core.connectors import http
+from app.core.connectors import dryrun, http
 from app.core.connectors.base import (
     ConnectionContext,
     ConnectorType,
@@ -73,8 +73,20 @@ class GraphClient:
                     "Microsoft Graph chỉ hỗ trợ HTTPS.", hint="Dùng địa chỉ bắt đầu bằng https://"
                 )
         timeout = min(ctx.timeout, self.config.timeout_seconds)
-        self._client = http.make_client(ctx.base_url, verify=True, timeout=timeout)
-        self._auth = http.make_client(self.config.authority_host, verify=True, timeout=timeout)
+        self._client = http.make_client(
+            ctx.base_url,
+            verify=True,
+            timeout=timeout,
+            dry_run_reads=(lambda m, p: m == "GET") if ctx.dry_run else None,
+        )
+        self._auth = http.make_client(
+            self.config.authority_host,
+            verify=True,
+            timeout=timeout,
+            dry_run_reads=(lambda m, p: m == "POST" and p.endswith("/oauth2/v2.0/token"))
+            if ctx.dry_run
+            else None,
+        )
         self._token: str | None = None
         self._expires_at = 0.0
 
@@ -124,6 +136,14 @@ class GraphClient:
         headers: dict[str, str] | None = None,
         **kwargs: Any,
     ) -> dict[str, Any] | None:
+        if method != "GET" and (rec := http.dry_run_recorder(self.ctx.dry_run)):
+            body = kwargs.get("json") or {}
+            fake: dict[str, Any] = {}
+            if method == "POST" and path.rstrip("/") == "/users":
+                fake = {**body, "id": rec.fake_guid("msgraph")}
+            return rec.write(
+                "msgraph", f"{method} {path}", path, {"json": body, "params": kwargs.get("params")}, fake
+            )
         for refreshed in (False, True):
             token = await self.token()
             resp = await http.request(
@@ -162,7 +182,13 @@ class GraphClient:
             },
             headers={"ConsistencyLevel": "eventual"},
         )
-        return (data or {}).get("value") or []
+        found = [self._overlay(u) for u in (data or {}).get("value") or []]
+        ids = {u.get("id") for u in found}
+        return found + [
+            self._overlay(u)
+            for u in self._created_users()
+            if u.get("employeeId") == emp and u["id"] not in ids
+        ]
 
     async def find_user_by_upn(self, upn: str) -> dict[str, Any] | None:
         data = await self._call(
@@ -175,7 +201,12 @@ class GraphClient:
             },
             headers={"ConsistencyLevel": "eventual"},
         )
-        found = (data or {}).get("value") or []
+        found = [self._overlay(u) for u in (data or {}).get("value") or []]
+        found += [
+            self._overlay(u)
+            for u in self._created_users()
+            if str(u.get("userPrincipalName", "")).lower() == upn.lower()
+        ]
         return found[0] if found else None
 
     async def address_taken(self, value: str) -> bool:
@@ -197,10 +228,76 @@ class GraphClient:
         )
         return bool((deleted or {}).get("value"))
 
+    # Dry-run read-your-writes overlay (this Job's recorded msgraph writes; other Jobs never see them).
+    #   write                              -> read that reflects it
+    #   POST /users (recorder fake user)   -> get_user(fake id) / find_user_by_* return it (no GET for a fake id)
+    #   PATCH /users/{id} (any keys)       -> get_user / find_user_by_* merge the body (set_usage_location, or an
+    #                                         assumed accountEnabled=false from the AD sync)
+    #   assign_licenses / swap_licenses    -> assignedLicenses gain / lose {skuId}, licenseAssignmentStates follow
+    #   revoke_sessions(uid)               -> no read changes
+    #   free_units / subscribed_skus       -> NOT simulated (consumedUnits unchanged; shortcut: licence stock is not
+    #                                         decremented by a dry run)
+    # Assumed effects (recorder.assume, flat payload instead of {"json": ...}) are applied like writes:
+    #   POST /users                        -> an Entra user created by the assumed Entra Connect sync
+    #   provision_plan (target /users/id)  -> provisionedPlans gain {service, Enabled/Success} (the mailbox exists)
+    #   deleted_user (target = user id)    -> deleted_user(id) returns {id, deletedDateTime}
+    #   limit: deleted_user only affects deleted_user(id); get_user / find_user_* still return the (live) user, so
+    #   a step that reads the user after the assumed deletion sees it as present.
+    @staticmethod
+    def _body(e: dryrun.Effect) -> dict[str, Any]:
+        return e.payload if e.assumption else e.payload.get("json") or {}
+
+    def _created_users(self) -> list[dict[str, Any]]:
+        out = []
+        for e in dryrun.writes("msgraph", self.ctx.dry_run):
+            if e.op == "POST /users" and (u := e.response or (e.payload if e.assumption else {})).get("id"):
+                out.append({**u, "accountEnabled": u.get("accountEnabled", True)})
+        return out
+
+    def _overlay(self, user: dict[str, Any]) -> dict[str, Any]:
+        user = dict(user)
+        prefix = f"/users/{user.get('id')}".lower()
+        for e in dryrun.writes("msgraph", self.ctx.dry_run):
+            body = self._body(e)
+            if e.op.lower() == f"patch {prefix}":
+                user.update({k: v for k, v in body.items() if v != dryrun.HIDDEN})
+            elif e.op == "provision_plan" and e.target.lower() == prefix:
+                user["provisionedPlans"] = [
+                    *(user.get("provisionedPlans") or []),
+                    {
+                        "service": body.get("service"),
+                        "capabilityStatus": "Enabled",
+                        "provisioningStatus": "Success",
+                    },
+                ]
+            elif e.op.lower() == f"post {prefix}/assignlicense":
+                drop = {str(x).lower() for x in body.get("removeLicenses") or []}
+                lic = [
+                    a for a in user.get("assignedLicenses") or [] if str(a.get("skuId")).lower() not in drop
+                ]
+                have = {str(a.get("skuId")).lower() for a in lic}
+                add = [a for a in body.get("addLicenses") or [] if str(a.get("skuId")).lower() not in have]
+                user["assignedLicenses"] = lic + add
+                states = [
+                    st
+                    for st in user.get("licenseAssignmentStates") or []
+                    if str(st.get("skuId")).lower() not in drop
+                ]
+                seen = {str(st.get("skuId")).lower() for st in states}
+                user["licenseAssignmentStates"] = states + [
+                    {"skuId": a.get("skuId"), "state": "Active", "assignedByGroup": None}
+                    for a in add
+                    if str(a.get("skuId")).lower() not in seen
+                ]
+        return user
+
     async def get_user(self, user_id: str) -> dict[str, Any] | None:
-        return await self._call(
-            "GET", f"/users/{self._uid(user_id)}", ok_404=True, params={"$select": USER_SELECT}
-        )
+        uid = self._uid(user_id)
+        for u in self._created_users():
+            if str(u["id"]).lower() == uid.lower():
+                return self._overlay(u)
+        data = await self._call("GET", f"/users/{uid}", ok_404=True, params={"$select": USER_SELECT})
+        return self._overlay(data) if data else data
 
     async def subscribed_skus(self) -> list[dict[str, Any]]:
         data = await self._call("GET", "/subscribedSkus")
@@ -244,6 +341,9 @@ class GraphClient:
         await self._call("POST", f"/users/{self._uid(user_id)}/revokeSignInSessions")
 
     async def deleted_user(self, user_id: str) -> dict[str, Any] | None:
+        for e in dryrun.writes("msgraph", self.ctx.dry_run):
+            if e.op == "deleted_user" and e.target.lower() == user_id.lower():
+                return {"id": user_id, "deletedDateTime": e.payload.get("deletedDateTime")}
         return await self._call("GET", f"/directory/deletedItems/{self._uid(user_id)}", ok_404=True)
 
     @staticmethod
@@ -264,6 +364,7 @@ class GraphClient:
 @register
 class MsGraphConnector(ConnectorType):
     system_type = "msgraph"
+    dry_run_guarded = True
     display_name = "Microsoft Graph (Entra ID / Microsoft 365)"
     description = "Giấy phép Microsoft 365, vị trí sử dụng và phiên đăng nhập (ứng dụng Entra, app-only)."
     icon = "cloud"

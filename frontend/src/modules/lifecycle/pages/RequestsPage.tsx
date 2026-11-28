@@ -1,10 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/core/auth/AuthProvider";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Ticket, X } from "lucide-react";
-import { api } from "@/core/api/client";
+import { FlaskConical, Ticket, X } from "lucide-react";
+import { api, ApiError } from "@/core/api/client";
+import { Dialog } from "@/core/ui/dialog";
 import { Button } from "@/core/ui/button";
 import { DataTable } from "@/core/ui/data-table";
 import { TruncationNotice } from "../TruncationNotice";
@@ -49,6 +50,52 @@ function JobLink({ r }: { r: RtrRequest }) {
         <p className="text-sm text-muted">{r.parse_errors.length ? "Sửa lỗi đọc request trước khi tạo Job." : "Chưa có Job."}</p>
       )}
     </div>
+  );
+}
+
+/** Starts a dry-run Job for one request (reads real data, writes nothing). */
+function DryRunDialog({ target, onClose }: { target: RtrRequest | null; onClose: () => void }) {
+  const { can } = useAuth();
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const start = useMutation({
+    mutationFn: (id: string) => api<Job>("/api/lifecycle/jobs/dry-run", { method: "POST", json: { request_id: id } }),
+    onSuccess: async (j) => {
+      await qc.invalidateQueries({ queryKey: ["jobs"] });
+      navigate(`/lifecycle/jobs/${j.id}`);
+    },
+  });
+  const err = start.error instanceof ApiError ? start.error : null;
+  const missing = err?.code === "dry_run_missing_read" ? ((err.details as { missing?: string[] } | undefined)?.missing ?? []) : [];
+  const close = () => { start.reset(); onClose(); };
+  return (
+    <Dialog
+      open={!!target}
+      onClose={close}
+      title={`Chạy thử request #${target?.display_id ?? target?.id ?? ""}`}
+      footer={
+        <>
+          <Button onClick={close}>Đóng</Button>
+          <Button variant="primary" loading={start.isPending} disabled={start.isPending} onClick={() => target && start.mutate(target.id)}>
+            <FlaskConical className="size-4" aria-hidden="true" />Bắt đầu
+          </Button>
+        </>
+      }
+    >
+      <p className="text-sm">
+        Chạy thử đọc dữ liệu thật nhưng không ghi gì ra AD, Exchange, Microsoft 365, BioStar, SDP. Các bước làm tay bạn
+        vẫn tự làm.
+      </p>
+      {err && (
+        <div role="alert" className="rounded-sm bg-failed-soft p-2.5 text-sm">
+          <p className="font-medium text-failed">{err.message}</p>
+          {err.code === "dry_run_disabled" && can("lifecycle.settings.manage") && (
+            <Link to="/lifecycle/settings" className="font-medium text-primary underline">Mở Cấu hình module</Link>
+          )}
+          {missing.length > 0 && <ul className="mt-1 list-disc pl-5">{missing.map((m) => <li key={m}>{m}</li>)}</ul>}
+        </div>
+      )}
+    </Dialog>
   );
 }
 
@@ -107,6 +154,10 @@ export function RequestsPage() {
   const [kind, setKind] = useState("");
   const [errorsOnly, setErrorsOnly] = useState(false);
   const open = params.get("open");
+  const { can } = useAuth();
+  const [dryTarget, setDryTarget] = useState<RtrRequest | null>(null);
+  const dryKind = params.get("dry_run") === "1" ? params.get("kind") ?? "" : null;
+  useEffect(() => { if (dryKind) setKind(dryKind); }, [dryKind]);
   const list = useQuery({
     queryKey: ["lifecycle", "requests", debounced, kind, errorsOnly],
     queryFn: () =>
@@ -162,9 +213,21 @@ export function RequestsPage() {
             <StatusBadge status="done" label="Đầy đủ" />
           ),
       },
+      ...(can("core.workflow.dry_run") && can("lifecycle.job.execute") && can("lifecycle.job.view_all")
+        ? [{
+            id: "dry_run",
+            header: "Chạy thử",
+            cell: (c) =>
+              c.row.original.kind && c.row.original.kind in JOB_KIND_LABEL && !c.row.original.parse_errors.length ? (
+                <Button size="sm" aria-label={`Chạy thử request #${c.row.original.display_id ?? c.row.original.id}`} onClick={(e) => { e.stopPropagation(); setDryTarget(c.row.original); }}>
+                  <FlaskConical className="size-4" aria-hidden="true" />Chạy thử
+                </Button>
+              ) : null,
+          } satisfies ColumnDef<RtrRequest, unknown>]
+        : []),
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [params],
+    [params, can],
   );
   return (
     <>
@@ -172,6 +235,12 @@ export function RequestsPage() {
         title="Request RTR"
         description="Request onboard/offboard do hệ thống RTR tạo trên ServiceDesk Plus, kèm thông tin infra-ops đọc được từ nội dung mô tả."
       />
+      {dryKind !== null && (
+        <p role="note" className="mb-3 flex items-center gap-2 rounded-sm bg-waiting-soft px-3 py-2 text-sm">
+          <FlaskConical className="size-4 shrink-0 text-waiting" aria-hidden="true" />
+          <span>Chọn request để chạy thử{dryKind in KIND_LABEL ? ` (${KIND_LABEL[dryKind as keyof typeof KIND_LABEL]})` : ""}, rồi bấm “Chạy thử” ở cuối dòng.</span>
+        </p>
+      )}
       <form role="search" aria-label="Lọc request" className="mb-3 grid gap-3 sm:grid-cols-[2fr_1fr_auto]" onSubmit={(e) => e.preventDefault()}>
         <Field label="Tìm kiếm">
           <Input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Số request, Mã NV, họ tên" />
@@ -205,6 +274,7 @@ export function RequestsPage() {
         )}
         {open && <RequestPanel id={open} onClose={() => setOpen(null)} />}
       </div>
+      <DryRunDialog target={dryTarget} onClose={() => setDryTarget(null)} />
       <TruncationNotice shown={list.data?.items.length ?? 0} total={list.data?.total} />
     </>
   );

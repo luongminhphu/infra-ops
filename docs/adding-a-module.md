@@ -176,6 +176,11 @@ class VCenterConnector(ConnectorType):
 
 Import it in `load_builtin_connectors()`. Tests mock HTTP with `respx`; never call real systems.
 
+Dry run (Phase 79): a connector whose every write goes through the recorder sets `dry_run_guarded = True`
+(`connectors/base.py`); a workflow whose steps only use guarded connectors sets `dry_run_supported=True`. Endpoints that
+may serve a dry-run Job load it with `engine.get_job_for(session, user.permissions, id)` (dry-run Jobs are hidden from
+every other query, so a new query that must see them joins `Job` with `include_dry_run`).
+
 ## 5. Enable
 
 ```

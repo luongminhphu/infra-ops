@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import io
+import json
+import re
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
@@ -7,6 +10,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import Response
+from openpyxl import Workbook
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,14 +20,17 @@ from app.core.audit.service import record
 from app.core.auth.deps import CurrentUser, current_user, require
 from app.core.config import get_settings
 from app.core.db import get_session
-from app.core.errors import AppError, PermissionDenied
+from app.core.errors import AppError, NotFound, PermissionDenied
 from app.core.modules.registry import get_registry
+from app.core.permissions import DRY_RUN_PERMISSION
 from app.core.scheduler.service import request_run
 from app.core.storage.service import check_size, read_file, safe_filename, save_file, sniff
+from app.core.timeutil import TZ
 from app.core.workflow import checklist as cl
 from app.core.workflow import engine
 from app.core.workflow.definitions import WorkflowDefinition
-from app.core.workflow.models import Job, JobEvent, JobEvidence, WorkflowChecklist
+from app.core.workflow.models import DryRunEffect, Job, JobEvent, JobEvidence, WorkflowChecklist
+from app.core.xlsx import header, safe
 
 CHECKLIST_MANAGE = "core.workflow.checklist.manage"
 
@@ -62,6 +69,7 @@ def job_out(
         "workflow_key": job.workflow_key,
         "workflow_title": wf.title,
         "status": job.status,
+        "dry_run": job.dry_run,
         "subject_key": job.subject_key,
         "subject_label": job.subject_label,
         "external_ref": job.external_ref,
@@ -164,7 +172,9 @@ async def _load(
     which: Literal["view", "execute", "override"],
     for_update: bool = False,
 ) -> tuple[Job, WorkflowDefinition]:
-    job = await engine.get_job(session, job_id, for_update=for_update)
+    job = await engine.get_job(session, job_id, for_update=for_update, include_dry_run=True)
+    if job.dry_run and not user.has(DRY_RUN_PERMISSION):
+        raise NotFound("Không tìm thấy Job.")  # do not reveal that it exists
     wf = _wf(job)
     check_job_scope(user, job)
     engine.need(
@@ -179,7 +189,9 @@ async def _load(
 async def _done(session: AsyncSession, user: CurrentUser, job: Job, wf: WorkflowDefinition) -> dict[str, Any]:
     await request_run(session, engine.PUMP_TASK_KEY, user.upn)
     await session.commit()
-    await session.refresh(job)
+    await session.execute(  # reload the row; session.refresh() is not hidden by the dry-run filter (pinned by a test), this is just explicit
+        select(Job).where(Job.id == job.id).execution_options(populate_existing=True, include_dry_run=True)
+    )
     events = (
         await session.scalars(
             select(JobEvent)
@@ -270,6 +282,210 @@ async def get_job(
         )
     ).all()
     return job_out(job, wf, list(events))
+
+
+# ------------------------------------------------------------------ dry-run list & report (Phase 79)
+def _vn(dt: datetime | None) -> str | None:
+    return dt.astimezone(TZ).strftime("%d/%m/%Y %H:%M") if dt else None
+
+
+@router.get("/dry-runs")
+async def list_dry_runs(
+    status: str = Query("", max_length=32),
+    limit: int = Query(50, ge=1, le=200),
+    user: CurrentUser = Depends(require(DRY_RUN_PERMISSION)),
+    session: AsyncSession = Depends(get_session),
+) -> list[dict[str, Any]]:
+    """Dry-run Jobs, newest first. Without the workflow's view_all permission: only those I created or hold."""
+    wfs = {w.key: w for _, w in get_registry().workflows() if user.has(w.view_permission)}
+    scoped = [k for k, w in wfs.items() if not _sees_all(user, w)]
+    stmt = select(Job).where(Job.dry_run.is_(True), Job.workflow_key.in_(list(wfs)))
+    if scoped:
+        stmt = stmt.where(
+            or_(
+                Job.workflow_key.notin_(scoped),
+                Job.created_by == user.upn,
+                Job.assignee_user_id == user.id,
+            )
+        )
+    if status == "open":
+        stmt = stmt.where(Job.status.notin_(("completed", "cancelled")))
+    elif status:
+        stmt = stmt.where(Job.status == status)
+    jobs = (
+        await session.scalars(
+            stmt.order_by(Job.created_at.desc()).limit(limit).execution_options(include_dry_run=True)
+        )
+    ).all()
+    counts: dict[Any, tuple[int, int]] = {}
+    if jobs:
+        warn = DryRunEffect.op == "warning"
+        rows = await session.execute(
+            select(
+                DryRunEffect.job_id,
+                func.count().filter(~warn),
+                func.count().filter(warn),
+            )
+            .where(DryRunEffect.job_id.in_([j.id for j in jobs]))
+            .group_by(DryRunEffect.job_id)
+        )
+        counts = {jid: (n, w) for jid, n, w in rows.all()}
+    return [
+        {
+            "id": str(j.id),
+            "workflow_key": j.workflow_key,
+            "workflow_title": wfs[j.workflow_key].title,
+            "subject_label": j.subject_label,
+            "external_ref": j.external_ref,
+            "status": j.status,
+            "created_by": j.created_by,
+            "created_at": _vn(j.created_at),
+            "closed_at": _vn(j.closed_at),
+            "effects": counts.get(j.id, (0, 0))[0],
+            "warnings": counts.get(j.id, (0, 0))[1],
+        }
+        for j in jobs
+    ]
+
+
+SYSTEM_LABEL = {
+    "active_directory": "Active Directory",
+    "exchange": "Exchange",
+    "msgraph": "Microsoft 365 (Entra)",
+    "sdp": "ServiceDesk Plus",
+    "biostar": "BioStar",
+    "lifecycle": "Ứng dụng",
+}
+REPORT_NOTES = [
+    "Đọc dữ liệu thật bằng khoá Read dùng chung – khi chạy thật bằng khoá của người phụ trách, quyền đọc có thể khác.",
+    "Thời điểm đọc: theo thời gian của từng bước.",
+    "Các dòng “Giả định” là mô phỏng đồng bộ giữa hệ thống, không được kiểm trên hệ thống thật.",
+]
+XLSX_MAX_ROWS = 5000
+KIND_LABEL = {"write": "Ghi", "assumption": "Giả định", "warning": "Cảnh báo"}
+
+
+def _kind(e: DryRunEffect) -> str:
+    return "warning" if e.op == "warning" else "assumption" if e.assumption else "write"
+
+
+async def _report_job(
+    session: AsyncSession, user: CurrentUser, job_id: uuid.UUID
+) -> tuple[Job, WorkflowDefinition]:
+    job, wf = await _load(session, user, job_id, "view")
+    if not job.dry_run:
+        raise NotFound("Job này không phải lần chạy thử.", code="not_dry_run")
+    return job, wf
+
+
+async def _effects(session: AsyncSession, job_id: uuid.UUID, limit: int | None = None) -> list[DryRunEffect]:
+    stmt = select(DryRunEffect).where(DryRunEffect.job_id == job_id).order_by(DryRunEffect.seq)
+    return list((await session.scalars(stmt.limit(limit) if limit else stmt)).all())
+
+
+@router.get("/jobs/{job_id}/dry-run-report")
+async def dry_run_report(
+    job_id: uuid.UUID, user: CurrentUser = Depends(current_user), session: AsyncSession = Depends(get_session)
+) -> dict[str, Any]:
+    job, wf = await _report_job(session, user, job_id)
+    titles = {s.key: s.title for s in job.steps}
+    systems: dict[str, dict[str, Any]] = {}
+    for e in await _effects(session, job.id):
+        grp = systems.setdefault(
+            e.system, {"system": e.system, "label": SYSTEM_LABEL.get(e.system, e.system), "effects": []}
+        )
+        grp["effects"].append(
+            {
+                "seq": e.seq,
+                "step_key": e.step_key,
+                "step_title": titles.get(e.step_key or "", e.step_key),
+                "op": e.op,
+                "target": e.target,
+                "payload": e.payload,
+                "kind": _kind(e),
+                "note": e.note,
+                "created_at": e.created_at,
+            }
+        )
+    return {
+        "job": job_out(job, wf),
+        "steps": [
+            {
+                "key": s.key,
+                "title": s.title,
+                "status": s.status,
+                "message": s.message,
+                "started_at": s.started_at,
+                "finished_at": s.finished_at,
+            }
+            for s in sorted(job.steps, key=lambda s: s.seq)
+        ],
+        "systems": list(systems.values()),
+        "notes": REPORT_NOTES,
+    }
+
+
+def _clean(v: Any) -> Any:
+    """Drop control characters openpyxl rejects (everything < 0x20 except TAB / LF / CR)."""
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", v) if isinstance(v, str) else v
+
+
+@router.get("/jobs/{job_id}/dry-run-report.xlsx")
+async def dry_run_report_xlsx(
+    job_id: uuid.UUID, user: CurrentUser = Depends(current_user), session: AsyncSession = Depends(get_session)
+) -> Response:
+    job, _ = await _report_job(session, user, job_id)
+    titles = {s.key: s.title for s in job.steps}
+    effects = await _effects(session, job.id, XLSX_MAX_ROWS + 1)
+    truncated = len(effects) > XLSX_MAX_ROWS
+    wb = Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.title = "Báo cáo chạy thử"
+    header(
+        ws,
+        ["Hệ thống", "Bước", "Loại", "Thao tác", "Đối tượng", "Chi tiết", "Ghi chú", "Thời gian"],
+        [24, 28, 12, 28, 40, 60, 50, 18],
+    )
+    for e in effects[:XLSX_MAX_ROWS]:
+        ws.append(
+            [
+                safe(_clean(v))
+                for v in (
+                    SYSTEM_LABEL.get(e.system, e.system),
+                    titles.get(e.step_key or "", e.step_key or ""),
+                    KIND_LABEL[_kind(e)],
+                    e.op,
+                    e.target,
+                    json.dumps(e.payload, ensure_ascii=False, default=str)[:2000],
+                    e.note,
+                    _vn(e.created_at) or "",
+                )
+            ]
+        )
+    if truncated:
+        ws.append([safe(f"Đã cắt bớt: chỉ hiển thị {XLSX_MAX_ROWS} dòng đầu.")])
+    buf = io.BytesIO()
+    wb.save(buf)
+    await record(
+        session,
+        actor=user.actor,
+        module_id=job.module_id,
+        action="workflow.dry_run_exported",
+        target_type="job",
+        target_id=str(job.id),
+        target_label=engine.job_label(job, job.subject_label),
+        after={"rows": min(len(effects), XLSX_MAX_ROWS), "truncated": truncated},
+    )
+    await session.commit()
+    return Response(
+        buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="chay-thu-{job.id}.xlsx"',
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 @router.get("/jobs/{job_id}/preview")
@@ -451,7 +667,7 @@ async def _evidence_added(session: AsyncSession, user: CurrentUser, job: Job, ev
         action="workflow.evidence_added",
         target_type="job",
         target_id=str(job.id),
-        target_label=f"{job.subject_label} – {ev.step_key}",
+        target_label=engine.job_label(job, f"{job.subject_label} – {ev.step_key}"),
         after={"kind": ev.kind, "filename": ev.filename, "url": ev.url},
     )
 
@@ -538,7 +754,7 @@ async def delete_evidence(
         action="workflow.evidence_removed",
         target_type="job",
         target_id=str(job.id),
-        target_label=f"{job.subject_label} – {ev.step_key}",
+        target_label=engine.job_label(job, f"{job.subject_label} – {ev.step_key}"),
         before={"kind": ev.kind, "filename": ev.filename, "url": ev.url},
     )
     return await _done(session, user, job, wf)

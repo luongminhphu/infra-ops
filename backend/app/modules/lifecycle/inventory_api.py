@@ -19,6 +19,7 @@ from app.core.auth.deps import CurrentUser, require
 from app.core.db import get_session
 from app.core.errors import NotFound
 from app.core.timeutil import today_vn
+from app.core.workflow import engine
 from app.core.workflow.api import check_job_scope
 from app.core.workflow.models import Job
 from app.modules.lifecycle.allocation import Line, Need, allocate, matches, returned_first
@@ -334,8 +335,8 @@ async def prepare(
 ) -> dict[str, Any]:
     """Everything already known for a job's preparation wizard, so the operator confirms instead of typing:
     the RTR details, the SDP user matched by employee ID and the device allocation (reuse / buy)."""
-    job = await session.get(Job, job_id)
-    if job is None or job.module_id != MODULE_ID:
+    job = await engine.get_job_for(session, user.permissions, job_id)
+    if job.module_id != MODULE_ID:
         raise NotFound("Không tìm thấy Job.")
     check_job_scope(user, job)
     req = await session.get(LifecycleRequest, job.external_ref) if job.external_ref else None

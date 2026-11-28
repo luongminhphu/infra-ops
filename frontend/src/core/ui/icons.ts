@@ -30,6 +30,7 @@ import {
   Bell,
   Mail,
   MessageSquare,
+  FlaskConical,
 } from "lucide-react";
 
 /** Icon names used by backend manifests (nav items, connectors) → components. */
@@ -63,6 +64,7 @@ const ICONS: Record<string, LucideIcon> = {
   bell: Bell,
   mail: Mail,
   "message-square": MessageSquare,
+  "flask-conical": FlaskConical,
 };
 
 export function iconFor(name: string): LucideIcon {
