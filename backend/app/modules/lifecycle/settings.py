@@ -372,6 +372,8 @@ class LifecycleSettings(BaseModel):
     # while assigned.
     asset_state_in_repair: str = Field("In Repair", min_length=1, max_length=64)
     asset_state_to_be_returned: str = Field("To Be Returned", min_length=1, max_length=64)
+    # Stock (Kho thiết bị) only uses assets of these SDP sites (equal after `fold`); empty = every site (filter off).
+    stock_sites: list[str] = Field(default_factory=list, max_length=20)
     # SDP asset custom field (udf_fields key, e.g. "udf_char1") holding the accounting fixed-asset code (Mã TSCĐ).
     asset_fa_code_field: str = Field("", max_length=100, pattern=r"^[A-Za-z0-9_]*$")
 
@@ -435,6 +437,14 @@ class LifecycleSettings(BaseModel):
     remote_routing_domain: str = Field("", max_length=253)  # empty = Exchange policy decides
     entra_wait_hours: int = Field(3, ge=1, le=72)
     mailbox_wait_hours: int = Field(2, ge=1, le=72)
+
+    @field_validator("stock_sites")
+    @classmethod
+    def _stock_sites(cls, v: list[str]) -> list[str]:
+        out = list(dict.fromkeys(x.strip() for x in v if x and x.strip()))
+        if any(len(x) > 128 for x in out):
+            raise ValueError("Tên site tối đa 128 ký tự.")
+        return out
 
     @field_validator("transfer_new_labels", "transfer_old_labels")
     @classmethod

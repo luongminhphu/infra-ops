@@ -16,7 +16,7 @@ export function ReceiveDialog({ p, onClose, onDone }: { p: Purchase; onClose: ()
   const [note, setNote] = useState("");
   const target = useQuery({
     queryKey: ["workload", "receive-target"],
-    queryFn: () => api<{ connection: { name: string; environment: string; enabled: boolean } | null; state: string }>("/api/workload/purchases/receive-target"),
+    queryFn: () => api<{ connection: { name: string; environment: string; enabled: boolean } | null; state: string; site?: string }>("/api/workload/purchases/receive-target"),
     enabled: tracked,
   });
   const conn = target.data?.connection;
@@ -66,7 +66,7 @@ export function ReceiveDialog({ p, onClose, onDone }: { p: Purchase; onClose: ()
         <p className={`mb-3 rounded-sm px-3 py-2 text-sm ${conn?.enabled ? "bg-surface-2" : "bg-waiting-soft text-waiting"}`}>
           {conn ? (
             <>
-              Sẽ tạo <b>{p.quantity} tài sản</b> trạng thái “{target.data?.state}” trên kết nối <b>{conn.name}</b> ({conn.environment === "prod" ? "Production" : "Test"})
+              Sẽ tạo <b>{p.quantity} tài sản</b> trạng thái “{target.data?.state}”{target.data?.site ? <>, site “{target.data.site}”</> : ""} trên kết nối <b>{conn.name}</b> ({conn.environment === "prod" ? "Production" : "Test"})
               {p.po?.number && <> · theo <b>{p.po.number}</b></>}. Tài sản đã tạo không tự xoá được – nhập sai thì sửa trực tiếp trên ServiceDesk Plus.
               {!conn.enabled && " Kết nối này đang tắt – bật lại trong Kết nối hệ thống trước khi nhập kho."}
             </>

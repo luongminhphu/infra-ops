@@ -34,11 +34,12 @@ export function AssetPicker({ open, onClose, selected, onPick }: { open: boolean
   const debounced = useDebounced(q, 250);
   const list = useQuery({
     queryKey: ["in-store", debounced, type],
-    queryFn: () => api<{ items: SnapshotAsset[]; total: number; as_of: string | null; types: string[] }>(
+    queryFn: () => api<{ items: SnapshotAsset[]; total: number; as_of: string | null; types: string[]; stock_sites?: string[] }>(
       `/api/lifecycle/assets/in-store?${new URLSearchParams({ q: debounced, product_type: type })}`),
     enabled: open,
   });
   const chosen = new Set(selected.map((a) => a.id));
+  const sites = list.data?.stock_sites ?? [];
   return (
     <Dialog open={open} onClose={onClose} title="Chọn tài sản trong kho" size="lg"
       description={list.data?.as_of ? `Theo lần đồng bộ lúc ${formatDateTime(list.data.as_of)}. Trạng thái được kiểm tra lại trên SDP khi chạy bước gán.` : undefined}>
@@ -53,8 +54,13 @@ export function AssetPicker({ open, onClose, selected, onPick }: { open: boolean
           </Select>
         </Field>
       </div>
+      {sites.length > 0 && <p className="mb-3 text-sm text-muted">Chỉ hiện tài sản thuộc site: <b>{sites.join(", ")}</b>.</p>}
       {list.isLoading ? <LoadingRows rows={4} /> : list.data?.items.length === 0 ? (
-        <EmptyState icon={Search} title="Không có tài sản In Store phù hợp">Kiểm tra trạng thái tài sản trên SDP hoặc chạy đồng bộ lại.</EmptyState>
+        <EmptyState icon={Search} title="Không có tài sản In Store phù hợp">
+          {sites.length > 0
+            ? `Chỉ tài sản In Store thuộc site ${sites.join(", ")} chọn được. Tài sản ở site khác hoặc chưa có site cần được sửa site trên SDP rồi đồng bộ lại.`
+            : "Kiểm tra trạng thái tài sản trên SDP hoặc chạy đồng bộ lại."}
+        </EmptyState>
       ) : (
         <table className="w-full text-left">
           <caption className="sr-only">Tài sản trong kho</caption>
@@ -116,6 +122,12 @@ export function DraftConfig({ job, onSave, saving }: { job: Job; onSave: (patch:
     queryFn: () => api<{ id: string; name: string; email: string | null; employee_id: string | null }[]>(`/api/lifecycle/sdp-users?q=${encodeURIComponent(debouncedUserQ)}`),
     enabled: debouncedUserQ.trim().length >= 2,
   });
+  const prep = useQuery({
+    queryKey: ["job-prepare", job.id],
+    queryFn: () => api<{ allocation: { lines: { picked: { id: string; out_of_scope?: boolean }[] }[] } | null }>(`/api/lifecycle/jobs/${job.id}/prepare`),
+    enabled: job.params.kind === "onboard" && assets.length > 0,
+  });
+  const outOfScope = new Set((prep.data?.allocation?.lines ?? []).flatMap((l) => l.picked).filter((a) => a.out_of_scope).map((a) => a.id));
   if (job.params.kind === "offboard") return <MailboxOption job={job} onSave={onSave} saving={saving} />;
   return (
     <div className="space-y-4">
@@ -157,6 +169,7 @@ export function DraftConfig({ job, onSave, saving }: { job: Job; onSave: (patch:
             {assets.map((a) => (
               <li key={a.id} className="flex items-center justify-between gap-2 px-3 py-1.5">
                 <span>{a.name} <span className="text-sm text-muted">{a.product_type} · <Mono>{a.tag ?? "—"}</Mono></span></span>
+                {outOfScope.has(a.id) && <span className="inline-flex items-center gap-1 text-sm text-waiting"><AlertTriangle className="size-3.5" aria-hidden="true" />Ngoài site kho</span>}
                 <Button size="icon" variant="ghost" aria-label={`Bỏ ${a.name}`} onClick={() => onSave({ assets: assets.filter((x) => x.id !== a.id) })}>
                   <Trash2 className="size-4" aria-hidden="true" />
                 </Button>

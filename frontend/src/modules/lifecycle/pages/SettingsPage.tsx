@@ -33,6 +33,7 @@ interface Values {
   asset_state_in_repair: string;
   asset_state_to_be_returned: string;
   asset_fa_code_field: string;
+  stock_sites: string[];
   onboard_grace_days: number;
   offboard_grace_days: number;
   snapshot_retention_days: number;
@@ -124,6 +125,50 @@ interface SettingsResponse {
   field_titles: Record<string, string>;
   default_labels: Record<string, string>;
   profiles: { id: string; name: string; system_type: string; environment: string; enabled: boolean }[];
+}
+
+/** Pick the SDP sites the stock serves, from the sites seen in the latest asset snapshot (none ticked = filter off). */
+export function StockSitesPicker({ value, onChange }: { value: string[]; onChange: (sites: string[]) => void }) {
+  const seen = useQuery({
+    queryKey: ["lifecycle", "stock-sites"],
+    queryFn: () => api<{ as_of: string | null; sites: { name: string; count: number }[]; no_site: number }>("/api/lifecycle/settings/stock-sites"),
+  });
+  if (seen.isLoading) return <LoadingRows rows={2} />;
+  if (seen.error) return <ErrorState error={seen.error} onRetry={() => void seen.refetch()} />;
+  const sites = seen.data?.sites ?? [];
+  // Same folding as the backend (core.text.fold): no accents, đ -> d, lower case, one space between words.
+  const norm = (x: string) => x.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase().replace(/\s+/g, " ").trim();
+  const on = (name: string) => value.some((x) => norm(x) === norm(name));
+  const missing = value.filter((x) => !sites.some((s) => norm(s.name) === norm(x))); // ticked earlier, no stock there now
+  const toggle = (name: string, checked: boolean) => onChange(checked ? [...value, name] : value.filter((x) => norm(x) !== norm(name)));
+  return (
+    <fieldset>
+      <legend className="mb-1 text-sm font-medium">Site của kho thiết bị</legend>
+      {value.length === 0 ? (
+        <p className="mb-2 text-sm text-muted">Đang tắt: kho dùng tài sản của mọi site. Chọn site để chỉ gợi ý và cấp tài sản thuộc site đó.</p>
+      ) : (
+        <p className="mb-2 text-sm text-muted">Đang bật: chỉ tài sản kho thuộc {value.join(", ")}; tài sản ở site khác hoặc chưa có site không được gợi ý, không chọn được.</p>
+      )}
+      <div className="grid gap-1 sm:grid-cols-2">
+        {sites.map((s) => (
+          <label key={s.name} className="flex cursor-pointer items-center gap-2 text-sm">
+            <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={on(s.name)} onChange={(e) => toggle(s.name, e.target.checked)} />
+            {s.name} <span className="text-muted">({s.count} tài sản kho)</span>
+          </label>
+        ))}
+        {missing.map((x) => (
+          <label key={x} className="flex cursor-pointer items-center gap-2 text-sm">
+            <input type="checkbox" className="size-4 accent-[var(--primary)]" checked onChange={() => toggle(x, false)} />
+            {x} <span className="text-muted">(chưa thấy tài sản kho nào)</span>
+          </label>
+        ))}
+      </div>
+      {(seen.data?.no_site ?? 0) > 0 && (
+        <p className="mt-2 text-sm text-waiting">{seen.data?.no_site} tài sản kho chưa có site – sẽ không được dùng khi bật lọc cho tới khi sửa site trên SDP.</p>
+      )}
+      {sites.length === 0 && !seen.data?.no_site && <p className="text-sm text-muted">Chưa có dữ liệu tài sản kho. Chạy đồng bộ rồi quay lại chọn site.</p>}
+    </fieldset>
+  );
 }
 
 export function SettingsPage() {
@@ -537,6 +582,10 @@ export function SettingsPage() {
               onChange={(x) => set("match_assets_by_name", x)}
             />
           </div>
+        </Panel>
+
+        <Panel title="Kho thiết bị theo site">
+          <StockSitesPicker value={v.stock_sites} onChange={(x) => set("stock_sites", x)} />
         </Panel>
 
         <Panel title="Ngưỡng đối soát và lưu trữ">

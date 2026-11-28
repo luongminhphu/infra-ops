@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { CalendarClock, CheckCircle2, Coffee, Hand, LayoutList, Play, Plus, Recycle, ShoppingCart, Trash2, UserCheck } from "lucide-react";
+import { CalendarClock, CheckCircle2, CircleAlert, Coffee, Hand, LayoutList, Play, Plus, Recycle, ShoppingCart, Trash2, UserCheck } from "lucide-react";
 import { api } from "@/core/api/client";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { formatDate, isoDateVn } from "@/core/lib/format";
@@ -24,6 +24,7 @@ interface Asset {
   asset_tag: string | null;
   product: string | null;
   product_type: string | null;
+  out_of_scope?: boolean; // site changed on SDP since it was picked
 }
 interface Line {
   label: string;
@@ -47,7 +48,7 @@ interface Prepare {
     details: { key: string; label: string; value: string }[];
   };
   sdp_user: { id: string; name: string; email: string | null; employee_id: string | null } | null;
-  allocation: { status: string; lines: Line[] } | null;
+  allocation: { status: string; lines: Line[]; other_site?: string | null } | null;
 }
 interface PreviewStep {
   key: string;
@@ -184,6 +185,7 @@ function PrepareWizard({ job, act, canRun }: { job: Job; act: ReturnType<typeof 
   if (prep.isLoading || !prep.data) return <LoadingRows rows={6} />;
   const p = prep.data;
   const lines = p.allocation?.lines ?? [];
+  const outOfScope = new Set(lines.flatMap((l) => l.picked).filter((a) => a.out_of_scope).map((a) => a.id));
   const suggested = lines.flatMap((l) => [...l.picked, ...l.reuse]).map(toJobAsset);
   const current = job.params.assets ?? [];
   const chosen = assets ?? (current.length ? current : suggested);
@@ -311,6 +313,7 @@ function PrepareWizard({ job, act, canRun }: { job: Job; act: ReturnType<typeof 
                 <Recycle className="size-4 shrink-0 text-primary" aria-hidden="true" />
                 <span className="min-w-0 flex-1">{a.name} <span className="text-sm text-muted">{a.product_type} · <Mono>{a.tag ?? "—"}</Mono></span></span>
                 {suggested.some((s) => s.id === a.id) && <From>gợi ý từ kho</From>}
+                {outOfScope.has(a.id) && <span className="inline-flex items-center gap-1 text-sm text-waiting"><CircleAlert className="size-3.5" aria-hidden="true" />Ngoài site kho</span>}
                 {canRun && (
                   <Button size="icon" variant="ghost" aria-label={`Bỏ ${a.name}`} onClick={() => setAssets(chosen.filter((x) => x.id !== a.id))}>
                     <Trash2 className="size-4" aria-hidden="true" />
@@ -319,6 +322,12 @@ function PrepareWizard({ job, act, canRun }: { job: Job; act: ReturnType<typeof 
               </li>
             ))}
           </ul>
+        )}
+        {p.allocation?.status === "other_site" && (
+          <p role="status" className="mt-4 flex items-start gap-1.5 rounded-sm border border-waiting/40 bg-waiting-soft px-3 py-2 text-sm">
+            <CircleAlert className="mt-0.5 size-4 shrink-0 text-waiting" aria-hidden="true" />
+            <span>Nhân viên ở site khác{p.allocation.other_site ? ` (${p.allocation.other_site})` : ""} – cấp phát xử lý ngoài app; tài sản đã chọn vẫn được giữ chỗ.</span>
+          </p>
         )}
         {waits.length > 0 && (
           <p role="status" className="mt-4 flex items-start gap-1.5 rounded-sm border border-waiting/40 bg-waiting-soft px-3 py-2 text-sm">

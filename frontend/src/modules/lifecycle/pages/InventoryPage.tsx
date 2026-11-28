@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Boxes, CheckCircle2, Hourglass, PackageOpen, PackageSearch, Pencil, ShoppingCart, Wand2 } from "lucide-react";
+import { Boxes, CheckCircle2, CircleAlert, Hourglass, PackageOpen, PackageSearch, Pencil, ShoppingCart, Wand2 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/core/api/client";
 import { useAuth } from "@/core/auth/AuthProvider";
@@ -21,6 +21,7 @@ interface Asset {
   product: string | null;
   product_type: string | null;
   returned?: boolean;
+  out_of_scope?: boolean; // picked on a job draft but not of the stock sites (site changed on SDP since)
 }
 interface Line {
   label: string;
@@ -44,7 +45,9 @@ export interface PlanRequest {
   level: string | null; // allocation-matrix row (cấp bậc), from the job title
   level_reason: string;
   job: { id: string; status: string; version: number } | null;
-  status: "no_band" | "buy" | "wait" | "covered";
+  status: "no_band" | "buy" | "wait" | "covered" | "other_site";
+  site_warning?: string | null; // free-text work location outside the stock sites (no SDP user site): still counted
+  other_site: string | null; // the employee sits at a site the stock does not serve
   lines: Line[];
 }
 export interface Allocation {
@@ -54,6 +57,8 @@ export interface Allocation {
   bands: string[]; // matrix: its row names (what IT can pick by hand)
   matrix: boolean; // the allocation matrix decides by job title
   no_band: number; // hires without a band / matrix row: their need is not in to_buy
+  stock_sites: string[]; // empty = every site (filter off)
+  out_of_scope: { count: number; held: number }; // stock assets of other sites / without a site
 }
 export interface PurchaseLite {
   source_ref: string | null;
@@ -66,6 +71,7 @@ const REQ_STATUS: Record<PlanRequest["status"], { status: Status; label: string 
   buy: { status: "warning", label: "Thiếu thiết bị" },
   wait: { status: "waiting", label: "Chờ máy cũ" },
   no_band: { status: "waiting", label: "Chưa có band" },
+  other_site: { status: "waiting", label: "Cấp phát tại site khác" },
 };
 
 interface StockItem extends Asset {
@@ -209,7 +215,21 @@ export function RequestCard({ r, purchases, bands, matrix = false }: { r: PlanRe
         </span>
       </div>
 
-      {r.status === "no_band" ? (
+      {r.site_warning && r.status !== "other_site" && (
+        <p className="mt-3 flex items-start gap-1.5 text-sm text-waiting">
+          <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          Chưa xác định được site (nơi làm việc ghi trong request: {r.site_warning}) – vẫn tính cấp phát từ kho; kiểm tra nếu nhân viên làm ở site khác.
+        </p>
+      )}
+      {r.status === "other_site" ? (
+        <p className="mt-3 flex items-start gap-1.5 text-sm text-waiting">
+          <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          Cấp phát tại site khác – xử lý ngoài app{r.other_site ? ` (nơi làm việc: ${r.other_site})` : ""}. Kho chỉ phục vụ site đã cấu hình nên không gợi ý thiết bị và không tính vào số Thiếu.
+          {r.lines.flatMap((l) => l.picked).map((a) => (
+            <span key={a.id} className="ml-2 inline-flex items-center gap-1 rounded-sm bg-done-soft px-1.5 py-0.5 text-done"><CheckCircle2 className="size-3.5" aria-hidden="true" />Đã chọn (đang giữ chỗ): {assetText(a)}</span>
+          ))}
+        </p>
+      ) : r.status === "no_band" ? (
         <p className="mt-3 text-sm text-waiting">
           {matrix
             ? "Chức danh không khớp hàng nào của Ma trận cấp phát – bấm biểu tượng bút để chọn cấp bậc, hoặc thêm hàng mặc định trong Cấu hình module."
@@ -225,6 +245,9 @@ export function RequestCard({ r, purchases, bands, matrix = false }: { r: PlanRe
                 <span className="flex min-w-0 flex-1 flex-wrap gap-1.5">
                   {l.picked.map((a) => (
                     <span key={a.id} className="inline-flex items-center gap-1 rounded-sm bg-done-soft px-1.5 py-0.5 text-done"><CheckCircle2 className="size-3.5" aria-hidden="true" />Đã chọn: {assetText(a)}</span>
+                  ))}
+                  {l.picked.filter((a) => a.out_of_scope).map((a) => (
+                    <span key={`site-${a.id}`} className="inline-flex items-center gap-1 rounded-sm bg-waiting-soft px-1.5 py-0.5 text-waiting"><CircleAlert className="size-3.5" aria-hidden="true" />{assetText(a)} không còn thuộc site kho – bỏ chọn hoặc sửa site trên SDP</span>
                   ))}
                   {l.reuse.map((a) => (
                     <Link

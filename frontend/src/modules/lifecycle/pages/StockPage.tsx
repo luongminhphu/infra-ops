@@ -37,9 +37,21 @@ interface StockItem {
   reserved_for: { name: string | null; display_id: string; chosen: boolean } | null;
   missing: ("asset_tag" | "serial")[];
 }
+interface OutsideItem {
+  id: string;
+  name: string | null;
+  asset_tag: string | null;
+  serial: string | null;
+  product: string | null;
+  product_type: string | null;
+  site: string | null;
+  status: Origin;
+}
 interface Stock {
   as_of: string | null;
   items: StockItem[];
+  stock_sites: string[]; // empty = every site (filter off)
+  out_of_scope: { count: number; held: number; items: OutsideItem[] }; // read-only: other sites / no site
   states: { in_store: string; pending: string; disposed: string; inventory: string; in_repair: string };
   can: { manage: boolean; dispose: boolean };
 }
@@ -432,6 +444,34 @@ function AssetsTab({ d }: { d: Stock }) {
   );
 }
 
+/** Stock assets the app never offers (other site / no site): read-only, so the site can be fixed on SDP. */
+function OutOfScope({ d }: { d: Stock }) {
+  const o = d.out_of_scope;
+  if (d.stock_sites.length === 0 || o.count === 0) return null;
+  return (
+    <details className="mb-3 rounded-md border border-waiting bg-surface p-3 text-sm">
+      <summary className="flex cursor-pointer items-start gap-1.5 text-waiting">
+        <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <span>
+          {o.count} tài sản ở kho ngoài phạm vi ({d.stock_sites.join(", ")}) hoặc chưa có site – không được gợi ý cấp.
+          {o.held > 0 && ` ${o.held} tài sản đang giữ cho Job.`}
+        </span>
+      </summary>
+      <p className="mt-2 text-muted">Sửa site trên ServiceDesk Plus rồi đồng bộ lại để đưa vào kho.</p>
+      <ul aria-label="Tài sản kho ngoài phạm vi" className="mt-2 divide-y divide-line">
+        {o.items.map((i) => (
+          <li key={i.id} className="flex flex-wrap gap-x-3 py-1">
+            <Mono>{i.asset_tag ?? i.name ?? i.id}</Mono>
+            <span>{i.product ?? i.product_type ?? "—"}</span>
+            <span className="text-muted">{i.site ?? "Chưa có site"}</span>
+          </li>
+        ))}
+      </ul>
+      {o.count > o.items.length && <p className="mt-1 text-xs text-muted">Hiển thị {o.items.length} tài sản đầu tiên.</p>}
+    </details>
+  );
+}
+
 /** Kho thiết bị: what new hires need from stock, and every asset in stock (one page, one vocabulary). */
 export function StockPage() {
   const { can } = useAuth();
@@ -445,7 +485,7 @@ export function StockPage() {
   });
   const a = alloc.data;
   const s = stock.data;
-  const needAction = (a?.requests ?? []).filter((r) => r.status !== "covered").length;
+  const needAction = (a?.requests ?? []).filter((r) => r.status !== "covered" && r.status !== "other_site").length;
   // Default: coordinators with nothing to prepare land on the assets; everyone else on the people to equip.
   const tab = params.get("tab") ?? (s?.can.manage && a && needAction === 0 ? "assets" : "onboard");
   const go = (next: Record<string, string>) => {
@@ -473,6 +513,7 @@ export function StockPage() {
               <span className="block"><b>Dự kiến</b> lấy tài sản đúng loại theo band – <b>hàng Thu hồi trước, hàng Mới sau</b>; ai bắt đầu sớm hơn được ưu tiên.</span>
               <span className="block"><b>Nguồn:</b> Mới hoặc Thu hồi (đồng bộ tự nhận ra hoặc đánh dấu tay). <b>Chờ thanh lý</b> (“{s?.states.pending ?? "Expired"}” trên SDP) không tính vào Trong kho; thanh lý đổi sang “{s?.states.disposed ?? "Disposed"}” – chỉ Manager và Administrator.</span>
               <span className="block"><b>Mới nhập – chưa kiểm</b> (“{s?.states.inventory ?? "Inventory"}”) và <b>Đang sửa</b> (“{s?.states.in_repair ?? "In Repair"}”) không được gợi ý cấp; kiểm xong / sửa xong thì chuyển về “{s?.states.in_store ?? "In Store"}”.</span>
+              <span className="block"><b>Phạm vi site:</b> khi Quản lý bật trong Cấu hình module, kho chỉ dùng tài sản thuộc site đã chọn (ví dụ HO SITE). Tài sản kho ở site khác hoặc chưa có site không được gợi ý, không chọn được và không đổi trạng thái được – sửa site trên SDP rồi đồng bộ lại. Nhân viên làm việc ở site khác thì cấp phát ngoài app.</span>
               <span className="block">Thay đổi trên SDP chạy bằng API key của chính bạn (Khoá API của tôi). Mã tài sản và serial là bắt buộc – tài sản thiếu được đánh dấu đỏ.</span>
             </HelpTip>
           </>
@@ -490,6 +531,8 @@ export function StockPage() {
       ) : (
         <>
           <p className="mb-3 text-sm text-muted">Theo dữ liệu đồng bộ lúc {formatDateTime(s.as_of)}.</p>
+          {s.stock_sites.length > 0 && <p className="mb-3 text-sm text-muted">Kho chỉ dùng tài sản thuộc site: <b>{s.stock_sites.join(", ")}</b>.</p>}
+          <OutOfScope d={s} />
           {a.no_band > 0 && (
             <p className="mb-3 flex items-start gap-1.5 text-sm text-waiting">
               <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />

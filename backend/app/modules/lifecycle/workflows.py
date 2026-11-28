@@ -63,6 +63,7 @@ from app.modules.lifecycle.models import ReconRow, Snapshot
 from app.modules.lifecycle.queries import latest_run
 from app.modules.lifecycle.settings import MODULE_ID
 from app.modules.lifecycle.settings import load as load_module_settings
+from app.modules.lifecycle.site_scope import site_in_scope
 
 log = get_logger(__name__)
 
@@ -397,6 +398,11 @@ async def assign_assets(ctx: StepContext) -> StepOutcome:
                         f"Tài sản {cur['name']} đang ở trạng thái “{cur['state']}”"
                         f"{f' (gán cho {cur["user_name"]})' if cur['user_name'] else ''}, không phải “{s.asset_state_in_store}”. "
                         "Chọn tài sản khác trong Job hoặc xử lý trên SDP rồi chạy lại."
+                    )
+                if not site_in_scope(cur["site"], s):
+                    raise AppError(
+                        f"Tài sản {cur['name']} thuộc site “{cur['site'] or 'chưa có site'}”, ngoài phạm vi kho "
+                        f"({', '.join(s.stock_sites)}). Sửa site trên SDP rồi chạy lại."
                     )
                 await c.update_asset(a["id"], s.asset_state_in_use, uid)
                 done[a["id"]] = a

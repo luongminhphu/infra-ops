@@ -4,6 +4,7 @@ and what must be bought (then proposed as a purchase request in the workload mod
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -26,6 +27,7 @@ from app.modules.lifecycle.parsing import fold
 from app.modules.lifecycle.queries import latest_run
 from app.modules.lifecycle.settings import FIELD_TITLES, MODULE_ID
 from app.modules.lifecycle.settings import load as load_module_settings
+from app.modules.lifecycle.site_scope import employee_site_ok, in_stock_scope, site_in_scope
 
 router = APIRouter(tags=["lifecycle-inventory"])
 view = require("lifecycle.job.view")
@@ -40,7 +42,10 @@ def band_of(req: LifecycleRequest) -> tuple[str | None, str | None]:
 
 
 def _asset(a: dict[str, Any]) -> dict[str, Any]:
-    return {k: a.get(k) for k in ("id", "name", "asset_tag", "product", "product_type", "returned")}
+    return {
+        k: a.get(k)
+        for k in ("id", "name", "asset_tag", "product", "product_type", "returned", "site", "out_of_scope")
+    }
 
 
 def _line(line: Line) -> dict[str, Any]:
@@ -78,9 +83,11 @@ async def build_plan(session: AsyncSession) -> dict[str, Any]:
             )
         ).all():
             assets[s.data["id"]] = s.data
-    stock = [
+    all_stock = [
         a for a in assets.values() if a.get("state") == settings.asset_state_in_store and not a.get("user_id")
     ]
+    # Only assets of the configured sites feed allocation, the stock page and the pickers (filter off = all).
+    stock = [a for a in all_stock if in_stock_scope(a, settings)]
     # Returned (thu hồi) devices are suggested before new stock.
     stock = returned_first(stock, set((await session.scalars(select(AssetReturn.asset_id))).all()))
 
@@ -112,18 +119,62 @@ async def build_plan(session: AsyncSession) -> dict[str, Any]:
                 jobs[j.external_ref] = j  # type: ignore[index]
     reqs = [r for r in reqs if not (r.id in jobs and jobs[r.id].status == "completed")]
 
-    needs = []
+    # Employee site: the SDP user's (latest snapshot), else the request's work location.
+    user_sites: dict[str, str | None] = {}
+    if run is not None and reqs:
+        for e, d in (
+            await session.execute(
+                select(Snapshot.employee_id, Snapshot.data).where(
+                    Snapshot.run_id == run.id,
+                    Snapshot.system == "sdp_user",
+                    Snapshot.employee_id.in_([r.employee_id for r in reqs if r.employee_id]),
+                )
+            )
+        ).all():
+            user_sites[e] = d.get("site")
+    other_site: dict[str, str] = {}  # request -> site served outside the app (SDP user site only)
+    site_warning: dict[
+        str, str
+    ] = {}  # request -> free-text work location that does not match: still allocated
+    if settings.stock_sites:
+        for r in reqs:
+            if site := user_sites.get(r.employee_id or ""):
+                if not employee_site_ok(site, settings):
+                    other_site[r.id] = site
+            elif (wl := ((r.fields or {}).get("work_location") or "").strip()) and not site_in_scope(
+                wl, settings
+            ):
+                site_warning[r.id] = wl  # free text, not an SDP site name: never excludes the request
+
+    needs: list[Need] = []
+    other_needs: list[Need] = []
     levels: dict[str, tuple[str | None, str]] = {}  # request -> (matrix row, why)
+    held: set[str] = set()  # out-of-scope assets still picked on a job draft
     for r in reqs:
         job = jobs.get(r.id)
-        picked = [{**a, **assets.get(a["id"], {})} for a in (job.params.get("assets", []) if job else [])]
+        picked = []
+        for a in job.params.get("assets", []) if job else []:
+            live = assets.get(a["id"], {})
+            out = (
+                bool(live)
+                and live.get("state") == settings.asset_state_in_store
+                and not in_stock_scope(live, settings)
+            )
+            if out:
+                held.add(a["id"])
+            picked.append({**a, **live, "out_of_scope": out})
         f = r.fields or {}
         items, level, why = settings.items_for_employee(
             f.get("job_title"), f.get("band"), f.get("department"), r.band_override
         )
         levels[r.id] = (level, why)
-        needs.append(Need(r.id, r.effective_date, band_of(r)[0], picked, items))
-    plan = allocate(needs, settings.allocation_standard, stock)
+        (other_needs if r.id in other_site else needs).append(
+            Need(r.id, r.effective_date, band_of(r)[0], picked, items)
+        )
+    # Another site's request is not served by the app, but assets already picked for it stay reserved.
+    held_elsewhere = {a["id"] for n in other_needs for a in n.picked}
+    plan = allocate(needs, settings.allocation_standard, [a for a in stock if a["id"] not in held_elsewhere])
+    plan |= allocate([n for n in other_needs if n.picked], settings.allocation_standard, [])
 
     # Which upcoming onboard each stock asset is set aside for: chosen on its job draft, or only suggested.
     reserved: dict[str, dict[str, Any]] = {}
@@ -136,10 +187,14 @@ async def build_plan(session: AsyncSession) -> dict[str, Any]:
                     a["id"], {"name": r.full_name, "display_id": r.display_id or r.id, "chosen": chosen}
                 )
     in_stock = {a["id"] for a in stock}
+    out_of_scope = [a for a in all_stock if not in_stock_scope(a, settings)]
     summary = []
     # One stock row per label: matrix rows can give the same device under the same name.
     for item in {i.label: i for i in settings.allocation_standard}.values():
-        lines = [ln for lines in plan.values() for ln in lines if ln.label == item.label]
+        lines = [ln for rid, ls in plan.items() for ln in ls if ln.label == item.label]
+        buy_lines = [
+            ln for rid, ls in plan.items() if rid not in other_site for ln in ls if ln.label == item.label
+        ]
         summary.append(
             {
                 "label": item.label,
@@ -149,8 +204,8 @@ async def build_plan(session: AsyncSession) -> dict[str, Any]:
                 # Only assets still in stock: in_store = free + planned holds exactly.
                 "planned": sum(a["id"] in in_stock for ln in lines for a in [*ln.picked, *ln.reuse]),
                 "chosen": sum(a["id"] in in_stock for ln in lines for a in ln.picked),
-                "to_buy": sum(ln.buy for ln in lines),
-                "waiting": sum(ln.wait for ln in lines),  # reuse-only lines with no returned device free
+                "to_buy": sum(ln.buy for ln in buy_lines),
+                "waiting": sum(ln.wait for ln in buy_lines),  # reuse-only lines with no returned device free
                 # Stock detail: every matching In Store asset and who it is set aside for.
                 "items": sorted(
                     (
@@ -191,7 +246,7 @@ async def build_plan(session: AsyncSession) -> dict[str, Any]:
     out = []
     for r in reqs:
         band, source = band_of(r)
-        lines = plan[r.id]
+        lines = plan.get(r.id, [])
         job = jobs.get(r.id)
         out.append(
             {
@@ -207,14 +262,18 @@ async def build_plan(session: AsyncSession) -> dict[str, Any]:
                 "level": levels[r.id][0],
                 "level_reason": levels[r.id][1],
                 "job": {"id": str(job.id), "status": job.status, "version": job.version} if job else None,
-                "status": "no_band"
+                "other_site": other_site.get(r.id),
+                "site_warning": site_warning.get(r.id),
+                "status": "other_site"
+                if r.id in other_site
+                else "no_band"
                 if (levels[r.id][0] is None if settings.allocation_matrix else band is None)
                 else (
                     "buy"
                     if any(ln.buy for ln in lines)
                     else ("wait" if any(ln.wait for ln in lines) else "covered")
                 ),
-                "lines": [_line(ln) for ln in lines],
+                "lines": [_line(replace(ln, buy=0, wait=0) if r.id in other_site else ln) for ln in lines],
             }
         )
     # What IT can pick by hand for a request: matrix rows, or the bands of hand-written lines.
@@ -232,6 +291,8 @@ async def build_plan(session: AsyncSession) -> dict[str, Any]:
         "bands": bands,
         "matrix": settings.allocation_matrix is not None,
         "no_band": no_band,
+        "stock_sites": settings.stock_sites,
+        "out_of_scope": {"count": len(out_of_scope), "held": len(held)},
     }
 
 

@@ -24,6 +24,7 @@ interface Values {
   quote_categories: string[];
   quote_threshold_vnd: number;
   quotes_required: number;
+  receive_site: string;
   asset_tag_prefix: string;
   asset_tag_codes: Record<string, string>;
   po_email_to: string[];
@@ -75,6 +76,7 @@ function SettingsForm({ data }: { data: SettingsResponse }) {
           quote_categories: text.quote_categories.split(",").map((x) => x.trim()).filter(Boolean),
           po_email_cc: emails(text.po_email_cc),
           asset_tag_prefix: v.asset_tag_prefix.trim(),
+          receive_site: v.receive_site.trim(),
           // "Laptop=LT, Màn hình=MN" → { Laptop: "LT", "Màn hình": "MN" }
           asset_tag_codes: Object.fromEntries(
             text.asset_tag_codes.split(",").map((x) => x.split("=").map((y) => y.trim())).filter(([k, c]) => k && c),
@@ -165,6 +167,9 @@ function SettingsForm({ data }: { data: SettingsResponse }) {
           </div>
           <Field label="Tiền tố mã tài sản" hint={`Mã gợi ý khi nhận hàng: ${v.asset_tag_prefix || "…"}-<năm>-<loại>-<4 ký tự cuối serial>.`} error="Nhập tiền tố, vd. HCM." showError={prefixBad}>
             <Input value={v.asset_tag_prefix} maxLength={20} onChange={(e) => setV({ ...v, asset_tag_prefix: e.target.value })} />
+          </Field>
+          <Field label="Site của tài sản nhập kho" hint="Site gán cho tài sản tạo trên SDP khi nhận hàng (mặc định HO SITE), để vào đúng phạm vi Kho thiết bị. Để trống thì không gán site. Serial đã có trên SDP giữ nguyên site.">
+            <Input value={v.receive_site} maxLength={128} onChange={(e) => setV({ ...v, receive_site: e.target.value })} />
           </Field>
           <Field label="Mã loại thiết bị" hint="Nhóm trong Bảng giá = mã, cách nhau dấu phẩy (vd. Laptop=LT, Màn hình=MN). Nhóm không có ở đây lấy chữ cái đầu.">
             <Input value={text.asset_tag_codes} onChange={(e) => setText({ ...text, asset_tag_codes: e.target.value })} />

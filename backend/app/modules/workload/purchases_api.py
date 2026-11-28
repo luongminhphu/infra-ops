@@ -534,6 +534,7 @@ async def receive_target(
         if prof
         else None,
         "state": settings.asset_state_in_store,
+        "site": settings.receive_site,
         "asset_tag": {"prefix": settings.asset_tag_prefix, "codes": settings.asset_tag_codes},
     }
 
@@ -670,6 +671,7 @@ async def receive(
             "purchase_id": str(p.id),
             "product": cat.sdp_product,
             "state": settings.asset_state_in_store,
+            "site": settings.receive_site.strip(),
             "units": [{"serial": u.serial.strip(), "asset_tag": u.asset_tag.strip()} for u in body.units],
         },
         subject_key=str(p.id),

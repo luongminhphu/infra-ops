@@ -275,6 +275,7 @@ Test không bao giờ gọi hệ thống thật: SDP/BioStar được mock bằn
 | 74 | Playbook trong Job: trang Job Onboard / Offboard / Thuyên chuyển tự hiện Playbook, bước Job hiện trạng thái thật, tick bước tay, chọn nhánh, ghim phiên bản theo Job, nhắc trong "Việc tiếp theo" | Xong, chưa thử với Job/SDP thật |
 | 75 | UI/UX theo critique: nhận Job trong wizard, SLA/Tổng quan trung thực, Playbook gọn, wizard tập trung | Xong, chưa thử với SDP thật |
 | 76 | Đổi chức danh (Thăng chức / Thay đổi chức danh): loại riêng, Job chỉ đổi chức danh AD, license/thiết bị đề xuất | Xong, chưa thử với SDP/AD thật |
+| 77 | Kho thiết bị theo site (HO SITE): lọc kho/gợi ý/chọn theo site cấu hình (mặc định tắt), nhận hàng gán site | Xong, chưa thử với SDP thật |
 
 ## Đăng nhập
 
