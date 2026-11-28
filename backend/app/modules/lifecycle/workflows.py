@@ -238,6 +238,32 @@ async def _document_step(ctx: StepContext, kind_short: str) -> StepOutcome:
             {"document_id": doc_id},
             retry_in_seconds=60,
         )
+    built = await _document_data(ctx, kind_short)
+    if isinstance(built, StepOutcome):
+        return built
+    data = built
+    if dryrun.active() is not None or ctx.job.dry_run:
+        # A dry run never creates a Document (no number, no signature wait): the PDF is rendered on demand.
+        try:
+            documents.validate_data(kind, data)  # same check (and message) as the real draft
+        except AppError as exc:
+            return StepOutcome("failed", exc.message)
+        return StepOutcome(
+            "done",
+            f"[Giả định] Biên bản {kind.title.lower()} sẽ được lập, chốt số và ký. Xem bản xem trước (số DRY RUN).",
+            {"dry_run_document": {"kind": kind.key, "data": data}, "number": "DRY RUN"},
+        )
+    doc = await documents.create_draft(ctx.session, ctx.actor, kind, MODULE_ID, data, job_id=ctx.job.id)
+    return StepOutcome(
+        "waiting",
+        f"Đã lập bản nháp {kind.title.lower()}. Kiểm tra, chốt, in cho các bên ký và tải bản ký lên.",
+        {"document_id": str(doc.id)},
+        retry_in_seconds=60,
+    )
+
+
+async def _document_data(ctx: StepContext, kind_short: str) -> dict[str, Any] | StepOutcome:
+    """Record data prefilled from the Job (shared by the real draft and the dry-run preview); failed outcome if empty."""
     s = await load_module_settings(ctx.session)
     emp = _emp(ctx)
     today = today_vn().isoformat()
@@ -263,7 +289,7 @@ async def _document_step(ctx: StepContext, kind_short: str) -> StepOutcome:
             "failed", "Không có thiết bị nào để lập biên bản. Bỏ qua bước này nếu không cần biên bản."
         )
     sdp = ctx.outputs.get("find_sdp_user") or {}
-    data = {
+    return {
         "employee": {
             "id": emp["id"],
             "full_name": emp.get("full_name") or emp["id"],
@@ -277,13 +303,6 @@ async def _document_step(ctx: StepContext, kind_short: str) -> StepOutcome:
         "request_id": ctx.params.get("request_id"),
         "assets": assets,
     }
-    doc = await documents.create_draft(ctx.session, ctx.actor, kind, MODULE_ID, data, job_id=ctx.job.id)
-    return StepOutcome(
-        "waiting",
-        f"Đã lập bản nháp {kind.title.lower()}. Kiểm tra, chốt, in cho các bên ký và tải bản ký lên.",
-        {"document_id": str(doc.id)},
-        retry_in_seconds=60,
-    )
 
 
 async def close_request(ctx: StepContext) -> StepOutcome:
@@ -292,7 +311,8 @@ async def close_request(ctx: StepContext) -> StepOutcome:
     rid = ctx.params["request_id"]
     done = dict(ctx.step.output or {})
     doc_key = "handover_doc" if ctx.params.get("kind") == "onboard" else "return_doc"
-    doc_id = (ctx.outputs.get(doc_key) or {}).get("document_id")
+    doc_out = ctx.outputs.get(doc_key) or {}
+    doc_id = doc_out.get("document_id")  # None in a dry run: no Document exists
     try:
         async with await _sdp(ctx, Purpose.WRITE) as c:
             if doc_id and not done.get("attached"):
@@ -316,6 +336,15 @@ async def close_request(ctx: StepContext) -> StepOutcome:
                             doc, {"type": "sdp_attach", "ok": True, "request_id": rid, "by": ctx.actor.upn}
                         )
                     done["attached"] = doc.number
+            if (rec := dryrun.active()) and doc_out.get("dry_run_document") and not done.get("attached_assumed"):
+                rec.assume(
+                    "sdp",
+                    "attach_document",
+                    f"/api/v3/requests/{rid}",
+                    {"kind": doc_out["dry_run_document"]["kind"]},
+                    "Khi chạy thật: đính kèm biên bản đã ký vào request.",
+                )
+                done["attached_assumed"] = True
             if s.sdp_add_note and not done.get("noted"):
                 # Our note names infra-ops and the employee id; SDP may reformat the HTML, so match text.
                 emp_id = f"({_emp(ctx).get('id')})"

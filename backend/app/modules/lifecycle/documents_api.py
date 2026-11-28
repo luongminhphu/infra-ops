@@ -5,22 +5,33 @@ from __future__ import annotations
 import uuid
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit.service import record
-from app.core.auth.deps import CurrentUser, require
+from app.core.auth.deps import CurrentUser, current_user, require
 from app.core.connections.service import open_connection
 from app.core.connectors.base import Purpose
 from app.core.connectors.http import ConnectorHttpError
 from app.core.connectors.sdp import SdpClient
 from app.core.db import get_session
 from app.core.documents.api import document_out
-from app.core.documents.service import add_event, check_doc_scope, get_document, kind_or_404
+from app.core.documents.service import (
+    active_template,
+    add_event,
+    check_doc_scope,
+    get_document,
+    kind_or_404,
+    render,
+    validate_data,
+)
 from app.core.errors import AppError, Conflict, NotFound
+from app.core.logging import get_logger
 from app.core.storage.service import read_file
+from app.core.workflow import engine
+from app.core.workflow.api import check_job_scope
 from app.core.timeutil import today_vn
 from app.modules.lifecycle.documents import (
     CONDITION_LABEL,
@@ -34,6 +45,7 @@ from app.modules.lifecycle.queries import latest_run
 from app.modules.lifecycle.settings import MODULE_ID
 from app.modules.lifecycle.settings import load as load_module_settings
 
+log = get_logger(__name__)
 router = APIRouter(tags=["lifecycle-documents"])
 view = require("lifecycle.documents.view")
 create = require("lifecycle.documents.create")
@@ -228,3 +240,41 @@ async def attach_to_sdp(
     )
     await session.commit()
     return document_out(doc, kind_or_404(doc.kind)[1], user)
+
+
+@router.get("/jobs/{job_id}/dry-run-document/{step_key}.pdf")
+async def dry_run_document(
+    job_id: uuid.UUID,
+    step_key: Literal["handover_doc", "return_doc"],
+    user: CurrentUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    """Preview of the record a dry-run Job would create (number "DRY RUN"). Read-only: nothing is stored."""
+    job = await engine.get_job_for(session, user.permissions, job_id)  # dry-run Jobs need core.workflow.dry_run
+    if job.module_id != MODULE_ID or not job.dry_run:
+        raise NotFound("Không tìm thấy Job.")
+    check_job_scope(user, job)
+    engine.need(user.permissions, engine.workflow_or_404(job.workflow_key)[1].view_permission)
+    step = next((st for st in job.steps if st.key == step_key), None)
+    preview = ((step.output if step else None) or {}).get("dry_run_document")
+    if not preview:
+        raise NotFound("Bước này chưa lập biên bản xem trước.")
+    kind = kind_or_404(preview["kind"])[1]
+    try:
+        _, pdf = await render(
+            session, kind, await active_template(session, kind.key), validate_data(kind, preview["data"]), "DRY RUN"
+        )
+    except AppError:
+        raise
+    except Exception as exc:
+        log.error("dry_run_document_failed", job_id=str(job_id), step=step_key, error=type(exc).__name__)
+        raise AppError("Không dựng được bản xem trước biên bản.", code="dry_run_document_failed") from exc
+    return Response(
+        pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f"inline; filename={kind.prefix}-DRY-RUN.pdf",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
