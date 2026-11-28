@@ -9,7 +9,7 @@ from typing import Any, ClassVar
 
 import pytest
 from ldap3 import MODIFY_ADD, MODIFY_DELETE, Connection, Server
-from ldap3.core.exceptions import LDAPConnectionIsReadOnlyError
+from ldap3.core.exceptions import LDAPConnectionIsReadOnlyError, LDAPSocketOpenError
 from pydantic import BaseModel
 
 from app.core.connectors import active_directory as ad
@@ -138,7 +138,7 @@ async def test_ad_set_password_effect_has_no_password(fake_ldap: type[FakeConn])
     with dryrun.use(rec):
         async with ad.AdClient(ad_ctx(True)) as c:
             await c.set_password_random(DN)
-    dumped = json.dumps(rec.effects[0].payload)
+    dumped = json.dumps(rec.effects[0].payload, ensure_ascii=False)
     assert dryrun.HIDDEN in dumped and "bytes" not in dumped and "sha256" not in dumped
     assert rec.effects[0].payload == {"changes": {"unicodePwd": dryrun.HIDDEN}}
 
@@ -176,7 +176,6 @@ async def test_ad_dry_run_without_recorder_fails_closed(fake_ldap: type[FakeConn
 @pytest.mark.parametrize(
     "call",
     [
-        lambda c: c.add("CN=x,DC=a", "user", {}),
         lambda c: c.modify("CN=x,DC=a", {"title": [("MODIFY_REPLACE", ["x"])]}),
         lambda c: c.modify_dn("CN=x,DC=a", "CN=y"),
         lambda c: c.delete("CN=x,DC=a"),
@@ -187,6 +186,14 @@ def test_ldap3_read_only_blocks_writes(call: Any) -> None:
     conn = Connection(Server("ldaps://127.0.0.1:1", use_ssl=True), read_only=True)
     with pytest.raises(LDAPConnectionIsReadOnlyError):
         call(conn)
+
+
+def test_ldap3_read_only_does_not_block_add() -> None:
+    # Finding (ldap3 2.9.1): Connection.add never checks read_only, so the _do guard is the only protection
+    # for "add"; read_only is defence in depth for modify/modify_dn/delete only.
+    conn = Connection(Server("ldaps://127.0.0.1:1", use_ssl=True), read_only=True)
+    with pytest.raises(LDAPSocketOpenError):
+        conn.add("CN=x,DC=a", "user", {})
 
 
 def test_ad_source_has_no_other_conn_writes() -> None:
