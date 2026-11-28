@@ -268,7 +268,7 @@ async def test_exchange_dry_run_records_writes_reads_for_real(fake_ps: type[Fake
             assert (
                 c._run("Set-RemoteMailbox", {"Identity": "z", "Hidden": True}) == []
             )  # primitive guarded too
-            assert await c.get_remote_mailbox("a.b") == {"Name": "a"}
+            assert await c.get_remote_mailbox("other") == {"Name": "a"}  # not written by this Job: a real Get
     assert [x[0] for x in fake_ps.calls] == ["Get-RemoteMailbox"]
     assert [(e.system, e.op, e.target) for e in rec.effects] == [
         ("exchange", "Enable-RemoteMailbox", "a.b"),

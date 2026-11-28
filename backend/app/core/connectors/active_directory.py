@@ -111,6 +111,110 @@ def _flat(entry: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+_CANON = {a.lower(): a for a in USER_ATTRS}
+FAKE_NEW_UAC = 546  # a user created without a password is NORMAL_ACCOUNT | ACCOUNTDISABLE until enabled
+
+
+def _dkey(dn: str) -> Any:
+    return tuple(_rdns(dn) or ()) or dn.strip().lower()  # hashable, case/space-insensitive
+
+
+class _Ent:
+    """One directory entry this Job touched: a real one (patched / moved / deleted) or a fake (created)."""
+
+    def __init__(self, dn: str, fake: bool) -> None:
+        self.dn, self.orig, self.fake = dn, dn, fake
+        self.attrs: dict[str, list[Any]] = {}  # lower-cased attribute -> values
+        self.add: list[str] = []  # groups joined
+        self.drop: list[str] = []  # groups left
+
+    def put(self, attr: str, values: Any) -> None:
+        vals = values if isinstance(values, list) else [values]
+        if vals == [dryrun.HIDDEN] or any(isinstance(v, dict) for v in vals):
+            return  # secret / binary: sanitized away, never read back
+        self.attrs[attr.lower()] = [v for v in vals if v not in (None, "")]
+
+
+class _AdOverlay:
+    """Replays this Job's recorded AD writes (seq order) over what the real directory returns. Write -> read:
+    add                  -> get(dn), find_users(employeeID), exists_any(sam/upn/mail) see the fake user (UAC 546
+                            unless given); only the USER_ATTRS the real reads return are exposed
+    modify(dn, changes)  -> get / find_users merge it (an empty value list = attribute removed); also what
+                            enable / disable (modify userAccountControl) and set_password_random (hidden) record
+    modify_dn (move)     -> get(old) is None, get(new) and find_users show the new DN
+    delete               -> get(dn) None, dropped from find_users
+    member_add / _remove -> memberOf of the user in get / find_users (get_group returns no members, unchanged)
+    shortcuts: only MODIFY_REPLACE (all the client emits); a real entry patched INTO a find_users / exists_any match
+    is not added, nor one patched out of an exists_any match removed; proxyAddresses are not modeled."""
+
+    def __init__(self, effects: list[dryrun.Effect]) -> None:
+        self.by_dn: dict[Any, _Ent] = {}  # current DN
+        self.real: dict[Any, _Ent] = {}  # real entries touched, by their real (original) DN
+        self.fakes: list[_Ent] = []
+        for e in effects:
+            p = e.payload
+            if e.op == "add":
+                ent = _Ent(e.target, True)
+                for k, v in (p.get("attributes") or {}).items():
+                    ent.put(k, v)
+                self.fakes.append(ent)
+                self.by_dn[_dkey(e.target)] = ent
+            elif e.op == "modify":
+                ent = self._touch(e.target)
+                for k, ops in (p.get("changes") or {}).items():
+                    for _op, vals in ops if isinstance(ops, list) else []:
+                        ent.put(k, vals)
+            elif e.op == "modify_dn":
+                ent = self._touch(e.target)
+                del self.by_dn[_dkey(ent.dn)]
+                ent.dn = f"{p['new_rdn']},{p['new_superior'] or ent.dn.split(',', 1)[-1]}"
+                self.by_dn[_dkey(ent.dn)] = ent
+            elif e.op == "delete":
+                ent = self._touch(e.target)
+                del self.by_dn[_dkey(ent.dn)]
+                if ent.fake:
+                    self.fakes.remove(ent)
+            elif e.op in ("member_add", "member_remove"):
+                ent = self._touch(str(p.get("member")))
+                gone, kept = (ent.drop, ent.add) if e.op == "member_add" else (ent.add, ent.drop)
+                gone[:] = [g for g in gone if _dkey(g) != _dkey(e.target)]
+                kept.append(e.target)
+
+    def _touch(self, dn: str) -> _Ent:
+        ent = self.by_dn.get(_dkey(dn))
+        if ent is None:
+            ent = self.real[_dkey(dn)] = self.by_dn[_dkey(dn)] = _Ent(dn, False)
+        return ent
+
+    def entry(self, ent: _Ent, base: dict[str, Any] | None) -> dict[str, Any]:
+        row = dict(base) if base else {a: ([] if a in MULTI else None) for a in USER_ATTRS}
+        row["dn"] = ent.dn
+        if ent.fake and "useraccountcontrol" not in ent.attrs:
+            row["userAccountControl"] = FAKE_NEW_UAC
+        for k, vals in ent.attrs.items():
+            if (canon := _CANON.get(k)) is None:
+                continue
+            v = vals if canon in MULTI else (vals[0] if vals else None)
+            row[canon] = int(v) if canon in INT_ATTRS and v is not None else v
+        if ent.add or ent.drop:
+            drop = {_dkey(g) for g in ent.drop}
+            cur = [g for g in row.get("memberOf") or [] if _dkey(g) not in drop]
+            have = {_dkey(g) for g in cur}
+            row["memberOf"] = cur + [g for g in dict.fromkeys(ent.add) if _dkey(g) not in have]
+        return row
+
+    def rows(self, real: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Real rows with this Job's writes applied (moved ones carry the new DN, deleted ones are gone)."""
+        out = []
+        for r in real:
+            ent = self.real.get(_dkey(r["dn"]))
+            if ent is None:
+                out.append(r)
+            elif _dkey(ent.dn) in self.by_dn and self.by_dn[_dkey(ent.dn)] is ent:
+                out.append(self.entry(ent, r))
+        return out
+
+
 class AdClient:
     def __init__(self, ctx: ConnectionContext) -> None:
         self.ctx = ctx
@@ -225,12 +329,21 @@ class AdClient:
         except Exception as exc:
             raise AdError(f"Lỗi LDAP ({type(exc).__name__}).", hint=_TLS_HINT) from None
 
+    def _overlay(self) -> _AdOverlay | None:
+        effects = dryrun.writes("active_directory", self.ctx.dry_run)
+        return _AdOverlay(effects) if effects else None
+
     # --- queries ---
     async def find_users(self, employee_id: str) -> list[dict[str, Any]]:
         if not _EMP.match(employee_id):
             raise ValueError("Mã nhân viên chỉ gồm chữ số.")
         flt = f"(&(objectCategory=person)(objectClass=user)(employeeID={escape_filter_chars(employee_id)}))"
-        return await self._t(self._search, self.cfg.base_dn, flt, USER_ATTRS)
+        rows = await self._t(self._search, self.cfg.base_dn, flt, USER_ATTRS)
+        if (ov := self._overlay()) is None:
+            return rows
+        rows = [r for r in ov.rows(rows) if str(r.get("employeeID") or "") == employee_id]
+        made = [ov.entry(e, None) for e in ov.fakes]
+        return rows + [r for r in made if str(r.get("employeeID") or "") == employee_id]
 
     async def exists_any(self, sam: str | None, upn: str | None, mail: str | None) -> list[str]:
         parts = [f"(sAMAccountName={escape_filter_chars(sam)})"] if sam else []
@@ -244,10 +357,29 @@ class AdClient:
         rows = await self._t(
             self._search, self.cfg.base_dn, f"(|{''.join(parts)})", ["distinguishedName"], limit=5
         )
-        return [r["dn"] for r in rows]
+        dns = [r["dn"] for r in rows]
+        if (ov := self._overlay()) is None:
+            return dns
+        dns = [r["dn"] for r in ov.rows(rows)]
+        want = {"sAMAccountName": sam, "userPrincipalName": upn, "mail": mail}
+        for e in ov.fakes:
+            row = ov.entry(e, None)
+            if any(v and str(row.get(k) or "").lower() == v.lower() for k, v in want.items()):
+                dns.append(row["dn"])
+        return dns
 
     async def get(self, dn: str) -> dict[str, Any] | None:
-        rows = await self._t(self._search, dn, "(objectClass=*)", USER_ATTRS, scope=BASE, limit=1)
+        ov = self._overlay()
+        ent = ov.by_dn.get(_dkey(dn)) if ov else None
+        if ov and ent is None and _dkey(dn) in ov.real:
+            return None  # moved away or deleted by this Job
+        if ov and ent and ent.fake:
+            return ov.entry(ent, None)
+        rows = await self._t(
+            self._search, ent.orig if ent else dn, "(objectClass=*)", USER_ATTRS, scope=BASE, limit=1
+        )
+        if ov and ent:
+            return ov.entry(ent, rows[0]) if rows else None
         return rows[0] if rows else None
 
     async def get_group(self, dn: str) -> dict[str, Any] | None:
