@@ -839,7 +839,7 @@ async def advance(session: AsyncSession, job: Job, worker_actor: Actor) -> None:
         if outcome.status == "waiting" and job.dry_run and step.attempts >= DRY_MAX_WAITS:
             outcome = StepOutcome(
                 "failed",
-                f"Không mô phỏng được (chạy thử): {outcome.message}",
+                f"Khi chạy thật sẽ phải chờ: {outcome.message} (chạy thử dừng tại đây).",
                 outcome.output,
                 outcome.before_state,
             )

@@ -21,6 +21,8 @@ class DryRunBlocked(RuntimeError):
 
 def _is_secret_key(key: str) -> bool:
     k = key.lower()
+    if k == "pwdlastset":  # a timestamp flag ("must change password"), not a secret
+        return False
     return k == "pin" or any(part in k for part in _SECRET_PARTS)
 
 
@@ -79,6 +81,12 @@ class DryRunRecorder:
         self, system: str, op: str, target: str, payload: dict[str, Any], response: dict[str, Any]
     ) -> dict[str, Any]:
         return dict(self._add(system, op, target, payload, response).response)
+
+    def assume(self, system: str, op: str, target: str, payload: dict[str, Any], note: str) -> Effect:
+        """An effect the dry run cannot see but expects (e.g. a cross-system sync); overlays apply it like a write."""
+        effect = self._add(system, op, target, payload, {}, note)
+        effect.assumption = True
+        return effect
 
     def warn(self, system: str, note: str) -> None:
         if not any(e.op == "warning" and e.system == system and e.note == note for e in self.effects):

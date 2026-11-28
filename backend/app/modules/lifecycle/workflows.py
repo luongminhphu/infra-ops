@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth.models import User
 from app.core.connections.service import open_connection
+from app.core.connectors import dryrun
 from app.core.connectors.base import Purpose
 from app.core.connectors.http import ConnectorHttpError
 from app.core.connectors.sdp import SdpClient
@@ -495,6 +496,8 @@ async def preview_biostar_create(ctx: StepContext) -> list[str]:
 async def biostar_enroll(ctx: StepContext) -> StepOutcome:
     """Manual: the person enrolled card / fingerprint / face at a device; we verify on BioStar."""
     emp = _emp(ctx)
+    if dryrun.active() is not None:  # the device enrolment cannot be simulated
+        return StepOutcome("done", "Giả định: đã đăng ký tại thiết bị (chạy thử không kiểm tra).")
     try:
         async with await _biostar(ctx, Purpose.READ) as c:
             user = await c.get_user(emp["id"])

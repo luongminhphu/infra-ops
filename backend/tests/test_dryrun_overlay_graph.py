@@ -72,8 +72,10 @@ async def test_usage_location_and_licenses_reflected(rec: DryRunRecorder) -> Non
             assert before and not ready(before)
             await c.set_usage_location(UID, "VN")
             await c.assign_licenses(UID, [SKU])
+            rec.assume("msgraph", "provision_plan", f"/users/{UID}", {"service": "exchange"}, "Giả định: x")
             u = await c.get_user(UID)
             assert u and u["usageLocation"] == "VN" and ready(u)
+            assert [x["skuId"] for x in u["licenseAssignmentStates"]] == [SKU]
             assert [a["skuId"] for a in u["assignedLicenses"]] == [OLD, SKU]
             await c.swap_licenses(UID, [], [OLD])
             assert [a["skuId"] for a in (await c.get_user(UID) or {})["assignedLicenses"]] == [SKU]
@@ -90,6 +92,7 @@ async def test_created_user_visible_without_get(rec: DryRunRecorder) -> None:
             made = await c._call("POST", "/users", json={"userPrincipalName": "n@x.test", "employeeId": "9"})
             fake = made["id"]  # type: ignore[index]
             await c.assign_licenses(fake, [SKU])
+            rec.assume("msgraph", "provision_plan", f"/users/{fake}", {"service": "exchange"}, "Giả định: x")
             u = await c.get_user(fake)
             assert u and u["userPrincipalName"] == "n@x.test" and ready(u)
             assert (await c.find_user_by_upn("n@x.test"))["id"] == fake  # type: ignore[index]

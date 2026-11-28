@@ -231,27 +231,43 @@ class GraphClient:
     # Dry-run read-your-writes overlay (this Job's recorded msgraph writes; other Jobs never see them).
     #   write                              -> read that reflects it
     #   POST /users (recorder fake user)   -> get_user(fake id) / find_user_by_* return it (no GET for a fake id)
-    #   set_usage_location(uid, code)      -> get_user / find_user_by_* usageLocation
-    #   assign_licenses / swap_licenses    -> assignedLicenses gain / lose {skuId}; adding any licence also adds an
-    #                                         exchange provisionedPlan Enabled/Success (ASSUMPTION: provisioning is
-    #                                         instant, so the licence step does not wait for the mailbox)
+    #   PATCH /users/{id} (any keys)       -> get_user / find_user_by_* merge the body (set_usage_location, or an
+    #                                         assumed accountEnabled=false from the AD sync)
+    #   assign_licenses / swap_licenses    -> assignedLicenses gain / lose {skuId}, licenseAssignmentStates follow
     #   revoke_sessions(uid)               -> no read changes
     #   free_units / subscribed_skus       -> NOT simulated (consumedUnits unchanged; shortcut: licence stock is not
     #                                         decremented by a dry run)
+    # Assumed effects (recorder.assume, flat payload instead of {"json": ...}) are applied like writes:
+    #   POST /users                        -> an Entra user created by the assumed Entra Connect sync
+    #   provision_plan (target /users/id)  -> provisionedPlans gain {service, Enabled/Success} (the mailbox exists)
+    #   deleted_user (target = user id)    -> deleted_user(id) returns {id, deletedDateTime}
+    @staticmethod
+    def _body(e: dryrun.Effect) -> dict[str, Any]:
+        return e.payload if e.assumption else e.payload.get("json") or {}
+
     def _created_users(self) -> list[dict[str, Any]]:
-        return [
-            {**e.response, "accountEnabled": e.response.get("accountEnabled", True)}
-            for e in dryrun.writes("msgraph", self.ctx.dry_run)
-            if e.op == "POST /users" and e.response.get("id")
-        ]
+        out = []
+        for e in dryrun.writes("msgraph", self.ctx.dry_run):
+            if e.op == "POST /users" and (u := e.response or (e.payload if e.assumption else {})).get("id"):
+                out.append({**u, "accountEnabled": u.get("accountEnabled", True)})
+        return out
 
     def _overlay(self, user: dict[str, Any]) -> dict[str, Any]:
         user = dict(user)
         prefix = f"/users/{user.get('id')}".lower()
         for e in dryrun.writes("msgraph", self.ctx.dry_run):
-            body = e.payload.get("json") or {}
-            if e.op.lower() == f"patch {prefix}" and "usageLocation" in body:
-                user["usageLocation"] = body["usageLocation"]
+            body = self._body(e)
+            if e.op.lower() == f"patch {prefix}":
+                user.update({k: v for k, v in body.items() if v != dryrun.HIDDEN})
+            elif e.op == "provision_plan" and e.target.lower() == prefix:
+                user["provisionedPlans"] = [
+                    *(user.get("provisionedPlans") or []),
+                    {
+                        "service": body.get("service"),
+                        "capabilityStatus": "Enabled",
+                        "provisioningStatus": "Success",
+                    },
+                ]
             elif e.op.lower() == f"post {prefix}/assignlicense":
                 drop = {str(x).lower() for x in body.get("removeLicenses") or []}
                 lic = [
@@ -260,16 +276,17 @@ class GraphClient:
                 have = {str(a.get("skuId")).lower() for a in lic}
                 add = [a for a in body.get("addLicenses") or [] if str(a.get("skuId")).lower() not in have]
                 user["assignedLicenses"] = lic + add
-                if add:
-                    plans = user.get("provisionedPlans") or []
-                    user["provisionedPlans"] = [
-                        *plans,
-                        {
-                            "service": "exchange",
-                            "capabilityStatus": "Enabled",
-                            "provisioningStatus": "Success",
-                        },
-                    ]
+                states = [
+                    st
+                    for st in user.get("licenseAssignmentStates") or []
+                    if str(st.get("skuId")).lower() not in drop
+                ]
+                seen = {str(st.get("skuId")).lower() for st in states}
+                user["licenseAssignmentStates"] = states + [
+                    {"skuId": a.get("skuId"), "state": "Active", "assignedByGroup": None}
+                    for a in add
+                    if str(a.get("skuId")).lower() not in seen
+                ]
         return user
 
     async def get_user(self, user_id: str) -> dict[str, Any] | None:
@@ -322,6 +339,9 @@ class GraphClient:
         await self._call("POST", f"/users/{self._uid(user_id)}/revokeSignInSessions")
 
     async def deleted_user(self, user_id: str) -> dict[str, Any] | None:
+        for e in dryrun.writes("msgraph", self.ctx.dry_run):
+            if e.op == "deleted_user" and e.target.lower() == user_id.lower():
+                return {"id": user_id, "deletedDateTime": e.payload.get("deletedDateTime")}
         return await self._call("GET", f"/directory/deletedItems/{self._uid(user_id)}", ok_404=True)
 
     @staticmethod

@@ -151,7 +151,14 @@ class _AdOverlay:
         self.by_dn: dict[Any, _Ent] = {}  # current DN
         self.real: dict[Any, _Ent] = {}  # real entries touched, by their real (original) DN
         self.fakes: list[_Ent] = []
+        self.moved: set[Any] = set()  # DNs vacated by a move
+        self.stale: list[str] = []  # writes addressed to a vacated DN (ignored, reported once)
         for e in effects:
+            if e.op in ("modify", "delete", "member_add", "member_remove", "modify_dn"):
+                dn = str(e.payload.get("member")) if e.op.startswith("member") else e.target
+                if _dkey(dn) in self.moved and _dkey(dn) not in self.by_dn:
+                    self.stale.append(dn)
+                    continue
             p = e.payload
             if e.op == "add":
                 ent = _Ent(e.target, True)
@@ -167,6 +174,7 @@ class _AdOverlay:
             elif e.op == "modify_dn":
                 ent = self._touch(e.target)
                 del self.by_dn[_dkey(ent.dn)]
+                self.moved.add(_dkey(ent.dn))
                 ent.dn = f"{p['new_rdn']},{p['new_superior'] or ent.dn.split(',', 1)[-1]}"
                 self.by_dn[_dkey(ent.dn)] = ent
             elif e.op == "delete":
@@ -331,7 +339,13 @@ class AdClient:
 
     def _overlay(self) -> _AdOverlay | None:
         effects = dryrun.writes("active_directory", self.ctx.dry_run)
-        return _AdOverlay(effects) if effects else None
+        ov = _AdOverlay(effects) if effects else None
+        if ov and ov.stale and (rec := dryrun.active()):
+            rec.warn(
+                "active_directory",
+                f"Chạy thử bỏ qua lệnh ghi vào DN cũ sau khi đã chuyển: {ov.stale[0]} (chạy thật sẽ lỗi).",
+            )
+        return ov
 
     # --- queries ---
     async def find_users(self, employee_id: str) -> list[dict[str, Any]]:
@@ -341,9 +355,13 @@ class AdClient:
         rows = await self._t(self._search, self.cfg.base_dn, flt, USER_ATTRS)
         if (ov := self._overlay()) is None:
             return rows
-        rows = [r for r in ov.rows(rows) if str(r.get("employeeID") or "") == employee_id]
-        made = [ov.entry(e, None) for e in ov.fakes]
-        return rows + [r for r in made if str(r.get("employeeID") or "") == employee_id]
+        want = employee_id.strip().casefold()  # LDAP matching ignores case and outer spaces
+
+        def same(r: dict[str, Any]) -> bool:
+            return str(r.get("employeeID") or "").strip().casefold() == want
+
+        rows = [r for r in ov.rows(rows) if same(r)]
+        return rows + [r for r in (ov.entry(e, None) for e in ov.fakes) if same(r)]
 
     async def exists_any(self, sam: str | None, upn: str | None, mail: str | None) -> list[str]:
         parts = [f"(sAMAccountName={escape_filter_chars(sam)})"] if sam else []
@@ -364,7 +382,10 @@ class AdClient:
         want = {"sAMAccountName": sam, "userPrincipalName": upn, "mail": mail}
         for e in ov.fakes:
             row = ov.entry(e, None)
-            if any(v and str(row.get(k) or "").lower() == v.lower() for k, v in want.items()):
+            if any(
+                v and str(row.get(k) or "").strip().casefold() == v.strip().casefold()
+                for k, v in want.items()
+            ):
                 dns.append(row["dn"])
         return dns
 

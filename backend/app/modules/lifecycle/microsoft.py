@@ -361,6 +361,8 @@ async def ad_account(ctx: StepContext) -> StepOutcome:
                 await c.set_password_random(dn)
                 await c.modify(dn, {"pwdLastSet": 0})
                 await c.enable(dn)
+                if rec := dryrun.active():
+                    _assume_synced_user(rec, s, p)
         async with exchange(ctx, Purpose.WRITE) as x:
             if await x.get_remote_mailbox(upn) is None:
                 routing = f"{sam}@{s.remote_routing_domain}" if s.remote_routing_domain else None
@@ -384,6 +386,36 @@ async def ad_account(ctx: StepContext) -> StepOutcome:
     out = {"dn": dn, "sam": sam, "upn": upn, "employee_id": eid, "mailbox_enabled": True}
     created = "Đã có sẵn" if before["existing"] else "Đã tạo"
     return StepOutcome("done", f"{created} tài khoản {sam} và bật remote mailbox.", out, before_state=before)
+
+
+def _assume_synced_user(rec: dryrun.DryRunRecorder, s: LifecycleSettings, p: dict[str, Any]) -> None:
+    """Dry run only: a new AD account is assumed to reach Entra (Entra Connect) and SDP (AD import)."""
+    eid, upn, name = str(p["employee_id"]), p["upn"], p["display_name"]
+    rec.assume(
+        "msgraph",
+        "POST /users",
+        "/users",
+        {
+            "id": rec.fake_guid("msgraph"),
+            "employeeId": eid,
+            "userPrincipalName": upn,
+            "mail": upn,
+            "displayName": name,
+            "accountEnabled": True,
+            "assignedLicenses": [],
+            "usageLocation": None,
+        },
+        "Giả định: Entra Connect đồng bộ tài khoản mới lên Entra.",
+    )
+    user: dict[str, Any] = {"id": rec.fake_number(), "name": name, "email_id": upn, "is_technician": False}
+    cur = user
+    *parents, leaf = s.sdp_user_employee_id_field.split(".")
+    for part in parents:
+        cur = cur.setdefault(part, {})
+    cur[leaf] = eid
+    rec.assume(
+        "sdp", "POST /api/v3/users", "/api/v3/users", {"user": user}, "Giả định: SDP nhập người dùng từ AD."
+    )
 
 
 # ------------------------------------------------------------------ m365_license
@@ -465,6 +497,14 @@ async def m365_license(ctx: StepContext) -> StepOutcome:
                 if str(user.get("usageLocation") or "").upper() != s.usage_location.upper():
                     await g.set_usage_location(uid, s.usage_location.upper())
                 await g.assign_licenses(uid, [sku for sku, _ in missing])
+                if rec := dryrun.active():
+                    rec.assume(
+                        "msgraph",
+                        "provision_plan",
+                        f"/users/{uid}",
+                        {"service": "exchange"},
+                        "Giả định: Exchange Online tạo mailbox ngay sau khi gán license.",
+                    )
             user = await g.get_user(uid) or user
     except AppError:
         raise
@@ -727,6 +767,15 @@ async def account_disable(ctx: StepContext) -> StepOutcome:
                     ):  # best effort: the final revoke below is the one that counts
                         await g.revoke_sessions(entra_id)
                 cur = await g.get_user(entra_id)
+                if cur is not None and cur.get("accountEnabled") is not False and (rec := dryrun.active()):
+                    rec.assume(
+                        "msgraph",
+                        f"PATCH /users/{entra_id}",
+                        f"/users/{entra_id}",
+                        {"accountEnabled": False},
+                        "Giả định: Entra Connect đồng bộ trạng thái vô hiệu lên Entra.",
+                    )
+                    cur = await g.get_user(entra_id)
                 if cur is not None and cur.get("accountEnabled") is not False:
                     return StepOutcome(
                         "waiting",
@@ -806,6 +855,15 @@ BAN_WARNING = "Chuyển vào Ban_Users: Entra sẽ xoá user, mailbox và licens
 async def schedule_release(ctx: StepContext, s: LifecycleSettings, dn: str, upn: str | None) -> date:
     """Create (once per request) the scheduled job that moves the account to Ban_Users when retention ends."""
     when = today_vn() + timedelta(days=s.mailbox_retention_days)
+    if rec := dryrun.active():  # a dry run never creates the child Job (it could not see this Job's effects)
+        rec.assume(
+            "lifecycle",
+            "schedule_job",
+            RELEASE_KEY,
+            {"workflow": RELEASE_KEY, "run_on": f"{when:%d/%m/%Y}"},
+            f"Khi chạy thật: tạo Job Thu hồi mailbox, chạy ngày {when:%d/%m/%Y}.",
+        )
+        return when
     key = f"lifecycle:mailbox_release:{ctx.params.get('request_id') or ctx.job.id}"
     keep = ("kind", "request_id", "request_display_id", "employee")
     job, new = await engine.create_job(
@@ -887,12 +945,21 @@ async def _move_ban(ctx: StepContext, *, final: bool) -> StepOutcome:
                 await c.move(dn, target, new_rdn)
                 dn = f"{new_rdn or rdn},{target}"
             if not keep and ent and not await g.deleted_user(ent["id"]):
-                return StepOutcome(
-                    "waiting",
-                    "Chờ Entra Connect xoá user khỏi Entra ID (OU Ban_Users ngoài phạm vi đồng bộ) …",
-                    before_state=before,
-                    retry_in_seconds=600,
-                )
+                if rec := dryrun.active():
+                    rec.assume(
+                        "msgraph",
+                        "deleted_user",
+                        ent["id"],
+                        {"deletedDateTime": today_vn().isoformat()},
+                        "Giả định: OU Ban_Users nằm ngoài phạm vi đồng bộ nên Entra xoá user.",
+                    )
+                else:
+                    return StepOutcome(
+                        "waiting",
+                        "Chờ Entra Connect xoá user khỏi Entra ID (OU Ban_Users ngoài phạm vi đồng bộ) …",
+                        before_state=before,
+                        retry_in_seconds=600,
+                    )
             release = await schedule_release(ctx, s, dn, upn) if keep else None
     except AppError:
         raise

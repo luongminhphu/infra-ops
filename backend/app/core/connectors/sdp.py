@@ -257,12 +257,19 @@ class SdpClient:
         return {**asset, **patch.get(str(asset_id), {})}
 
     async def find_users(self, field: str, value: str) -> list[dict[str, Any]]:
-        return await self.list_all(
+        rows = await self.list_all(
             "/api/v3/users",
             "users",
             search_criteria={"field": field, "condition": "is", "value": value},
             max_rows=20,
         )
+        # Users the dry run assumes SDP imported from AD (recorder.assume, op "POST /api/v3/users").
+        fake = [
+            u
+            for e in dryrun.writes("sdp", self.ctx.dry_run)
+            if e.assumption and e.op == "POST /api/v3/users" and isinstance(u := e.payload.get("user"), dict)
+        ]
+        return rows + [u for u in fake if _matches(u, field, value)]
 
     async def assets_of_user(self, user_id: str) -> list[dict[str, Any]]:
         rows = await self.list_all(

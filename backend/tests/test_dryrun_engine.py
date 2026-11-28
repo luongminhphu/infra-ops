@@ -140,7 +140,7 @@ async def test_waiting_three_times_fails_and_ignores_next_run(admin, monkeypatch
             assert job.steps[0].next_run_at <= engine.now() + timedelta(seconds=1)
         await engine.advance(s, job, ACTOR)  # attempt 3, despite next_run_at
         assert job.status == "failed"
-        assert job.steps[0].message.startswith("Không mô phỏng được (chạy thử): chưa xong")
+        assert job.steps[0].message.startswith("Khi chạy thật sẽ phải chờ: chưa xong (chạy thử dừng tại đây)")
 
 
 async def test_dry_run_verify_steps_complete_without_verify(admin, monkeypatch) -> None:  # type: ignore[no-untyped-def]
