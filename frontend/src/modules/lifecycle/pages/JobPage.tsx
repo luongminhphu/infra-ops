@@ -371,7 +371,7 @@ export function JobPage() {
             <Menu
               label="Thao tác khác"
               trigger={(p) => (
-                <Button {...p} aria-label="Thao tác khác">
+                <Button {...p} aria-label="Thêm thao tác">
                   <MoreHorizontal className="size-4" aria-hidden="true" />Thêm
                 </Button>
               )}

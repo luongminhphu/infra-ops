@@ -73,7 +73,6 @@ function DryRunDialog({ target, onClose }: { target: RtrRequest | null; onClose:
       open={!!target}
       onClose={() => { start.reset(); onClose(); }}
       title={`Chạy thử request #${target?.display_id ?? target?.id ?? ""}`}
-      description="Chạy thử đọc dữ liệu thật nhưng không ghi gì ra AD, Exchange, Microsoft 365, BioStar, SDP. Các bước làm tay bạn vẫn tự làm."
       footer={
         <>
           <Button onClick={onClose}>Đóng</Button>
@@ -83,7 +82,11 @@ function DryRunDialog({ target, onClose }: { target: RtrRequest | null; onClose:
         </>
       }
     >
-      <div role="status" className="space-y-2 text-sm empty:hidden">
+      <p className="text-sm">
+        Chạy thử đọc dữ liệu thật nhưng không ghi gì ra AD, Exchange, Microsoft 365, BioStar, SDP. Các bước làm tay bạn
+        vẫn tự làm.
+      </p>
+      <div role="status" className="mt-2 space-y-2 text-sm empty:hidden">
         {warnings.length > 0 && <ul className="list-disc pl-5">{warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
       </div>
       {err && (
