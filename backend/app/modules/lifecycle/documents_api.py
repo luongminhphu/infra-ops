@@ -30,9 +30,9 @@ from app.core.documents.service import (
 from app.core.errors import AppError, Conflict, NotFound
 from app.core.logging import get_logger
 from app.core.storage.service import read_file
+from app.core.timeutil import today_vn
 from app.core.workflow import engine
 from app.core.workflow.api import check_job_scope
-from app.core.timeutil import today_vn
 from app.modules.lifecycle.documents import (
     CONDITION_LABEL,
     HANDOVER_CHECKLIST,
@@ -250,7 +250,9 @@ async def dry_run_document(
     session: AsyncSession = Depends(get_session),
 ) -> Response:
     """Preview of the record a dry-run Job would create (number "DRY RUN"). Read-only: nothing is stored."""
-    job = await engine.get_job_for(session, user.permissions, job_id)  # dry-run Jobs need core.workflow.dry_run
+    job = await engine.get_job_for(
+        session, user.permissions, job_id
+    )  # dry-run Jobs need core.workflow.dry_run
     if job.module_id != MODULE_ID or not job.dry_run:
         raise NotFound("Không tìm thấy Job.")
     check_job_scope(user, job)
@@ -262,7 +264,11 @@ async def dry_run_document(
     kind = kind_or_404(preview["kind"])[1]
     try:
         _, pdf = await render(
-            session, kind, await active_template(session, kind.key), validate_data(kind, preview["data"]), "DRY RUN"
+            session,
+            kind,
+            await active_template(session, kind.key),
+            validate_data(kind, preview["data"]),
+            "DRY RUN",
         )
     except AppError:
         raise

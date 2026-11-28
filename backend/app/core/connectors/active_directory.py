@@ -341,9 +341,11 @@ class AdClient:
         effects = dryrun.writes("active_directory", self.ctx.dry_run)
         ov = _AdOverlay(effects) if effects else None
         if ov and ov.stale and (rec := dryrun.active()):
+            # The DN holds a person's name: this note only goes to the dry-run report, never to Teams / the digest.
             rec.warn(
                 "active_directory",
-                f"Chạy thử bỏ qua lệnh ghi vào DN cũ sau khi đã chuyển: {ov.stale[0]} (chạy thật sẽ lỗi).",
+                f"Chạy thử bỏ qua {len(ov.stale)} lệnh ghi vào DN cũ sau khi chuyển "
+                f"(vd: {ov.stale[0]}); chạy thật sẽ lỗi.",
             )
         return ov
 

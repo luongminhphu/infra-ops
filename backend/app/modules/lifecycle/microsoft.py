@@ -353,6 +353,9 @@ async def ad_account(ctx: StepContext) -> StepOutcome:
                 if p.get("manager_dn"):
                     attrs["manager"] = p["manager_dn"]
                 cn = p.get("cn") or p["display_name"]
+                if dryrun.active() is not None and await c.get(ou) is None:
+                    # a real add would fail with noSuchObject; the dry run must not pretend it works
+                    return StepOutcome("failed", f"Không tìm thấy OU {ou} trên AD.", before_state=before)
                 if await c.get(f"CN={escape_rdn(cn)},{ou}"):
                     return StepOutcome(
                         "failed", f"Đã có đối tượng CN={cn} trong OU {ou} – chọn OU khác hoặc sửa trên AD."
@@ -388,6 +391,28 @@ async def ad_account(ctx: StepContext) -> StepOutcome:
     return StepOutcome("done", f"{created} tài khoản {sam} và bật remote mailbox.", out, before_state=before)
 
 
+def _ad_wrote(
+    rec: dryrun.DryRunRecorder, op: str, dn: str, *, key: str | None = None, superior: str | None = None
+) -> bool:
+    """True when this Job's recorded AD writes include `op` on `dn` (modify: touching attribute `key`; modify_dn:
+    ending at `dn` under `superior`)."""
+    for e in rec.effects_for("active_directory"):
+        if e.op != op:
+            continue
+        if (
+            op == "modify"
+            and e.target.casefold() == dn.casefold()
+            and key in (e.payload.get("changes") or {})
+        ):
+            return True
+        if (
+            op == "modify_dn"
+            and f"{e.payload.get('new_rdn')},{e.payload.get('new_superior')}".casefold() == dn.casefold()
+        ):
+            return superior is None or str(e.payload.get("new_superior")).casefold() == superior.casefold()
+    return False
+
+
 def _assume_synced_user(rec: dryrun.DryRunRecorder, s: LifecycleSettings, p: dict[str, Any]) -> None:
     """Dry run only: a new AD account is assumed to reach Entra (Entra Connect) and SDP (AD import)."""
     eid, upn, name = str(p["employee_id"]), p["upn"], p["display_name"]
@@ -408,8 +433,17 @@ def _assume_synced_user(rec: dryrun.DryRunRecorder, s: LifecycleSettings, p: dic
         "Giả định: Entra Connect đồng bộ tài khoản mới lên Entra.",
     )
     user: dict[str, Any] = {"id": rec.fake_number(), "name": name, "email_id": upn, "is_technician": False}
+    if p.get("title"):
+        user["job_title"] = p["title"]
+    if p.get("department"):
+        user["department"] = {"name": str(p["department"])}  # normalize.sdp_user reads department.name
     cur = user
     *parents, leaf = s.sdp_user_employee_id_field.split(".")
+    if any(dryrun.sanitize({k: "x"})[k] != "x" for k in [*parents, leaf]):
+        # recorder.sanitize would hide the employee id and the next find_users could never match it
+        rec.warn(
+            "sdp", f"Không mô phỏng được user SDP: tên trường Mã NV “{s.sdp_user_employee_id_field}” bị ẩn."
+        )
     for part in parents:
         cur = cur.setdefault(part, {})
     cur[leaf] = eid
@@ -767,7 +801,14 @@ async def account_disable(ctx: StepContext) -> StepOutcome:
                     ):  # best effort: the final revoke below is the one that counts
                         await g.revoke_sessions(entra_id)
                 cur = await g.get_user(entra_id)
-                if cur is not None and cur.get("accountEnabled") is not False and (rec := dryrun.active()):
+                # Assume the sync only when THIS Job disabled the account on AD; if it was already disabled
+                # before, the real run would wait as well (the engine then reports "chờ …").
+                if (
+                    cur is not None
+                    and cur.get("accountEnabled") is not False
+                    and (rec := dryrun.active())
+                    and _ad_wrote(rec, "modify", dn, key="userAccountControl")
+                ):
                     rec.assume(
                         "msgraph",
                         f"PATCH /users/{entra_id}",
@@ -942,10 +983,13 @@ async def _move_ban(ctx: StepContext, *, final: bool) -> StepOutcome:
                         return StepOutcome(
                             "failed", f"Đã có tài khoản {new_rdn} trong {target} – xử lý thủ công."
                         )
+                if dryrun.active() is not None and await c.get(target) is None:
+                    return StepOutcome("failed", f"Không tìm thấy OU {target} trên AD.", before_state=before)
                 await c.move(dn, target, new_rdn)
                 dn = f"{new_rdn or rdn},{target}"
             if not keep and ent and not await g.deleted_user(ent["id"]):
-                if rec := dryrun.active():
+                # Assume the deletion only when THIS Job moved the account into Ban_Users; otherwise wait like a real run.
+                if (rec := dryrun.active()) and _ad_wrote(rec, "modify_dn", dn, superior=target):
                     rec.assume(
                         "msgraph",
                         "deleted_user",

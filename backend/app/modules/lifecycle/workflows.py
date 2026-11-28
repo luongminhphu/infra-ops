@@ -336,7 +336,11 @@ async def close_request(ctx: StepContext) -> StepOutcome:
                             doc, {"type": "sdp_attach", "ok": True, "request_id": rid, "by": ctx.actor.upn}
                         )
                     done["attached"] = doc.number
-            if (rec := dryrun.active()) and doc_out.get("dry_run_document") and not done.get("attached_assumed"):
+            if (
+                (rec := dryrun.active())
+                and doc_out.get("dry_run_document")
+                and not done.get("attached_assumed")
+            ):
                 rec.assume(
                     "sdp",
                     "attach_document",
@@ -525,8 +529,6 @@ async def preview_biostar_create(ctx: StepContext) -> list[str]:
 async def biostar_enroll(ctx: StepContext) -> StepOutcome:
     """Manual: the person enrolled card / fingerprint / face at a device; we verify on BioStar."""
     emp = _emp(ctx)
-    if dryrun.active() is not None:  # the device enrolment cannot be simulated
-        return StepOutcome("done", "Giả định: đã đăng ký tại thiết bị (chạy thử không kiểm tra).")
     try:
         async with await _biostar(ctx, Purpose.READ) as c:
             user = await c.get_user(emp["id"])
@@ -541,6 +543,10 @@ async def biostar_enroll(ctx: StepContext) -> StepOutcome:
         ) from exc
     if user is None:
         raise AppError(f"Chưa có user BioStar mã {emp['id']}.")
+    if rec := dryrun.active():  # the device enrolment (card / finger / face) cannot be simulated
+        note = "Giả định: đã đăng ký thẻ / vân tay / khuôn mặt tại thiết bị (chạy thử không kiểm đếm)."
+        rec.assume("biostar", "enroll", str(emp["id"]), {}, note)
+        return StepOutcome("done", note)
     n = normalize.biostar_user(user)
     out = {"cards": n["cards"], "fingerprints": n["fingerprints"], "faces": n["faces"]}
     if n["cards"] + n["fingerprints"] + n["faces"] == 0 and not ctx.input.get("force"):

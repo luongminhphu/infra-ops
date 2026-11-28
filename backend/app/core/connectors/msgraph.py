@@ -241,6 +241,8 @@ class GraphClient:
     #   POST /users                        -> an Entra user created by the assumed Entra Connect sync
     #   provision_plan (target /users/id)  -> provisionedPlans gain {service, Enabled/Success} (the mailbox exists)
     #   deleted_user (target = user id)    -> deleted_user(id) returns {id, deletedDateTime}
+    #   limit: deleted_user only affects deleted_user(id); get_user / find_user_* still return the (live) user, so
+    #   a step that reads the user after the assumed deletion sees it as present.
     @staticmethod
     def _body(e: dryrun.Effect) -> dict[str, Any]:
         return e.payload if e.assumption else e.payload.get("json") or {}

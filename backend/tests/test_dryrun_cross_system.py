@@ -36,10 +36,47 @@ def rec():  # type: ignore[no-untyped-def]
         yield r
 
 
+def _ous_exist(a) -> None:  # type: ignore[no-untyped-def]
+    """The module-level fake AD knows users only: make OUs readable (N2 reads the target OU in a dry run)."""
+    users_get = a.get
+
+    async def get(dn):  # type: ignore[no-untyped-def]
+        return await users_get(dn) or (
+            {"dn": dn} if dn.upper().startswith("OU=") and dn not in a.missing else None
+        )
+
+    a.missing = set()
+    a.get = get
+
+
+def _recording(a, rec) -> None:  # type: ignore[no-untyped-def]
+    """Make the fake AD record its writes like the real client does in a dry run."""
+    disable, move = a.disable, a.move
+
+    async def dis(dn):  # type: ignore[no-untyped-def]
+        await disable(dn)
+        rec.write(
+            "active_directory",
+            "modify",
+            dn,
+            {"changes": {"userAccountControl": [["MODIFY_REPLACE", [514]]]}},
+            {},
+        )
+
+    async def mv(dn, ou, new_rdn=None):  # type: ignore[no-untyped-def]
+        rdn = new_rdn or dn.split(",", 1)[0]
+        await move(dn, ou, new_rdn)
+        rec.write("active_directory", "modify_dn", dn, {"new_rdn": rdn, "new_superior": ou}, {})
+
+    a.disable, a.move = dis, mv
+
+
 @pytest.fixture
-def off(monkeypatch):  # type: ignore[no-untyped-def]
+def off(monkeypatch, rec):  # type: ignore[no-untyped-def]
     a = OffAd()
     a.users = [acct(userAccountControl=514)]
+    _ous_exist(a)
+    _recording(a, rec)
     g = OffGraph(a)
     g.users = [entra(employeeId="002100", userPrincipalName="binh.pt@corp.vn", accountEnabled=True)]
     e = SimpleNamespace(ad=a, ex=None, graph=g, settings=cfg(ad_ban_ou=BAN, ad_retained_ou=RETAINED))
@@ -82,6 +119,7 @@ def test_assume_is_flagged_and_pwdlastset_is_not_hidden() -> None:
 
 # ---- (1)(2) onboard: AD account -> Entra user + SDP user -> license -> mailbox plan ----
 async def test_onboard_chain_ad_account_license_sdp_biostar(env, monkeypatch, rec) -> None:  # type: ignore[no-untyped-def]  # noqa: F811
+    _ous_exist(env.ad)
     c = await pinned(env, license_skus=[SKU_E3], license_names=["E3"])
     out = await ms.ad_account(c)
     assert out.status == "done"
@@ -131,14 +169,6 @@ async def test_onboard_chain_ad_account_license_sdp_biostar(env, monkeypatch, re
     )
     assert await _sdp_other(rec, "999999") == []
 
-    # biostar_enroll never calls BioStar in a dry run
-    async def boom(*_a, **_k):  # type: ignore[no-untyped-def]
-        raise AssertionError("BioStar must not be called")
-
-    monkeypatch.setattr(workflows, "_biostar", boom)
-    done = await workflows.biostar_enroll(SimpleNamespace(params={"employee": {"id": "003551"}}, input={}))
-    assert done.status == "done" and done.message.startswith("Giả định: đã đăng ký tại thiết bị")
-
 
 async def _sdp_other(rec, value):  # type: ignore[no-untyped-def]
     with respx.mock(assert_all_called=False) as r:
@@ -149,8 +179,9 @@ async def _sdp_other(rec, value):  # type: ignore[no-untyped-def]
             return await sdp.find_users("employee_id", value)
 
 
-# ---- (3) offboard: AD disable -> Entra accountEnabled=False ----
+# ---- (3) offboard: AD disable -> Entra accountEnabled=False (only when this Job disabled the account) ----
 async def test_account_disable_assumes_entra_sync(off, rec) -> None:  # type: ignore[no-untyped-def]
+    off.ad.users = [acct(userAccountControl=512)]  # enabled: this Job disables it
     out = await ms.account_disable(off_ctx())
     fx = assumed(rec, "msgraph", f"PATCH /users/{GUID}")
     assert fx.payload == {"accountEnabled": False} and "Entra" in fx.note
@@ -165,8 +196,107 @@ async def test_account_disable_assumes_entra_sync(off, rec) -> None:  # type: ig
     assert u and u["accountEnabled"] is False and u["displayName"] == "B"
 
 
+async def test_account_disable_already_disabled_does_not_assume(off, rec) -> None:  # type: ignore[no-untyped-def]
+    out = await ms.account_disable(off_ctx())  # AD was disabled before the Job: nothing of ours to sync
+    assert [e for e in rec.effects if e.assumption] == [] and out.status == "waiting"
+
+
+async def test_move_ban_already_there_does_not_assume_deletion(off, rec) -> None:  # type: ignore[no-untyped-def]
+    off.ad.users = [acct(userAccountControl=514, dn=f"CN=Phạm Thị Bình,{BAN}")]
+    out = await ms.ad_move_ban(off_ctx())
+    assert out.status == "waiting" and [e for e in rec.effects if e.assumption] == []
+
+
+async def test_move_ban_target_ou_missing_fails(off, rec) -> None:  # type: ignore[no-untyped-def]
+    off.ad.missing.add(BAN)
+    out = await ms.ad_move_ban(off_ctx())
+    assert out.status == "failed" and out.message == f"Không tìm thấy OU {BAN} trên AD."
+    assert off.ad.calls == [] and rec.effects == []
+
+
+async def test_ad_account_target_ou_missing_fails(env, rec) -> None:  # type: ignore[no-untyped-def]  # noqa: F811
+    _ous_exist(env.ad)
+    c = await pinned(env)
+    env.ad.missing.add(c.outputs["account_plan"]["ou"])
+    out = await ms.ad_account(c)
+    assert (
+        out.status == "failed"
+        and out.message.startswith("Không tìm thấy OU ")
+        and out.message.endswith(" trên AD.")
+    )
+    assert not any(k == "add" for k, *_ in env.ad.calls)
+
+
+async def test_biostar_enroll_missing_user_fails_like_real(monkeypatch, rec) -> None:  # type: ignore[no-untyped-def]
+    class NoUser:
+        async def __aenter__(self):  # type: ignore[no-untyped-def]
+            return self
+
+        async def __aexit__(self, *_a):  # type: ignore[no-untyped-def]
+            return None
+
+        async def get_user(self, _emp):  # type: ignore[no-untyped-def]
+            return None
+
+    async def fake(*_a, **_k):  # type: ignore[no-untyped-def]
+        return NoUser()
+
+    monkeypatch.setattr(workflows, "_biostar", fake)
+    c = SimpleNamespace(params={"employee": {"id": "003551"}}, input={})
+    with pytest.raises(workflows.AppError, match="Chưa có user BioStar"):
+        await workflows.biostar_enroll(c)
+    NoUser.get_user = lambda *_a: _present()  # type: ignore[assignment,method-assign]
+    done = await workflows.biostar_enroll(c)
+    assert done.status == "done" and done.message.startswith("Giả định: đã đăng ký")
+    assert assumed(rec, "biostar", "enroll").target == "003551"
+
+
+async def _present():  # type: ignore[no-untyped-def]
+    return {"user_id": "003551"}
+
+
+async def test_rehire_existing_sdp_user_is_not_duplicated_and_warned(rec) -> None:  # type: ignore[no-untyped-def]
+    rec.assume(
+        "sdp",
+        "POST /api/v3/users",
+        "/api/v3/users",
+        {"user": {"id": "9", "employee_id": "003551"}},
+        "Giả định: x",
+    )
+    with respx.mock(assert_all_called=False) as r:
+        r.get(f"{SDP}/api/v3/users").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    **OK,
+                    "users": [{"id": "1", "employee_id": "003551"}],
+                    "list_info": {"has_more_rows": False},
+                },
+            )
+        )
+        async with SdpClient(sdp_ctx()) as sdp:
+            users = await sdp.find_users("employee_id", "003551")
+    assert [u["id"] for u in users] == ["1"]
+    assert [e.note for e in rec.effects if e.op == "warning"] == [
+        "SDP đã có user cùng Mã NV – khi chạy thật kiểm tra AD import có gộp không."
+    ]
+
+
+def test_assumed_sdp_user_has_title_and_department_and_warns_on_hidden_field() -> None:
+    rec = DryRunRecorder(uuid.uuid4())
+    p = {"employee_id": "003551", "upn": "a@corp.vn", "display_name": "A", "title": "Dev", "department": "IT"}
+    ms._assume_synced_user(rec, cfg(), p)
+    u = next(e for e in rec.effects if e.system == "sdp").payload["user"]
+    assert u["job_title"] == "Dev" and u["department"] == {"name": "IT"}
+    assert normalize.sdp_user(u, "employee_id")["department"] == "IT"
+    rec2 = DryRunRecorder(uuid.uuid4())
+    ms._assume_synced_user(rec2, cfg(sdp_user_employee_id_field="udf_fields.txt_token_id"), p)
+    assert any(e.op == "warning" and "bị ẩn" in e.note for e in rec2.effects)
+
+
 # ---- (4) offboard: move to Ban_Users -> Entra deletes the user ----
 async def test_move_ban_assumes_entra_deletion_and_graph_returns_it(off, rec) -> None:  # type: ignore[no-untyped-def]
+    off.ad.users = [acct(userAccountControl=514)]
     out = await ms.ad_move_ban(off_ctx())
     assert out.status == "done" and off.ad.calls == [("move", DN, BAN)]
     fx = assumed(rec, "msgraph", "deleted_user")

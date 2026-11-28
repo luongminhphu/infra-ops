@@ -23,8 +23,9 @@ function mockApi(dry: () => Response, settings?: object) {
     if (url.includes("/jobs/dry-run")) return dry();
     if (url.startsWith("/api/lifecycle/requests")) return json(200, { total: 1, items: [req], kinds: {}, with_errors: 0 });
     if (url.includes("/lifecycle/settings") && settings) return json(200, settings);
+    if (url.includes("/biostar/groups")) return json(200, { user_groups: [], access_groups: [], errors: [] });
     if (url.includes("/assignment")) return json(200, { pending: false });
-    return json(200, { items: [] });
+    return json(200, { items: [], errors: [] });
   }));
 }
 const wrap = (ui: React.ReactNode, at = "/") => render(

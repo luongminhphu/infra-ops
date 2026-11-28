@@ -269,7 +269,13 @@ class SdpClient:
             for e in dryrun.writes("sdp", self.ctx.dry_run)
             if e.assumption and e.op == "POST /api/v3/users" and isinstance(u := e.payload.get("user"), dict)
         ]
-        return rows + [u for u in fake if _matches(u, field, value)]
+        fake = [u for u in fake if _matches(u, field, value)]
+        if rows and fake and (rec := dryrun.active()):
+            # Re-hire: SDP already has a user with this id. Never add a second (fake) one; the real AD import may
+            # or may not merge them, which a dry run cannot tell.
+            rec.warn("sdp", "SDP đã có user cùng Mã NV – khi chạy thật kiểm tra AD import có gộp không.")
+            fake = []
+        return rows + fake
 
     async def assets_of_user(self, user_id: str) -> list[dict[str, Any]]:
         rows = await self.list_all(
