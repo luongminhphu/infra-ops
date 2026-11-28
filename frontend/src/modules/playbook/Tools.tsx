@@ -5,6 +5,8 @@ import type { NavItem } from "@/core/api/types";
 import { iconFor } from "@/core/ui/icons";
 import { toolKey, type StepNode } from "./api";
 
+export const SDP_ALIAS = "lifecycle.sdp-missing-ids";
+
 /** The app pages this person may open, by tool key (the same list as Công cụ, filtered by permission). */
 export function useTools(): Map<string, NavItem & { module: string }> {
   const { me } = useAuth();
@@ -13,6 +15,9 @@ export function useTools(): Map<string, NavItem & { module: string }> {
     if (g.module === "core" || g.module === "playbook") continue;
     for (const i of g.items) out.set(toolKey(i.path), { ...i, module: g.label });
   }
+  const rec = out.get("lifecycle.reconciliation");
+  // The "User SDP thiếu Mã NV" page is a tab of Đối soát now; published guides may still point at its old key.
+  if (rec) out.set(SDP_ALIAS, { ...rec, path: "/lifecycle/reconciliation?tab=sdp-missing-ids", label: "User SDP thiếu Mã NV" });
   return out;
 }
 

@@ -1954,3 +1954,13 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
   - **Nhận hàng đổi hành vi ngay khi deploy**: tài sản mới được tạo trên SDP với `site` = "Site nhận hàng" (mặc định HO SITE), kể cả khi bộ lọc kho đang tắt. Trường `site` chưa được thử trên SDP thật (chỉ thử với fake). Nếu SDP từ chối thì để trống "Site nhận hàng" trong Cài đặt.
   - Khi bật lọc, id tài sản lạ hoặc ngoài site bị từ chối (`asset_out_of_site`) ở mọi đường ghi (đổi trạng thái, trả về, sửa nháp Job, gán tài sản).
   - Có test cho đường nối nhận hàng → đồng bộ → kế hoạch kho.
+
+## 78. Gộp hai trang đối soát Mã NV (28/11/2026)
+
+- **Bối cảnh:** hai trang "Đối soát theo Mã NV" và "User SDP thiếu Mã NV" (§ trang thiếu Mã NV ở trên) cùng trả lời một câu hỏi: Mã NV đã đúng ở mọi hệ thống chưa. Người dùng muốn gộp thành một mục.
+- **Thay đổi:**
+  - `/lifecycle/reconciliation` có hai tab: "Theo Mã NV" và "User SDP thiếu Mã NV". Tab được lưu trên URL (`?tab=sdp-missing-ids`); giá trị lạ về tab đầu. Chỉ tab đang mở mới tải dữ liệu.
+  - Cả hai tab dùng cùng quyền `lifecycle.reconciliation.view`. API và xuất Excel không đổi.
+  - Mục menu "User SDP thiếu Mã NV" (Dữ liệu nguồn) bị bỏ.
+  - Đường dẫn cũ `/lifecycle/sdp-missing-ids` chuyển hướng sang tab mới.
+- **Playbook:** công cụ của một bước là khoá theo đường dẫn trang. Bước đã có công cụ `lifecycle.sdp-missing-ids` vẫn hiện nút "User SDP thiếu Mã NV" mở đúng tab (alias trong `playbook/Tools.tsx`). Trình soạn không liệt kê alias cho bước mới; chọn "Đối soát theo Mã NV" thay thế.

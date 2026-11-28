@@ -220,7 +220,6 @@ manifest = ModuleManifest(
         ),
         NavItem("Request RTR", "/lifecycle/requests", "ticket", RECON_VIEW, NAV_SOURCES),
         NavItem("Đồng bộ dữ liệu", "/lifecycle/sync", "refresh-cw", RECON_VIEW, NAV_SOURCES),
-        NavItem("User SDP thiếu Mã NV", "/lifecycle/sdp-missing-ids", "user-search", RECON_VIEW, NAV_SOURCES),
         # Configuration of the Jobs (steps, checklists): for checklist managers. Operators read each step's checklist in
         # the Job itself and the "how" in the Playbook.
         NavItem("Lưu đồ quy trình", "/lifecycle/flows", "route", "core.workflow.checklist.manage", NAV_SETUP),
