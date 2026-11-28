@@ -156,6 +156,7 @@ class ConnectionContext:
     public: dict[str, Any]
     secrets: dict[str, Any]
     timeout: float = 20.0
+    dry_run: bool = False  # set by core only: writes must be recorded, never sent
 
     def credential(self, name: str) -> str:
         value = self.secrets.get(name, self.public.get(name))
