@@ -15,10 +15,12 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, Session, mapped_column, relationship, with_loader_criteria
 
 from app.core.db import Base, Timestamps, UUIDPk
 
@@ -27,6 +29,7 @@ class Job(UUIDPk, Timestamps, Base):
     """One run of a workflow for one subject (e.g. onboarding employee 003551 for SDP request 9001)."""
 
     __tablename__ = "core_job"
+    __table_args__ = (Index("ix_core_job_dry_run", "dry_run", postgresql_where=text("dry_run")),)
 
     workflow_key: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     module_id: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -53,9 +56,7 @@ class Job(UUIDPk, Timestamps, Base):
     )
     assignee_name: Mapped[str | None] = mapped_column(String(256))
     # "Chạy thử": writes are recorded as core_dry_run_effect rows, never sent to external systems.
-    dry_run: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default="false", index=True
-    )
+    dry_run: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
 
     steps: Mapped[list[JobStep]] = relationship(
         back_populates="job", cascade="all, delete-orphan", order_by="JobStep.seq", lazy="selectin"
@@ -66,6 +67,18 @@ class Job(UUIDPk, Timestamps, Base):
     assignments: Mapped[list[JobAssignment]] = relationship(
         cascade="all, delete-orphan", order_by="JobAssignment.at", lazy="selectin"
     )
+
+
+@event.listens_for(Session, "do_orm_execute")
+def _hide_dry_run_jobs(state: Any) -> None:
+    """Dry-run jobs are invisible to every ORM select/update/delete unless the statement opts in with
+    ``execution_options(include_dry_run=True)`` (engine, job detail API). ``session.get`` returns None too."""
+    if (state.is_select or state.is_update or state.is_delete) and not state.execution_options.get(
+        "include_dry_run"
+    ):
+        state.statement = state.statement.options(
+            with_loader_criteria(Job, Job.dry_run.is_(False), include_aliases=True)
+        )
 
 
 class DryRunEffect(UUIDPk, Base):

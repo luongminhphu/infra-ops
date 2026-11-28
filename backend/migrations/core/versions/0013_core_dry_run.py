@@ -19,7 +19,7 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     op.add_column("core_job", sa.Column("dry_run", sa.Boolean(), server_default="false", nullable=False))
-    op.create_index(op.f("ix_core_job_dry_run"), "core_job", ["dry_run"])
+    op.create_index("ix_core_job_dry_run", "core_job", ["dry_run"], postgresql_where=sa.text("dry_run"))
     op.create_table(
         "core_dry_run_effect",
         sa.Column("id", sa.UUID(), nullable=False),
@@ -47,6 +47,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # A dry-run job must never survive as a real one (older code / worker would run it for real).
+    op.execute("DELETE FROM core_job WHERE dry_run")
     op.drop_table("core_dry_run_effect")
-    op.drop_index(op.f("ix_core_job_dry_run"), table_name="core_job")
+    op.drop_index("ix_core_job_dry_run", table_name="core_job")
     op.drop_column("core_job", "dry_run")

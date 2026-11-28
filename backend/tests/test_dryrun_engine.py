@@ -193,3 +193,31 @@ def test_step_code_is_only_called_through_call_step() -> None:
         if isinstance(a, ast.Attribute)
     ]
     assert sorted(wrapped) == ["prepare", "preview", "run", "run"]
+
+
+async def test_manual_step_prepare_and_run_record_effects_and_verify_steps_completes(  # type: ignore[no-untyped-def]
+    admin, monkeypatch
+) -> None:
+    async def prep(ctx: StepContext) -> StepOutcome:
+        dryrun.require_recorder().write("sdp", "GET-ish prepare", "/p", {}, {})
+        return StepOutcome("waiting", "chờ người làm")
+
+    async def run(ctx: StepContext) -> StepOutcome:
+        dryrun.require_recorder().write("sdp", "PUT /m", "/m", {}, {})
+        return StepOutcome("done", "xong tay")
+
+    manual = StepDefinition(
+        key="m", title="m", kind="manual", run=run, prepare=prep, writes=("sdp",), checklist=("x",)
+    )
+    s, job = await make(monkeypatch, wf_of(manual, step("b", s_read_back), verify=True), True)
+    async with s:
+        await engine.advance(s, job, ACTOR)  # prepare runs, the step waits for the person
+        assert job.steps[0].status == "waiting"
+        await engine.complete_manual(s, ACTOR, job, "m", {})
+        await engine.advance(s, job, ACTOR)
+        await s.commit()
+        assert job.status == "completed" and job.steps[0].verified_by == "chạy thử"
+        assert [(r.step_key, r.op) for r in await effects(s, job)] == [
+            ("m", "GET-ish prepare"),
+            ("m", "PUT /m"),
+        ]

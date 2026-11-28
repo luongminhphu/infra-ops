@@ -15,6 +15,7 @@ from typing import Any
 from ldap3.utils.dn import escape_rdn
 
 from app.core.connections.service import open_connection
+from app.core.connectors import dryrun
 from app.core.connectors.active_directory import AdClient, inside
 from app.core.connectors.base import Purpose
 from app.core.connectors.biostar import BioStarClient
@@ -947,6 +948,8 @@ TRANSFER_WAIT = 3600  # seconds between checks while waiting for the effective d
 
 def not_yet_effective(iso: str | None) -> StepOutcome | None:
     """Transfer steps change access exactly on the effective date: waiting until then (None = go ahead)."""
+    if dryrun.active() is not None:  # a dry run never waits for the date
+        return None
     eff = date.fromisoformat(iso) if iso else None
     if eff and today_vn() < eff:
         return StepOutcome("waiting", f"Chờ ngày hiệu lực {eff:%d/%m/%Y}", retry_in_seconds=TRANSFER_WAIT)

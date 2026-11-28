@@ -16,8 +16,9 @@ from app.core.audit.service import record
 from app.core.auth.deps import CurrentUser, current_user, require
 from app.core.config import get_settings
 from app.core.db import get_session
-from app.core.errors import AppError, PermissionDenied
+from app.core.errors import AppError, NotFound, PermissionDenied
 from app.core.modules.registry import get_registry
+from app.core.permissions import DRY_RUN_PERMISSION
 from app.core.scheduler.service import request_run
 from app.core.storage.service import check_size, read_file, safe_filename, save_file, sniff
 from app.core.workflow import checklist as cl
@@ -164,7 +165,9 @@ async def _load(
     which: Literal["view", "execute", "override"],
     for_update: bool = False,
 ) -> tuple[Job, WorkflowDefinition]:
-    job = await engine.get_job(session, job_id, for_update=for_update)
+    job = await engine.get_job(session, job_id, for_update=for_update, include_dry_run=True)
+    if job.dry_run and not user.has(DRY_RUN_PERMISSION):
+        raise NotFound("Không tìm thấy Job.")  # do not reveal that it exists
     wf = _wf(job)
     check_job_scope(user, job)
     engine.need(
@@ -179,7 +182,9 @@ async def _load(
 async def _done(session: AsyncSession, user: CurrentUser, job: Job, wf: WorkflowDefinition) -> dict[str, Any]:
     await request_run(session, engine.PUMP_TASK_KEY, user.upn)
     await session.commit()
-    await session.refresh(job)
+    await session.execute(  # refresh() would hide a dry-run job
+        select(Job).where(Job.id == job.id).execution_options(populate_existing=True, include_dry_run=True)
+    )
     events = (
         await session.scalars(
             select(JobEvent)

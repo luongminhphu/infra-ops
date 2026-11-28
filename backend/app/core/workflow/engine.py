@@ -154,13 +154,19 @@ async def create_job(
     rec = dryrun.active()
     if dry_run is None:
         dry_run = rec is not None
+    if rec is not None and not dry_run:
+        raise AppError("Chạy thử không được tạo Job thật.", code="dry_run_real_job")
     if idempotency_key is None:
         idempotency_key = f"{workflow_key}:{uuid4()}"
-    if dry_run and rec is not None:
-        idempotency_key = f"dryrun:{rec.job_id}:{idempotency_key}"
+    if dry_run:  # never share a key with a real job (a dry run outside a recorder gets a private one)
+        idempotency_key = f"dryrun:{rec.job_id if rec else uuid4()}:{idempotency_key}"
     module_id, wf = workflow_or_404(workflow_key)
-    existing = await session.scalar(select(Job).where(Job.idempotency_key == idempotency_key))
+    existing = await session.scalar(
+        select(Job).where(Job.idempotency_key == idempotency_key).execution_options(include_dry_run=True)
+    )
     if existing is not None:
+        if existing.dry_run != dry_run:
+            raise Conflict("Khoá idempotency đã dùng cho Job khác loại.", code="dry_run_conflict")
         return existing, False
     job = Job(
         workflow_key=wf.key,
@@ -208,9 +214,18 @@ async def create_job(
     return job, True
 
 
-async def get_job(session: AsyncSession, job_id: Any, *, for_update: bool = False) -> Job:
+async def get_job(
+    session: AsyncSession, job_id: Any, *, for_update: bool = False, include_dry_run: bool = False
+) -> Job:
+    """Fail closed: a dry-run job is NotFound unless the caller opts in (it must then check the permission)."""
     # populate_existing: a locked re-read must not keep stale attributes from the identity map.
-    job = await session.get(Job, job_id, with_for_update=for_update, populate_existing=for_update)
+    job = await session.get(
+        Job,
+        job_id,
+        with_for_update=for_update,
+        populate_existing=for_update,
+        execution_options={"include_dry_run": include_dry_run},
+    )
     if job is None:
         raise NotFound("Không tìm thấy Job.")
     return job
@@ -328,7 +343,9 @@ async def complete_manual(
             if definition.run
             else StepOutcome("done", "Đã xác nhận.")
         )
-    except AppError as exc:
+    except (
+        AppError
+    ) as exc:  # dry run: effects of this unfinished attempt are dropped with the request (intended)
         raise AppError(exc.message, code="manual_incomplete", details=exc.details) from exc
     if outcome.status != "done":
         raise AppError(outcome.message or "Chưa hoàn tất được bước này.", code="manual_incomplete")
@@ -473,6 +490,8 @@ async def retry_step(session: AsyncSession, actor: Actor, job: Job, key: str) ->
     if step.status != "failed":
         raise Conflict("Chỉ chạy lại bước đang lỗi.", code="not_failed")
     step.status = "pending"
+    if job.dry_run:
+        step.attempts = 0  # the waiting limit counts per retry, not cumulatively
     step.next_run_at = now()
     step.waiting_since = None
     _resume(job)
@@ -882,6 +901,7 @@ async def pump(session: AsyncSession) -> dict[str, Any]:
             )
             # No LIMIT: jobs waiting on people never change, so a capped oldest-first page starves new ones.
             .order_by(Job.updated_at)
+            .execution_options(include_dry_run=True)
         )
     ).all()
     waiting = [r.id for r in rows if r.status == "waiting"]
@@ -896,7 +916,9 @@ async def pump(session: AsyncSession) -> dict[str, Any]:
                 JobStep.requires_confirm,
                 JobStep.confirmed_at,
                 JobStep.next_run_at,
-            ).where(JobStep.job_id.in_(select(Job.id).where(Job.status == "waiting")))
+            )
+            .where(JobStep.job_id.in_(select(Job.id).where(Job.status == "waiting")))
+            .execution_options(include_dry_run=True)
         )
         for r in step_rows:
             steps.setdefault(r.job_id, []).append(r)
@@ -907,7 +929,7 @@ async def pump(session: AsyncSession) -> dict[str, Any]:
             select(Job)
             .where(Job.id == job_id)
             .with_for_update(skip_locked=True)
-            .execution_options(populate_existing=True)
+            .execution_options(populate_existing=True, include_dry_run=True)
         )
         if job is None:
             continue
