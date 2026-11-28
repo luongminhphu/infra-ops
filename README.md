@@ -278,6 +278,7 @@ Test không bao giờ gọi hệ thống thật: SDP/BioStar được mock bằn
 | 76 | Đổi chức danh (Thăng chức / Thay đổi chức danh): loại riêng, Job chỉ đổi chức danh AD, license/thiết bị đề xuất | Xong, chưa thử với SDP/AD thật |
 | 77 | Kho thiết bị theo site (HO SITE): lọc kho/gợi ý/chọn theo site cấu hình (mặc định tắt), nhận hàng gán site | Xong, chưa thử với SDP thật |
 | 78 | Gộp "User SDP thiếu Mã NV" thành tab của trang Đối soát theo Mã NV; đường dẫn cũ chuyển hướng | Xong |
+| 79 | Chạy thử Job (Onboard/Offboard/Thuyên chuyển/Đổi chức danh): đọc thật, chặn mọi lệnh ghi, mô phỏng đồng bộ có nhãn "giả định", báo cáo + Excel; tắt mặc định | Xong, chỉ thử với hệ thống giả |
 
 ## Đăng nhập
 

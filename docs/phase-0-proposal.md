@@ -1964,3 +1964,50 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
   - Mục menu "User SDP thiếu Mã NV" (Dữ liệu nguồn) bị bỏ.
   - Đường dẫn cũ `/lifecycle/sdp-missing-ids` chuyển hướng sang tab mới.
 - **Playbook:** công cụ của một bước là khoá theo đường dẫn trang. Bước đã có công cụ `lifecycle.sdp-missing-ids` vẫn hiện nút "User SDP thiếu Mã NV" mở đúng tab (alias trong `playbook/Tools.tsx`). Trình soạn không liệt kê alias cho bước mới; chọn "Đối soát theo Mã NV" thay thế.
+
+## 79. Chạy thử Job (dry run) (28/11/2026)
+
+- **Mục tiêu:** Manager/Supervisor chạy thử một Job Onboard / Offboard / Thuyên chuyển / Đổi chức danh với một request RTR thật để kiểm workflow chạy đúng. Chạy thử đọc dữ liệu thật, nhưng **không ghi gì** ra AD, Exchange, Microsoft 365, BioStar hay SDP. Kết quả là báo cáo "sẽ làm gì" theo từng hệ thống.
+- **Quyết định người dùng:**
+  - U1: đọc thật; mọi lệnh ghi được ghi lại thành "thay đổi giả lập" (effect) mà các bước sau đọc thấy.
+  - U2: chỉ Manager và Supervisor, bắt đầu từ trang Request RTR hoặc Playbook.
+  - U3: làm đủ 4 loại Job, kể cả mô phỏng đồng bộ giữa hệ thống.
+  - U4: bước làm tay do người chạy thử tự làm. App bỏ chờ ngày hiệu lực và tự xác minh checklist. Biên bản chỉ là PDF xem trước, số "DRY RUN".
+  - U5: bắt buộc có request RTR. Request đã đóng chỉ bị cảnh báo.
+- **An toàn (core):**
+  - Mỗi lần chạy code của một bước nằm trong một "recorder" của Job (`app.core.connectors.dryrun`, ContextVar, một helper `_call_step` duy nhất trong engine; có test quét source).
+  - Khi chạy thử:
+    - `open_connection` dùng credential **Read** dùng chung cho mọi mục đích. Credential Write và Khoá API cá nhân không bao giờ được giải mã; thiếu chúng chỉ tạo cảnh báo "Khi chạy thật: …".
+    - 7 điểm ghi của connector (SDP `write`/`post_file`, BioStar `send`, Graph `_call` khác GET, AD `_do`/`_member_op`, Exchange `_run` khác `Get-*`) không gọi mạng mà ghi effect.
+    - Có lớp chặn thứ hai ở tầng HTTP (chỉ cho các lệnh đọc trong danh sách cho phép) và ở LDAP (`read_only`, thay `add`/`extended`).
+    - Connector chưa hỗ trợ chạy thử (SMTP, Teams) bị từ chối.
+  - Payload effect được làm sạch: khoá giống mật khẩu/token/secret bị ẩn, bytes chỉ còn kích thước và sha256.
+- **Job chạy thử:**
+  - `core_job.dry_run` và bảng `core_dry_run_effect` (migration core 0013).
+  - Job chạy thử bị **ẩn mặc định** khỏi mọi danh sách, hàng đợi, tìm kiếm, số liệu và digest (listener `do_orm_execute`). Chỉ engine và các endpoint được liệt kê mới mở được; người thiếu quyền `core.workflow.dry_run` nhận 404.
+  - Job con tạo trong chạy thử cũng là chạy thử. Riêng Thu hồi mailbox không được tạo, chỉ ghi "Khi chạy thật: tạo Job …, chạy ngày …".
+  - Không mở lại được, không Giao/Nhận. Sự kiện và nhật ký kiểm tra có tiền tố "[CHẠY THỬ]".
+  - Bước cần chờ thật quá 3 lần thì dừng với "Khi chạy thật sẽ phải chờ: …".
+  - Chỉ workflow có `dry_run_supported` mới chạy thử được (4 loại + Thu hồi mailbox).
+- **Đọc thấy kết quả của chính lần chạy thử:** mỗi connector áp effect của Job lên kết quả đọc: tài sản vừa gán, request vừa đóng, user BioStar vừa tạo/xoá, tài khoản AD vừa tạo/sửa/chuyển OU, mailbox vừa bật, license vừa gán.
+- **Giả định (có nhãn trong báo cáo):** chỉ khi chính lần chạy thử đã ghi thay đổi AD tương ứng. Ví dụ:
+  - Entra Connect đồng bộ tài khoản mới;
+  - SDP nhập người dùng từ AD (không thêm nếu SDP đã có user cùng Mã NV);
+  - khoá AD → khoá Entra;
+  - chuyển vào Ban_Users → Entra xoá user;
+  - mailbox sẵn sàng ngay sau khi gán license;
+  - đăng ký thẻ/vân tay tại thiết bị BioStar.
+
+  OU đích được đọc trước. OU không tồn tại thì bước thất bại như khi chạy thật.
+- **Không mô phỏng:** số license còn lại (đọc thật), phạm vi đồng bộ của Entra Connect, quyền đọc khác nhau giữa khoá dùng chung và khoá cá nhân (báo cáo ghi rõ).
+- **Giao diện:**
+  - Nút "Chạy thử" trên trang Request RTR, và "Chạy thử với một request" trên Playbook (qua URL).
+  - Banner "CHẠY THỬ" trên trang Job.
+  - Trang "Các lần chạy thử": danh sách, huỷ lần còn mở.
+  - Trang báo cáo: các bước, thay đổi theo từng hệ thống với nhãn Ghi / Giả định / Cảnh báo, xuất Excel.
+  - Biên bản xem trước bằng PDF, không tạo bản ghi biên bản.
+- **Triển khai:**
+  - Tính năng **tắt mặc định** ("Cho phép chạy thử" trong Cấu hình module). Chỉ bật sau khi mọi máy chủ (api, worker) đã chạy phiên bản này, vì worker bản cũ không biết cờ chạy thử và sẽ chạy Job như thật.
+  - Trước khi hạ phiên bản: tắt "Cho phép chạy thử", huỷ mọi lần còn mở ở trang "Các lần chạy thử", rồi mới hạ. `alembic downgrade` của 0013 xoá Job chạy thử trước khi bỏ cột.
+  - Kiểm tra trước khi tạo: mọi hệ thống Job dùng phải có kết nối bật và credential Read; Exchange và BioStar thường chưa có, cần thêm.
+- **Giới hạn / Deferred:** không có TTL dọn Job chạy thử (huỷ thủ công); đọc bằng khoá Read dùng chung; phần Microsoft chỉ được thử với hệ thống giả, chưa chạy với tenant thật.
