@@ -136,7 +136,8 @@ export function StockSitesPicker({ value, onChange }: { value: string[]; onChang
   if (seen.isLoading) return <LoadingRows rows={2} />;
   if (seen.error) return <ErrorState error={seen.error} onRetry={() => void seen.refetch()} />;
   const sites = seen.data?.sites ?? [];
-  const norm = (x: string) => x.trim().toLowerCase();
+  // Same folding as the backend (core.text.fold): no accents, đ -> d, lower case, one space between words.
+  const norm = (x: string) => x.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase().replace(/\s+/g, " ").trim();
   const on = (name: string) => value.some((x) => norm(x) === norm(name));
   const missing = value.filter((x) => !sites.some((s) => norm(s.name) === norm(x))); // ticked earlier, no stock there now
   const toggle = (name: string, checked: boolean) => onChange(checked ? [...value, name] : value.filter((x) => norm(x) !== norm(name)));

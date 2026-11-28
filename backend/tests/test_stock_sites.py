@@ -260,7 +260,7 @@ async def test_request_at_another_site_is_not_allocated(admin, configured, respx
     req = next(r for r in plan["requests"] if r["employee_id"] == "003551")
     assert req["status"] != "other_site" and req["other_site"] is None
     assert req["site_warning"] == "Chi nhánh 1"
-    assert _stock(plan)["Màn hình"]["to_buy"] + _stock(plan)["Laptop"]["to_buy"] > 0  # still counted
+    assert req["lines"]  # allocated like any other request (an other-site request has no lines)
 
 
 @respx.mock(assert_all_mocked=False, assert_all_called=False)
@@ -281,7 +281,7 @@ async def test_ho_employee_without_sdp_user_is_not_other_site(admin, configured,
     plan = (await admin.get("/api/lifecycle/allocation")).json()
     req = next(r for r in plan["requests"] if r["employee_id"] == "003551")
     assert req["status"] != "other_site" and req["site_warning"] == "Trụ Sở Chính"
-    assert _stock(plan)["Màn hình"]["to_buy"] + _stock(plan)["Laptop"]["to_buy"] > 0
+    assert req["lines"]  # allocated like any other request (an other-site request has no lines)
 
 
 @respx.mock(assert_all_mocked=False, assert_all_called=False)

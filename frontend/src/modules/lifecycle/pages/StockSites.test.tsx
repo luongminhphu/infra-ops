@@ -9,7 +9,9 @@ vi.mock("@/core/auth/AuthProvider", () => ({ useAuth: () => ({ can: () => true }
 
 import { StockSitesPicker } from "./SettingsPage";
 import { StockPage } from "./StockPage";
-import { AssetPicker } from "./JobStepPanels";
+import { AssetPicker, DraftConfig } from "./JobStepPanels";
+import { RequestCard, type PlanRequest } from "./InventoryPage";
+import type { Job } from "../jobs";
 
 const wrap = (ui: React.ReactNode) => (
   <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -36,6 +38,46 @@ describe("StockSitesPicker", () => {
     apiMock.mockResolvedValue({ as_of: null, sites: [{ name: "HO SITE", count: 1 }], no_site: 0 });
     render(wrap(<StockSitesPicker value={[]} onChange={vi.fn()} />));
     expect(await screen.findByText(/Đang tắt/)).toBeTruthy();
+  });
+});
+
+describe("StockSitesPicker normalisation", () => {
+  beforeEach(() => apiMock.mockReset());
+  it("matches a configured site regardless of accents, case and spacing, like the backend", async () => {
+    apiMock.mockResolvedValue({ as_of: null, sites: [{ name: "Hồ  SITE", count: 4 }], no_site: 0 });
+    render(wrap(<StockSitesPicker value={[" ho site "]} onChange={vi.fn()} />));
+    expect(((await screen.findByRole("checkbox", { name: /SITE/ })) as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByText(/chưa thấy tài sản kho nào/)).toBeNull();
+  });
+});
+
+const req = (extra: Partial<PlanRequest>): PlanRequest => ({
+  id: "r1", display_id: "100", full_name: "An", employee_id: "003551", department: null, job_title: null, effective_date: "2026-12-01",
+  band: "L2", band_source: "rtr", level: null, level_reason: "", job: null, status: "covered", other_site: null, lines: [], ...extra,
+});
+const asset = { id: "a2", name: "MN", asset_tag: "MN0001", product: "Dell", product_type: "Monitor" };
+
+describe("RequestCard other site", () => {
+  beforeEach(() => apiMock.mockReset());
+  it("says it is handled outside the app and still shows the asset kept for it", () => {
+    render(wrap(<RequestCard r={req({ status: "other_site", other_site: "HN SITE", lines: [{ label: "Màn hình", quantity: 1, catalog_name: "x", picked: [asset], reuse: [], buy: 0, wait: 0 }] })} purchases={[]} bands={[]} />));
+    expect(screen.getByText(/Cấp phát tại site khác – xử lý ngoài app \(nơi làm việc: HN SITE\)/)).toBeTruthy();
+    expect(screen.getByText(/Đã chọn \(đang giữ chỗ\): MN \(MN0001\)/)).toBeTruthy();
+  });
+  it("only warns softly when the site comes from free text", () => {
+    render(wrap(<RequestCard r={req({ status: "buy", site_warning: "Trụ Sở Chính" })} purchases={[]} bands={[]} />));
+    expect(screen.getByText(/Chưa xác định được site .*Trụ Sở Chính/)).toBeTruthy();
+    expect(screen.queryByText(/xử lý ngoài app/)).toBeNull();
+  });
+});
+
+describe("DraftConfig out-of-scope flag", () => {
+  beforeEach(() => apiMock.mockReset());
+  it("flags a picked asset that is no longer of the stock sites (from the prepare payload)", async () => {
+    apiMock.mockResolvedValue({ allocation: { lines: [{ picked: [{ id: "a2", out_of_scope: true }, { id: "a3", out_of_scope: false }] }] } });
+    const job = { id: "j1", subject_key: "003551", params: { kind: "onboard", assets: [{ id: "a2", name: "MN-2", product_type: "Monitor", tag: "MN0002" }, { id: "a3", name: "MN-3", product_type: "Monitor", tag: "MN0003" }] } } as unknown as Job;
+    render(wrap(<DraftConfig job={job} saving={false} onSave={vi.fn()} />));
+    expect(await screen.findAllByText("Ngoài site kho")).toHaveLength(1);
   });
 });
 

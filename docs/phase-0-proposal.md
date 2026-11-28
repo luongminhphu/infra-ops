@@ -1947,3 +1947,10 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
   - Tên site thật trên SDP, và việc list `/assets` có trả trường `site` hay không.
   - SDP thật có nhận trường `site` khi tạo tài sản không.
   - Hiện chỉ thử với fake.
+- **Gate 2 (review code):**
+  - Chỉ site của **user SDP** mới loại một yêu cầu khỏi kho ("Site khác"). Nếu chỉ có `work_location` (chữ tự do), yêu cầu nhận cảnh báo mềm "chưa xác định site" và vẫn được tính vào thiếu/cần mua, để không loại nhầm nhân viên HO.
+  - Yêu cầu "Site khác" đã có tài sản được chọn thì tài sản đó **vẫn được giữ chỗ** và hiện trên thẻ kèm cảnh báo.
+  - Việc gán tài sản cho nhân viên site khác chỉ cảnh báo, API không chặn cứng.
+  - **Nhận hàng đổi hành vi ngay khi deploy**: tài sản mới được tạo trên SDP với `site` = "Site nhận hàng" (mặc định HO SITE), kể cả khi bộ lọc kho đang tắt. Trường `site` chưa được thử trên SDP thật (chỉ thử với fake). Nếu SDP từ chối thì để trống "Site nhận hàng" trong Cài đặt.
+  - Khi bật lọc, id tài sản lạ hoặc ngoài site bị từ chối (`asset_out_of_site`) ở mọi đường ghi (đổi trạng thái, trả về, sửa nháp Job, gán tài sản).
+  - Có test cho đường nối nhận hàng → đồng bộ → kế hoạch kho.

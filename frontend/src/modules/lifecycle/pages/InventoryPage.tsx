@@ -46,6 +46,7 @@ export interface PlanRequest {
   level_reason: string;
   job: { id: string; status: string; version: number } | null;
   status: "no_band" | "buy" | "wait" | "covered" | "other_site";
+  site_warning?: string | null; // free-text work location outside the stock sites (no SDP user site): still counted
   other_site: string | null; // the employee sits at a site the stock does not serve
   lines: Line[];
 }
@@ -214,10 +215,19 @@ export function RequestCard({ r, purchases, bands, matrix = false }: { r: PlanRe
         </span>
       </div>
 
+      {r.site_warning && r.status !== "other_site" && (
+        <p className="mt-3 flex items-start gap-1.5 text-sm text-waiting">
+          <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          Chưa xác định được site (nơi làm việc ghi trong request: {r.site_warning}) – vẫn tính cấp phát từ kho; kiểm tra nếu nhân viên làm ở site khác.
+        </p>
+      )}
       {r.status === "other_site" ? (
         <p className="mt-3 flex items-start gap-1.5 text-sm text-waiting">
           <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           Cấp phát tại site khác – xử lý ngoài app{r.other_site ? ` (nơi làm việc: ${r.other_site})` : ""}. Kho chỉ phục vụ site đã cấu hình nên không gợi ý thiết bị và không tính vào số Thiếu.
+          {r.lines.flatMap((l) => l.picked).map((a) => (
+            <span key={a.id} className="ml-2 inline-flex items-center gap-1 rounded-sm bg-done-soft px-1.5 py-0.5 text-done"><CheckCircle2 className="size-3.5" aria-hidden="true" />Đã chọn (đang giữ chỗ): {assetText(a)}</span>
+          ))}
         </p>
       ) : r.status === "no_band" ? (
         <p className="mt-3 text-sm text-waiting">

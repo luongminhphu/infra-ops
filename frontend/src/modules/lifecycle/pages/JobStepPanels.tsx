@@ -122,6 +122,12 @@ export function DraftConfig({ job, onSave, saving }: { job: Job; onSave: (patch:
     queryFn: () => api<{ id: string; name: string; email: string | null; employee_id: string | null }[]>(`/api/lifecycle/sdp-users?q=${encodeURIComponent(debouncedUserQ)}`),
     enabled: debouncedUserQ.trim().length >= 2,
   });
+  const prep = useQuery({
+    queryKey: ["job-prepare", job.id],
+    queryFn: () => api<{ allocation: { lines: { picked: { id: string; out_of_scope?: boolean }[] }[] } | null }>(`/api/lifecycle/jobs/${job.id}/prepare`),
+    enabled: job.params.kind === "onboard" && assets.length > 0,
+  });
+  const outOfScope = new Set((prep.data?.allocation?.lines ?? []).flatMap((l) => l.picked).filter((a) => a.out_of_scope).map((a) => a.id));
   if (job.params.kind === "offboard") return <MailboxOption job={job} onSave={onSave} saving={saving} />;
   return (
     <div className="space-y-4">
@@ -163,6 +169,7 @@ export function DraftConfig({ job, onSave, saving }: { job: Job; onSave: (patch:
             {assets.map((a) => (
               <li key={a.id} className="flex items-center justify-between gap-2 px-3 py-1.5">
                 <span>{a.name} <span className="text-sm text-muted">{a.product_type} · <Mono>{a.tag ?? "—"}</Mono></span></span>
+                {outOfScope.has(a.id) && <span className="inline-flex items-center gap-1 text-sm text-waiting"><AlertTriangle className="size-3.5" aria-hidden="true" />Ngoài site kho</span>}
                 <Button size="icon" variant="ghost" aria-label={`Bỏ ${a.name}`} onClick={() => onSave({ assets: assets.filter((x) => x.id !== a.id) })}>
                   <Trash2 className="size-4" aria-hidden="true" />
                 </Button>
