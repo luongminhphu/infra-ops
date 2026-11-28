@@ -170,6 +170,8 @@ class ConnectorType(ABC):
     icon: ClassVar[str] = "plug"
     # People may enter their own credential (e.g. a technician API key) used for the work they do.
     personal_credentials: ClassVar[bool] = False
+    # True once every write primitive records instead of sending when ``ctx.dry_run`` (opt-in, fail closed).
+    dry_run_guarded: ClassVar[bool] = False
     base_url_hint: ClassVar[str] = ""
     # Config fields that decide where stored credentials are sent; changing one drops the credentials.
     credential_bound_config: ClassVar[tuple[str, ...]] = ()

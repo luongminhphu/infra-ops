@@ -301,3 +301,29 @@ async def test_recorder_survives_to_thread() -> None:
     rec = recorder()
     with dryrun.use(rec):
         assert await asyncio.to_thread(dryrun.active) is rec
+
+
+async def test_ad_connection_blocks_add_and_extended_in_dry_run(fake_ldap: type[FakeConn]) -> None:
+    # H1: ldap3 read_only does not cover add/extended, so _open replaces them on the instance.
+    async with ad.AdClient(ad_ctx(True)) as c:
+        for name in ("add", "extended"):
+            with pytest.raises(dryrun.DryRunBlocked):
+                getattr(c._conn, name)("CN=x,DC=a", "user", {})
+    assert fake_ldap.instances[0].writes == []
+    async with ad.AdClient(ad_ctx(False)) as c:
+        c._conn.add("CN=x,DC=a", "user", {})  # live connection untouched
+    assert fake_ldap.instances[1].writes[0][0] == "add"
+
+
+async def test_ad_guard_raises_dry_run_blocked_not_ldap_error(fake_ldap: type[FakeConn]) -> None:
+    with dryrun.use(recorder()):
+        async with ad.AdClient(ad_ctx(False)) as c:
+            with pytest.raises(dryrun.DryRunBlocked):
+                await c._t(c._do, "modify", DN, {})
+
+
+async def test_exchange_run_reraises_dry_run_blocked(fake_ps: type[FakePS]) -> None:
+    with dryrun.use(recorder()):
+        async with ex.ExchangeClient(ex_ctx(False)) as c:
+            with pytest.raises(dryrun.DryRunBlocked):
+                await c.run("Enable-RemoteMailbox", {"Identity": "x"})

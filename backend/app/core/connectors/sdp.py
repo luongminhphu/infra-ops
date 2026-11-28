@@ -309,6 +309,7 @@ class SdpClient:
 @register
 class SdpConnector(ConnectorType):
     system_type = "sdp"
+    dry_run_guarded = True
     display_name = "ServiceDesk Plus"
     description = "ITSM: request onboard/offboard, tài sản, worklog, đính kèm."
     icon = "ticket"

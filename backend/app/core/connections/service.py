@@ -143,6 +143,10 @@ def build_context(profile: ConnectionProfile, purpose: Purpose, timeout: float) 
     recorder = dryrun.active()
     # Dry run: a WRITE context carries the Read credential; the Write credential is never decrypted.
     source = Purpose.READ if recorder is not None and purpose == Purpose.WRITE else purpose
+    if recorder is not None and not connector.dry_run_guarded:
+        raise CapabilityUnavailable(
+            f"Hệ thống “{profile.system_type}” chưa hỗ trợ chạy thử.", code="dry_run_unsupported"
+        )
     if recorder is not None and purpose == Purpose.WRITE:
         if not any(c.purpose == Purpose.WRITE.value for c in profile.credentials):
             recorder.warn(

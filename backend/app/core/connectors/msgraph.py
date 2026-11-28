@@ -284,6 +284,7 @@ class GraphClient:
 @register
 class MsGraphConnector(ConnectorType):
     system_type = "msgraph"
+    dry_run_guarded = True
     display_name = "Microsoft Graph (Entra ID / Microsoft 365)"
     description = "Giấy phép Microsoft 365, vị trí sử dụng và phiên đăng nhập (ứng dụng Entra, app-only)."
     icon = "cloud"

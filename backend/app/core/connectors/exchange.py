@@ -156,7 +156,7 @@ class ExchangeClient:
                 rec.write("exchange", cmdlet, str(params.get("Identity", "")), params, {})
                 return []
         elif dryrun.active() is not None:
-            raise RuntimeError("dry-run active but connection is not a dry-run context")
+            raise dryrun.DryRunBlocked("dry-run active but connection is not a dry-run context")
         from pypsrp.powershell import PowerShell
 
         ps = PowerShell(self._pool)
@@ -180,7 +180,7 @@ class ExchangeClient:
             raise ExchangeError(f"Cmdlet không được phép: {cmdlet}")
         try:
             return await asyncio.to_thread(self._run, cmdlet, params)
-        except ExchangeError:
+        except (ExchangeError, dryrun.DryRunBlocked):
             raise
         except Exception as exc:
             log.warning("exchange_call_failed", cmdlet=cmdlet, error_type=type(exc).__name__)
@@ -203,6 +203,7 @@ class ExchangeClient:
 @register
 class ExchangeConnector(ConnectorType):
     system_type = "exchange"
+    dry_run_guarded = True
     display_name = "Microsoft Exchange (PowerShell từ xa)"
     description = "Tạo remote mailbox cho Microsoft 365 hybrid qua WinRM/PowerShell của Exchange nội bộ."
     icon = "mail"

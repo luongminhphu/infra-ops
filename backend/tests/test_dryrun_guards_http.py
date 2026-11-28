@@ -210,3 +210,20 @@ async def test_live_behaviour_unchanged_without_recorder() -> None:
         async with SdpClient(sdp_ctx(False)) as c:
             assert (await c.create_asset({"name": "x"})) == {"id": "1"}
         assert route.called
+
+
+async def test_biostar_base_url_path_prefix_login_in_dry_run(rec: DryRunRecorder) -> None:
+    ctx = bio_ctx()
+    ctx = ConnectionContext(
+        BIO + "/bs2", ctx.config, ctx.purpose, ctx.auth_type, ctx.public, ctx.secrets, 5, True
+    )
+    with respx.mock(assert_all_called=False) as router:
+        login = router.post(f"{BIO}/bs2/api/login").mock(
+            return_value=httpx.Response(200, json={"User": {}}, headers={"bs-session-id": "s"})
+        )
+        router.post(f"{BIO}/bs2/api/logout").mock(return_value=httpx.Response(200))
+        async with BioStarClient(ctx) as c:
+            await c.login()
+            with pytest.raises(DryRunBlocked):
+                await c._client.post("/api/users")
+    assert login.called

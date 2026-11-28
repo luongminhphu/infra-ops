@@ -25,7 +25,7 @@ class ConnectorHttpError(Exception):
         self.hint = hint
 
 
-class DryRunBlocked(ConnectorHttpError):
+class DryRunBlocked(ConnectorHttpError, dryrun.DryRunBlocked):
     pass
 
 
@@ -34,7 +34,7 @@ def dry_run_recorder(ctx_dry_run: bool) -> dryrun.DryRunRecorder | None:
     if ctx_dry_run:
         return dryrun.require_recorder()
     if dryrun.active() is not None:
-        raise RuntimeError("dry-run recorder active but connection is live")
+        raise DryRunBlocked("dry-run recorder active but connection is live")
     return None
 
 

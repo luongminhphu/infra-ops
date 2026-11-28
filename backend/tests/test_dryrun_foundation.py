@@ -11,7 +11,7 @@ from app.core.connections.service import apply_credential, open_connection, set_
 from app.core.connectors import dryrun
 from app.core.connectors.base import Purpose
 from app.core.db import get_sessionmaker
-from app.core.errors import PersonalCredentialMissing
+from app.core.errors import CapabilityUnavailable, PersonalCredentialMissing
 from app.core.secrets import crypto
 
 READ, WRITE, PERSONAL = "read-secret-111", "write-secret-222", "personal-secret-333"
@@ -137,3 +137,42 @@ async def test_as_user_in_dry_run(app, monkeypatch) -> None:  # type: ignore[no-
         _, real_ctx = await open_connection(s, "sdp", Purpose.WRITE, profile_id=p.id, as_user=u.id)
         assert real_ctx.credential("api_key") == PERSONAL and not real_ctx.dry_run
         await s.rollback()
+
+
+def test_sanitize_secret_names_and_nul() -> None:
+    body = {
+        "client_secret": "a",
+        "refresh_token": "b",
+        "Authorization": "c",
+        "bs-session-id": "d",
+        "pin": "1234",
+        "pinned": "ok",
+        "n": {"x\x00y": "a\x00b"},
+    }
+    out = dryrun.sanitize(body)
+    assert [out[k] for k in ("client_secret", "refresh_token", "Authorization", "bs-session-id", "pin")] == [
+        "[ẩn]"
+    ] * 5
+    assert out["pinned"] == "ok" and out["n"]["x\x00y"] == "ab"
+
+
+def test_warn_dedupes_and_does_not_shift_fake_ids() -> None:
+    rec = dryrun.DryRunRecorder(uuid.uuid4())
+    first = rec.fake_number()
+    rec.warn("sdp", "n")
+    rec.warn("sdp", "n")
+    assert [e.op for e in rec.effects] == ["warning"]
+    assert rec.fake_number() == first and rec.fake_guid("sdp") == rec.fake_guid("sdp")
+    rec.warn("sdp", "other")
+    assert rec.fake_number() == first
+
+
+@pytest.mark.parametrize("system", ["teams", "smtp"])
+def test_unguarded_connector_refused_in_dry_run(system: str) -> None:
+    from types import SimpleNamespace
+
+    profile = SimpleNamespace(system_type=system, name="x", credentials=[], id=uuid.uuid4())
+    with dryrun.use(dryrun.DryRunRecorder(uuid.uuid4())):
+        with pytest.raises(CapabilityUnavailable) as err:
+            service.build_context(profile, Purpose.READ, 5)  # type: ignore[arg-type]
+    assert err.value.code == "dry_run_unsupported"

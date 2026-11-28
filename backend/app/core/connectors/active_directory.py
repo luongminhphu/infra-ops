@@ -141,6 +141,13 @@ class AdClient:
             raise_exceptions=False,
             read_only=self.ctx.dry_run,  # second line of defence behind the _do guard
         )
+        if self.ctx.dry_run:  # ldap3 read_only does not cover add/extended: replace them outright
+
+            def _blocked(*_a: Any, **_k: Any) -> None:
+                raise dryrun.DryRunBlocked("Chạy thử: chặn lệnh ghi LDAP")
+
+            self._conn.add = _blocked
+            self._conn.extended = _blocked
         if not self._conn.bind():
             res = self._conn.result or {}
             text = str(res.get("message") or "")
@@ -192,7 +199,7 @@ class AdClient:
         if self.ctx.dry_run:
             return dryrun.require_recorder()
         if dryrun.active() is not None:
-            raise RuntimeError("dry-run active but connection is not a dry-run context")
+            raise dryrun.DryRunBlocked("dry-run active but connection is not a dry-run context")
         return None
 
     def _do(self, op: str, *args: Any, **kwargs: Any) -> None:
@@ -213,7 +220,7 @@ class AdClient:
     async def _t(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
         try:
             return await asyncio.to_thread(fn, *args, **kwargs)
-        except AdError:
+        except (AdError, dryrun.DryRunBlocked):
             raise
         except Exception as exc:
             raise AdError(f"Lỗi LDAP ({type(exc).__name__}).", hint=_TLS_HINT) from None
@@ -311,6 +318,7 @@ _TLS_HINT = "Kiểm tra DC, cổng 636, CA nội bộ và tài khoản dịch v�
 @register
 class AdConnector(ConnectorType):
     system_type = "active_directory"
+    dry_run_guarded = True
     display_name = "Active Directory (LDAPS)"
     description = "Tạo, vô hiệu hoá và chuyển OU tài khoản người dùng trong Active Directory nội bộ."
     icon = "users"

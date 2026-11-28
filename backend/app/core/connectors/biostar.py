@@ -33,12 +33,13 @@ class BioStarError(http.ConnectorHttpError):
     pass
 
 
-# POSTs that change nothing: session handling and the event search used by `_read`.
+# POSTs that change nothing: session handling and the event search used by `_read`. Matched by suffix:
+# the base URL may carry a path prefix.
 _READ_POSTS = frozenset({"/api/login", "/api/logout", "/api/events/search"})
 
 
 def _is_read(method: str, path: str) -> bool:
-    return method == "GET" or (method == "POST" and path in _READ_POSTS)
+    return method == "GET" or (method == "POST" and path.endswith(tuple(_READ_POSTS)))
 
 
 class BioStarClient:
@@ -274,6 +275,7 @@ def _total(data: dict[str, Any], collection: str) -> str | None:
 @register
 class BioStarConnector(ConnectorType):
     system_type = "biostar"
+    dry_run_guarded = True
     display_name = "Suprema BioStar 2"
     description = "Kiểm soát ra vào: người dùng, nhóm người dùng, nhóm quyền ra vào (BioStation 3)."
     icon = "fingerprint"
