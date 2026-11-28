@@ -34,11 +34,12 @@ export function AssetPicker({ open, onClose, selected, onPick }: { open: boolean
   const debounced = useDebounced(q, 250);
   const list = useQuery({
     queryKey: ["in-store", debounced, type],
-    queryFn: () => api<{ items: SnapshotAsset[]; total: number; as_of: string | null; types: string[] }>(
+    queryFn: () => api<{ items: SnapshotAsset[]; total: number; as_of: string | null; types: string[]; stock_sites?: string[] }>(
       `/api/lifecycle/assets/in-store?${new URLSearchParams({ q: debounced, product_type: type })}`),
     enabled: open,
   });
   const chosen = new Set(selected.map((a) => a.id));
+  const sites = list.data?.stock_sites ?? [];
   return (
     <Dialog open={open} onClose={onClose} title="Chọn tài sản trong kho" size="lg"
       description={list.data?.as_of ? `Theo lần đồng bộ lúc ${formatDateTime(list.data.as_of)}. Trạng thái được kiểm tra lại trên SDP khi chạy bước gán.` : undefined}>
@@ -53,8 +54,13 @@ export function AssetPicker({ open, onClose, selected, onPick }: { open: boolean
           </Select>
         </Field>
       </div>
+      {sites.length > 0 && <p className="mb-3 text-sm text-muted">Chỉ hiện tài sản thuộc site: <b>{sites.join(", ")}</b>.</p>}
       {list.isLoading ? <LoadingRows rows={4} /> : list.data?.items.length === 0 ? (
-        <EmptyState icon={Search} title="Không có tài sản In Store phù hợp">Kiểm tra trạng thái tài sản trên SDP hoặc chạy đồng bộ lại.</EmptyState>
+        <EmptyState icon={Search} title="Không có tài sản In Store phù hợp">
+          {sites.length > 0
+            ? `Chỉ tài sản In Store thuộc site ${sites.join(", ")} chọn được. Tài sản ở site khác hoặc chưa có site cần được sửa site trên SDP rồi đồng bộ lại.`
+            : "Kiểm tra trạng thái tài sản trên SDP hoặc chạy đồng bộ lại."}
+        </EmptyState>
       ) : (
         <table className="w-full text-left">
           <caption className="sr-only">Tài sản trong kho</caption>

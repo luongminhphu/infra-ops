@@ -19,6 +19,7 @@ from app.core.errors import AppError, NotFound
 from app.core.modules.registry import get_registry
 from app.core.rbac.service import permissions_for_user
 from app.core.scheduler.service import request_run
+from app.core.text import fold
 from app.core.workflow.definitions import StepContext, StepDefinition, StepOutcome, WorkflowDefinition
 from app.core.workflow.models import Job
 from app.modules.workload.models import PurchaseRequest, Technician, Ticket
@@ -97,8 +98,9 @@ REASSIGN = WorkflowDefinition(
 async def _receive_preview(ctx: StepContext) -> list[str]:
     p = ctx.params
     return [
-        f"Tạo {len(p['units'])} tài sản “{p['product']}” ở trạng thái “{p['state']}” trên SDP "
-        f"(serial: {', '.join(u['serial'] for u in p['units'])}); serial đã có thì giữ nguyên."
+        f"Tạo {len(p['units'])} tài sản “{p['product']}” ở trạng thái “{p['state']}”"
+        f"{f', site “{p["site"]}”' if p.get('site') else ''} trên SDP "
+        f"(serial: {', '.join(u['serial'] for u in p['units'])}); serial đã có thì giữ nguyên (kể cả site)."
     ]
 
 
@@ -116,6 +118,9 @@ async def _receive(ctx: StepContext) -> StepOutcome:
     existing: dict[str, str] = dict((ctx.step.before_state or {}).get("existing") or {})
     assets: list[dict[str, Any]] = []
     failed: dict[str, str] = {}
+    site_notes: list[
+        str
+    ] = []  # existing assets whose site differs from the receive site: reported, never edited
     async with SdpClient(conn) as client:
         for u in p["units"]:
             try:
@@ -127,6 +132,11 @@ async def _receive(ctx: StepContext) -> StepOutcome:
                 if found:
                     existing.setdefault(u["serial"], str(found[0].get("id")))
                     asset = found[0]
+                    have = (
+                        (asset.get("site") or {}).get("name") if isinstance(asset.get("site"), dict) else None
+                    )
+                    if p.get("site") and fold(have or "") != fold(p["site"]):
+                        site_notes.append(f"{u['serial']}: site “{have or 'chưa có'}”")
                 else:
                     asset = await client.create_asset(
                         {
@@ -136,6 +146,7 @@ async def _receive(ctx: StepContext) -> StepOutcome:
                             "org_serial_number": u["serial"],
                             "serial_number": u["serial"],
                             "state": {"name": p["state"]},
+                            **({"site": {"name": p["site"]}} if p.get("site") else {}),
                         }
                     )
                 assets.append(
@@ -143,7 +154,7 @@ async def _receive(ctx: StepContext) -> StepOutcome:
                 )
             except Exception as exc:
                 failed[u["serial"]] = getattr(exc, "message", None) or str(exc)
-    output = {"assets": assets, "failed": failed}
+    output = {"assets": assets, "failed": failed, "site_notes": site_notes}
     state = {"existing": existing}
     if failed:
         detail = "; ".join(f"{k}: {v}" for k, v in failed.items())
@@ -168,7 +179,8 @@ async def _receive(ctx: StepContext) -> StepOutcome:
         pass  # lifecycle module not installed
     return StepOutcome(
         "done",
-        f"Đã nhập kho {len(assets)} tài sản trên SDP ({len(existing)} serial đã có sẵn).",
+        f"Đã nhập kho {len(assets)} tài sản trên SDP ({len(existing)} serial đã có sẵn)."
+        + (f" Site khác “{p['site']}” (không sửa): {'; '.join(site_notes)}." if site_notes else ""),
         output,
         state,
     )

@@ -29,6 +29,7 @@ from app.modules.lifecycle.models import AssetReturn, Snapshot
 from app.modules.lifecycle.queries import latest_run
 from app.modules.lifecycle.settings import MODULE_ID, LifecycleSettings
 from app.modules.lifecycle.settings import load as load_module_settings
+from app.modules.lifecycle.site_scope import in_stock_scope, site_in_scope
 
 VIEW = "lifecycle.job.view"
 MANAGE = "lifecycle.stock.manage"
@@ -54,6 +55,12 @@ async def _set_state(ctx: StepContext) -> StepOutcome:
             try:
                 current = await client.get_asset(a["id"])
                 state = ((current.get("state") or {}).get("name")) or ""
+                site = ((current.get("site") or {}).get("name")) or None
+                if s.stock_sites and not site_in_scope(site, s):
+                    raise AppError(
+                        f"Tài sản thuộc site “{site or 'chưa có site'}”, ngoài phạm vi kho ({', '.join(s.stock_sites)}). "
+                        "Sửa site trên SDP rồi chạy lại."
+                    )
                 if state != p["to_state"]:
                     before.setdefault(a["id"], state)
                     await client.set_asset_state(a["id"], p["to_state"])
@@ -130,7 +137,14 @@ async def stock(
     s = await load_module_settings(session)
     run = await latest_run(session)
     if run is None:
-        return {"as_of": None, "items": [], "states": _states(s), "can": _can(user)}
+        return {
+            "as_of": None,
+            "items": [],
+            "states": _states(s),
+            "can": _can(user),
+            "stock_sites": s.stock_sites,
+            "out_of_scope": {"count": 0, "held": 0, "items": []},
+        }
     rows = (
         await session.scalars(
             select(Snapshot).where(Snapshot.run_id == run.id, Snapshot.system == "sdp_asset")
@@ -142,6 +156,7 @@ async def stock(
         i["id"]: i["reserved_for"] for line in plan["stock"] for i in line["items"] if i.get("reserved_for")
     }
     items = []
+    outside = []  # stock assets of other sites / without a site: listed read-only, never offered
     for r in rows:
         a = r.data
         if a.get("user_id"):
@@ -155,6 +170,15 @@ async def stock(
         elif a.get("state") == s.asset_state_in_store:
             status = "returned" if a["id"] in marks else "new"
         else:
+            continue
+        if not in_stock_scope(a, s):
+            outside.append(
+                {
+                    k: a.get(k)
+                    for k in ("id", "name", "asset_tag", "serial", "product", "product_type", "site")
+                }
+                | {"status": status}
+            )
             continue
         m = marks.get(a["id"])
         items.append(
@@ -176,7 +200,19 @@ async def stock(
             }
         )
     items.sort(key=lambda i: ((i["product_type"] or ""), (i["asset_tag"] or i["name"] or "")))
-    return {"as_of": run.finished_at, "items": items, "states": _states(s), "can": _can(user)}
+    outside.sort(key=lambda i: ((i["site"] or ""), (i["asset_tag"] or i["name"] or "")))
+    return {
+        "as_of": run.finished_at,
+        "items": items,
+        "states": _states(s),
+        "can": _can(user),
+        "stock_sites": s.stock_sites,
+        "out_of_scope": {
+            "count": len(outside),
+            "held": plan["out_of_scope"]["held"],  # still picked on a job draft
+            "items": outside[:200],
+        },
+    }
 
 
 def _states(s: LifecycleSettings) -> dict[str, str]:
@@ -193,6 +229,32 @@ def _can(user: CurrentUser) -> dict[str, bool]:
     return {"manage": user.has(MANAGE), "dispose": user.has(DISPOSE)}
 
 
+async def _require_in_scope(session: AsyncSession, s: LifecycleSettings, ids: list[str]) -> None:
+    """Reject unknown ids and assets of other sites (the stock only serves ``stock_sites``)."""
+    run = await latest_run(session)
+    known: dict[str, dict[str, Any]] = {}
+    if run is not None:
+        known = {
+            r.external_id: r.data
+            for r in (
+                await session.scalars(
+                    select(Snapshot).where(
+                        Snapshot.run_id == run.id,
+                        Snapshot.system == "sdp_asset",
+                        Snapshot.external_id.in_(ids),
+                    )
+                )
+            ).all()
+        }
+    if bad := [i for i in ids if i not in known or not in_stock_scope(known[i], s)]:
+        names = ", ".join((known.get(i) or {}).get("asset_tag") or i for i in bad[:5])
+        raise AppError(
+            f"Tài sản ngoài phạm vi kho ({', '.join(s.stock_sites)}) hoặc không có trong dữ liệu đồng bộ: {names}. "
+            "Sửa site trên SDP rồi đồng bộ lại.",
+            code="asset_out_of_site",
+        )
+
+
 class MarkIn(BaseModel):
     asset_ids: list[str] = Field(min_length=1, max_length=MAX_ASSETS)
     returned: bool
@@ -204,6 +266,9 @@ async def mark_returned(
 ) -> dict[str, int]:
     """Mark stock as returned (thu hồi) or back to new, in infra-ops only (SDP has no such state)."""
     ids = list(dict.fromkeys(body.asset_ids))
+    s = await load_module_settings(session)
+    if s.stock_sites:
+        await _require_in_scope(session, s, ids)
     if body.returned:
         await session.execute(
             insert(AssetReturn)
@@ -249,6 +314,8 @@ async def change_state(
     ]
     if any(not a["id"] for a in assets):
         raise AppError("Thiếu mã tài sản SDP.", code="invalid_assets")
+    if s.stock_sites:
+        await _require_in_scope(session, s, [a["id"] for a in assets])
     if body.to == "disposed":
         run = await latest_run(session)
         waiting = (

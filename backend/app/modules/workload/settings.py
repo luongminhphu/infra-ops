@@ -66,6 +66,8 @@ class WorkloadSettings(BaseModel):
     sla_due_soon_hours: int = Field(24, ge=1, le=168)
     # SDP asset state given to devices created when purchased goods are received.
     asset_state_in_store: str = Field("In Store", min_length=1, max_length=64)
+    # SDP site given to devices created on receipt (the stock only serves the sites set in the lifecycle module).
+    receive_site: str = Field("HO SITE", max_length=128)
     # Suggested asset tag on receipt: <prefix>-<year>-<code of the price-list group>-<last 4 of serial>.
     asset_tag_prefix: str = Field("HCM", min_length=1, max_length=20)
     asset_tag_codes: dict[str, str] = Field(

@@ -27,6 +27,7 @@ from app.modules.lifecycle.parsing import fold, split_person
 from app.modules.lifecycle.queries import latest_run
 from app.modules.lifecycle.settings import FIELD_TITLES, MODULE_ID, main_biostar
 from app.modules.lifecycle.settings import load as load_module_settings
+from app.modules.lifecycle.site_scope import in_stock_scope
 from app.modules.lifecycle.workflows import WORKFLOW_BY_KIND
 
 router = APIRouter(tags=["lifecycle-jobs"])
@@ -290,6 +291,41 @@ def _option_open(job: Job) -> bool:
     return st is not None and st.status in ("pending", "waiting") and st.confirmed_at is None
 
 
+async def _check_new_assets_in_scope(session: AsyncSession, job: Job, ids: list[str]) -> None:
+    """Assets newly added to a draft must be of the stock sites; ones already on it stay so they can be removed."""
+    settings = await load_module_settings(session)
+    old = {a["id"] for a in job.params.get("assets", [])}
+    new = [i for i in ids if i not in old]
+    if not settings.stock_sites or not new:
+        return
+    run = await latest_run(session)
+    snaps = (
+        {
+            s.external_id: s.data
+            for s in (
+                await session.scalars(
+                    select(Snapshot).where(
+                        Snapshot.run_id == run.id,
+                        Snapshot.system == "sdp_asset",
+                        Snapshot.external_id.in_(new),
+                    )
+                )
+            ).all()
+        }
+        if run
+        else {}
+    )
+    if bad := [i for i in new if i not in snaps or not in_stock_scope(snaps[i], settings)]:
+        names = ", ".join(
+            (snaps.get(i) or {}).get("asset_tag") or (snaps.get(i) or {}).get("name") or i for i in bad[:5]
+        )
+        raise AppError(
+            f"Tài sản ngoài phạm vi kho ({', '.join(settings.stock_sites)}) không chọn được: {names}. "
+            "Sửa site trên SDP rồi đồng bộ lại.",
+            code="asset_out_of_site",
+        )
+
+
 @router.put("/jobs/{job_id}/params")
 async def update_params(
     job_id: uuid.UUID,
@@ -304,6 +340,8 @@ async def update_params(
     engine.check_version(job, body.version)
     if (body.assets is not None or body.sdp_user_id or body.clear_sdp_user) and job.status != "draft":
         raise Conflict("Chỉ sửa được Job ở trạng thái nháp.", code="job_not_draft")
+    if body.assets is not None:
+        await _check_new_assets_in_scope(session, job, [a.id for a in body.assets])
     if body.mailbox_handover is not None:
         if job.params.get("kind") != "offboard" or not job.params.get("microsoft"):
             raise AppError(
@@ -362,7 +400,7 @@ async def in_store_assets(
     settings = await load_module_settings(session)
     run = await latest_run(session)
     if run is None:
-        return {"items": [], "as_of": None, "types": []}
+        return {"items": [], "as_of": None, "types": [], "stock_sites": settings.stock_sites}
     snaps = (
         await session.scalars(
             select(Snapshot).where(Snapshot.run_id == run.id, Snapshot.system == "sdp_asset")
@@ -371,7 +409,9 @@ async def in_store_assets(
     items = [
         s.data
         for s in snaps
-        if s.data.get("state") == settings.asset_state_in_store and not s.data.get("user_id")
+        if s.data.get("state") == settings.asset_state_in_store
+        and not s.data.get("user_id")
+        and in_stock_scope(s.data, settings)
     ]
     types = sorted({a.get("product_type") or "" for a in items} - {""})
     needle = fold(q) if q else ""
@@ -385,7 +425,13 @@ async def in_store_assets(
         )
     ]
     items.sort(key=lambda a: (a.get("product_type") or "", a.get("name") or ""))
-    return {"items": items[:200], "total": len(items), "as_of": run.finished_at, "types": types}
+    return {
+        "items": items[:200],
+        "total": len(items),
+        "as_of": run.finished_at,
+        "types": types,
+        "stock_sites": settings.stock_sites,
+    }
 
 
 @router.get("/sdp-users")

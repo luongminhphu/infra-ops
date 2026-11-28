@@ -482,6 +482,47 @@ async def get_module_settings(
     }
 
 
+@router.get("/settings/stock-sites")
+async def stock_sites_seen(
+    _: CurrentUser = Depends(manage), session: AsyncSession = Depends(get_session)
+) -> dict[str, Any]:
+    """Sites of the unassigned stock assets in the latest asset snapshot (all stock states), to pick the stock
+    sites from; assets without a site are counted apart."""
+    settings = await load_module_settings(session)
+    run = await latest_run(session)
+    if run is None:
+        return {"as_of": None, "sites": [], "no_site": 0}
+    states = {
+        settings.asset_state_in_store,
+        settings.asset_state_pending_disposal,
+        settings.asset_state_inventory,
+        settings.asset_state_in_repair,
+    }
+    names: dict[str, str] = {}
+    counts: Counter[str] = Counter()
+    no_site = 0
+    for snap in await session.scalars(
+        select(Snapshot).where(Snapshot.run_id == run.id, Snapshot.system == "sdp_asset")
+    ):
+        a = snap.data
+        if a.get("user_id") or a.get("state") not in states:
+            continue
+        site = (a.get("site") or "").strip()
+        if not site:
+            no_site += 1
+            continue
+        names.setdefault(fold(site), site)
+        counts[fold(site)] += 1
+    return {
+        "as_of": run.finished_at,
+        "sites": [
+            {"name": names[k], "count": n}
+            for k, n in sorted(counts.items(), key=lambda kv: names[kv[0]].lower())
+        ],
+        "no_site": no_site,
+    }
+
+
 @router.put("/settings")
 async def put_module_settings(
     body: dict[str, Any], user: CurrentUser = Depends(manage), session: AsyncSession = Depends(get_session)

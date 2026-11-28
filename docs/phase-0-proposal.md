@@ -1915,3 +1915,35 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
   - Request chỉ đổi chức danh bên ngoài vẫn ghi chức danh nội bộ vào AD (theo lựa chọn U2).
   - Đổi loại của request sau khi đã có Job (ví dụ sửa gán loại biến động) tạo Job thứ hai theo loại mới – hành vi có sẵn cho mọi loại.
 - Microsoft chỉ được thử với fake, chưa chạy trên tenant thật.
+
+## 77. Kho thiết bị theo site (HO SITE) (28/11/2026)
+
+- **Bối cảnh:** SDP quản lý tài sản của 4 site: HO, DC, DR và HN SITE. Người dùng muốn kho IT Office Tools trong app chỉ dùng tài sản của HO SITE, để không gợi ý máy ở HN cho người ngồi ở HO. Site trên SDP sẽ được sửa cho đúng trên ITSM.
+- **Quyết định của người dùng:**
+  - App chỉ cấp phát cho HO.
+  - Lọc **mặc định tắt**, bật sau khi đã sửa site trên SDP.
+  - Nhận hàng gán site (mặc định HO SITE).
+- **Cấu hình:**
+  - Mục mới `LifecycleSettings.stock_sites`, rỗng nghĩa là mọi site, tức hành vi cũ.
+  - Ở Cấu hình module, mục "Site của kho" liệt kê các site thấy trong lần đồng bộ gần nhất, kèm số tài sản kho của từng site và số tài sản "chưa có site". Chọn site ở đây để bật lọc; thao tác có audit.
+  - So khớp tên site sau `fold` (không phân biệt hoa thường, không dấu) và phải bằng nhau, không khớp một phần.
+- **Khi bật lọc:**
+  - **Không gợi ý hoặc tính vào kho:** tài sản ở kho mà site khác hoặc chưa có site. Áp cho `build_plan` (cấp phát, chuẩn bị Job, trang Kho, Nhận hàng) và "Chọn từ kho".
+  - **API từ chối:**
+    - Lưu bản nháp Job: chỉ từ chối tài sản mới thêm. Tài sản đã có vẫn giữ để gỡ được, và được gắn cờ "ngoài phạm vi".
+    - Đổi trạng thái hàng loạt và đánh dấu thu hồi: từ chối cả mã tài sản lạ.
+  - **Bước chạy trong worker đọc lại site trên SDP:** bước gán tài sản và bước đổi trạng thái. Sai site thì bước báo lỗi "sửa site trên SDP rồi chạy lại" và không ghi gì.
+  - **Request ở site khác:** nếu site nhân viên (user SDP, không có thì "Nơi làm việc") khác phạm vi, request hiện "Cấp phát tại site khác – xử lý ngoài app" và không tính vào số thiếu hay cần mua. Site không rõ được coi là trong phạm vi.
+  - **Trang Kho:** có dòng "N tài sản ở kho ngoài phạm vi / chưa có site", nêu riêng số đang giữ cho Job, kèm danh sách chỉ đọc để sửa trên SDP.
+- **Không lọc:**
+  - tài sản đang gán cho người (đối soát, panel nhân viên, thu hồi khi offboard);
+  - kiểm kê;
+  - đồng bộ (vẫn đọc cả 4 site).
+- **Nhận hàng:**
+  - Mục mới `WorkloadSettings.receive_site`, mặc định "HO SITE". Tài sản tạo mới mang `site: {"name": …}`.
+  - Serial đã có trên SDP thì không sửa site, chỉ báo trong kết quả.
+  - Khoá API cá nhân của người nhận cần quyền ghi vào site đó.
+- **Chưa kiểm:**
+  - Tên site thật trên SDP, và việc list `/assets` có trả trường `site` hay không.
+  - SDP thật có nhận trường `site` khi tạo tài sản không.
+  - Hiện chỉ thử với fake.
