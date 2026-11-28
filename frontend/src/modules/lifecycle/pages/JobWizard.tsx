@@ -150,11 +150,12 @@ export function JobWizard({ job, onFull }: { job: Job; onFull: () => void }) {
 
 function PrepareWizard({ job, act, canRun }: { job: Job; act: ReturnType<typeof useJobActions>; canRun: boolean }) {
   const onboard = job.params.kind === "onboard";
+  const offboard = job.params.kind === "offboard";
   const steps = [
     { key: "info", title: "Thông tin nhân viên" },
     { key: "sdp", title: "User SDP" },
     ...(onboard ? [{ key: "devices", title: "Thiết bị cấp phát" }] : []),
-    ...(!onboard && job.params.microsoft ? [{ key: "mailbox", title: "Giữ mailbox" }] : []),
+    ...(offboard && job.params.microsoft ? [{ key: "mailbox", title: "Giữ mailbox" }] : []),
     { key: "start", title: "Bắt đầu" },
   ];
   const [i, setI] = useState(0);

@@ -258,6 +258,7 @@ async def test_onboard_template_is_a_valid_connected_guide(admin) -> None:  # ty
         "onboard",
         "offboard",
         "transfer",
+        "title_change",
         "extra_device",
         "recall_device",
         "replace_device",
@@ -269,7 +270,7 @@ async def test_onboard_template_is_a_valid_connected_guide(admin) -> None:  # ty
     assert d["category"] == "Vòng đời nhân sự" and d["tree"]["root"] == "receive"
     # Onboard always means a new employee ID and new accounts: no rehire / duplicate branch.
     assert "rehire" not in d["tree"]["nodes"] and d["tree"]["nodes"]["m365_license"]["kind"] == "job"
-    for key in ("offboard", "transfer", "extra_device", "recall_device", "replace_device"):
+    for key in ("offboard", "transfer", "title_change", "extra_device", "recall_device", "replace_device"):
         r = await admin.post("/api/playbook/guides", json={"title": f"{key} (mẫu)", "template": key})
         assert r.status_code == 201, r.text
     assert (
@@ -280,17 +281,20 @@ async def test_onboard_template_is_a_valid_connected_guide(admin) -> None:  # ty
 async def test_job_steps_link_playbook_and_jobs(admin, client) -> None:  # type: ignore[no-untyped-def]
     """A "Bước của Job" points at a workflow step (no copied checklist); publishing refuses a step that does not
     exist; a Job step finds the published guide that explains it."""
-    from app.modules.lifecycle.workflows import OFFBOARD, ONBOARD, TRANSFER
+    from app.modules.lifecycle.workflows import OFFBOARD, ONBOARD, TITLE_CHANGE, TRANSFER
     from app.modules.playbook.templates import TEMPLATES
 
-    WORKFLOWS = (ONBOARD, OFFBOARD, TRANSFER)
-    for key in ("onboard", "offboard", "transfer"):
+    WORKFLOWS = (ONBOARD, OFFBOARD, TRANSFER, TITLE_CHANGE)
+    for key in ("onboard", "offboard", "transfer", "title_change"):
         jobs = [n for n in TEMPLATES[key]["tree"]["nodes"].values() if n["kind"] == "job"]
         assert len(jobs) >= 3, key
         # Every referenced step really exists in the workflow (a rename must not silently orphan a node).
         for n in jobs:
             wf = next(w for w in WORKFLOWS if w.key == n["job"]["workflow"])
             assert n["job"]["step"] in {st.key for st in wf.steps}, (key, n["job"])
+    tc = TEMPLATES["title_change"]["tree"]["nodes"]
+    assert tc["ad_title_manual"]["job"]["step"] == "ad_title_manual"
+    assert any(c["label"] == "Tắt Microsoft" and c["to"] == "ad_title_manual" for c in tc["transfer_plan"]["children"])  # fmt: skip
     with pytest.raises(ValidationError):
         Tree.model_validate({"root": "a", "nodes": {"a": {"title": "A", "kind": "job"}}})
 

@@ -469,14 +469,17 @@ export function TransferPlanForm({ step, onSubmit, busy, onReprepare, reprepareB
   const o = step.output as {
     blocked?: boolean; ou?: string; target_ou?: string | null; ou_options?: string[]; add?: string[]; remove?: string[];
     attributes?: Record<string, string>; current?: Record<string, string>; effective_date?: string | null;
-    sources?: Record<string, string>; warnings?: string[]; licenses?: Lines; biostar?: Lines;
+    sources?: Record<string, string>; warnings?: string[]; licenses?: Lines; biostar?: Lines; title_only?: boolean;
   };
-  const mayEdit = can("lifecycle.job.assign");
+  // Title change: only the AD title + license lines the person ticks (none by default); no OU / groups / BioStar.
+  const titleOnly = !!o.title_only;
+  const mayEdit = titleOnly || can("lifecycle.job.assign");
   const remove = o.remove ?? [];
   const [kept, setKept] = useState<string[]>(remove);
   const lic = o.licenses ?? {};
   const bio = o.biostar ?? {};
-  const [keptLic, setKeptLic] = useState<string[]>(lic.remove ?? []);
+  const [keptLic, setKeptLic] = useState<string[]>(titleOnly ? [] : lic.remove ?? []);
+  const [keptAdd, setKeptAdd] = useState<string[]>([]);
   const [keptBio, setKeptBio] = useState<string[]>(bio.remove ?? []);
   const [eff, setEff] = useState("");
   const needsDate = !o.effective_date;
@@ -487,9 +490,10 @@ export function TransferPlanForm({ step, onSubmit, busy, onReprepare, reprepareB
   const cur = o.current ?? {};
   const attrs = o.attributes ?? {};
   const skuName = (x: string) => lic.names?.[x] ?? x;
-  const rows: { label: string; before: string; after: string; from: string }[] = [
+  const titleRow = { label: "Chức danh", before: cur.title ?? "", after: attrs.title ?? "", from: SOURCE_LABEL.request! };
+  const rows: { label: string; before: string; after: string; from: string }[] = titleOnly ? [titleRow] : [
     { label: "OU", before: o.ou ?? "", after: planOu, from: org },
-    { label: "Chức danh", before: cur.title ?? "", after: attrs.title ?? "", from: SOURCE_LABEL.request! },
+    titleRow,
     { label: "Phòng ban", before: cur.department ?? "", after: attrs.department ?? "", from: org },
     { label: "Quản lý (manager)", before: cur.manager ?? "", after: attrs.manager_employee_id ? `Mã NV ${attrs.manager_employee_id}` : attrs.manager ?? "", from: SOURCE_LABEL.request! },
   ];
@@ -506,6 +510,14 @@ export function TransferPlanForm({ step, onSubmit, busy, onReprepare, reprepareB
       onSubmit={(e) => {
         e.preventDefault();
         if (o.blocked || (needsDate && !eff)) return;
+        if (titleOnly) {
+          onSubmit({
+            add_licenses: keptAdd,
+            remove_licenses: keptLic,
+            ...(needsDate ? { effective_date: eff } : {}),
+          });
+          return;
+        }
         onSubmit({
           remove: kept,
           ...((lic.remove ?? []).length ? { remove_licenses: keptLic } : {}),
@@ -524,7 +536,7 @@ export function TransferPlanForm({ step, onSubmit, busy, onReprepare, reprepareB
       ) : <p className="text-sm font-medium">Áp dụng ngày {formatDate(o.effective_date)}</p>}
       <div className="overflow-x-auto">
         <table className="w-full text-left text-sm">
-          <caption className="sr-only">Trước và sau thuyên chuyển</caption>
+          <caption className="sr-only">{titleOnly ? "Trước và sau đổi chức danh" : "Trước và sau thuyên chuyển"}</caption>
           <thead className="text-muted"><tr><th scope="col" className="py-1.5">Thông tin</th><th scope="col" className="py-1.5">Trước <From>AD hiện tại</From></th><th scope="col" className="py-1.5">Sau</th></tr></thead>
           <tbody>
             {rows.map((r) => (
@@ -537,7 +549,7 @@ export function TransferPlanForm({ step, onSubmit, busy, onReprepare, reprepareB
           </tbody>
         </table>
       </div>
-      {mayEdit && ous.length > 0 && (
+      {!titleOnly && mayEdit && ous.length > 0 && (
         <Field label="OU đích" className="max-w-xl">
           <Select value={ou} onChange={(e) => setOu(e.target.value)}>
             {!planOu && <option value="">Giữ nguyên OU hiện tại</option>}
@@ -545,7 +557,7 @@ export function TransferPlanForm({ step, onSubmit, busy, onReprepare, reprepareB
           </Select>
         </Field>
       )}
-      <section aria-labelledby="tp-add" className="space-y-1">
+      {!titleOnly && <><section aria-labelledby="tp-add" className="space-y-1">
         <h3 id="tp-add" className="text-base font-semibold">Nhóm thêm ({(o.add ?? []).length})</h3>
         {(o.add ?? []).length === 0 ? <p className="text-sm text-muted">Không có nhóm cần thêm.</p> : (
           <ul className="space-y-1 text-sm">{(o.add ?? []).map((g) => <li key={g} className="flex items-center gap-1.5 break-all"><Plus className="size-4 shrink-0 text-done" aria-hidden="true" />{g}</li>)}</ul>
@@ -566,14 +578,19 @@ export function TransferPlanForm({ step, onSubmit, busy, onReprepare, reprepareB
             <span className="break-all">{g}</span>
           </label>
         ))}
-      </fieldset>
-      {addLines("tp-lic-add", `License thêm${lic.level ? ` (cấp ${lic.level}${lic.level_why ? ` – ${lic.level_why}` : ""})` : ""}`, lic.add ?? [], skuName)}
-      <RemoveLines id="tp-lic-rm" title="License gỡ" items={lic.remove ?? []} label={skuName} kept={keptLic} setKept={setKeptLic} locked={!mayEdit} />
-      {addLines("tp-bio-add", "Nhóm quyền BioStar thêm", bio.add ?? [], (x) => `Nhóm ${x}`)}
-      <RemoveLines id="tp-bio-rm" title="Nhóm quyền BioStar gỡ" items={bio.remove ?? []} label={(x) => `Nhóm ${x}`} kept={keptBio} setKept={setKeptBio} locked={!mayEdit} />
-      {((remove.length + (lic.remove ?? []).length + (bio.remove ?? []).length) > 0 && !mayEdit) && <p className="flex items-center gap-1 text-xs text-muted"><Minus className="size-3" aria-hidden="true" />Chỉ người có quyền “Chuyển Job” được bỏ chọn dòng cần gỡ.</p>}
+      </fieldset></>}
+      {titleOnly
+        ? <RemoveLines id="tp-lic-add" title={`License đề xuất thêm theo chức danh mới${lic.level ? ` (cấp ${lic.level}${lic.level_why ? ` – ${lic.level_why}` : ""})` : ""}`} items={lic.add ?? []} label={skuName} kept={keptAdd} setKept={setKeptAdd} locked={false} />
+        : addLines("tp-lic-add", `License thêm${lic.level ? ` (cấp ${lic.level}${lic.level_why ? ` – ${lic.level_why}` : ""})` : ""}`, lic.add ?? [], skuName)}
+      <RemoveLines id="tp-lic-rm" title={titleOnly ? "License đề xuất gỡ theo chức danh mới" : "License gỡ"} items={lic.remove ?? []} label={skuName} kept={keptLic} setKept={setKeptLic} locked={!mayEdit} />
+      {titleOnly && ((lic.add ?? []).length + (lic.remove ?? []).length) > 0 && <p className="text-xs text-muted">Mặc định không chọn dòng nào; chỉ các dòng được tick mới được áp dụng.</p>}
+      {!titleOnly && <>
+        {addLines("tp-bio-add", "Nhóm quyền BioStar thêm", bio.add ?? [], (x) => `Nhóm ${x}`)}
+        <RemoveLines id="tp-bio-rm" title="Nhóm quyền BioStar gỡ" items={bio.remove ?? []} label={(x) => `Nhóm ${x}`} kept={keptBio} setKept={setKeptBio} locked={!mayEdit} />
+      </>}
+      {(!titleOnly && (remove.length + (lic.remove ?? []).length + (bio.remove ?? []).length) > 0 && !mayEdit) && <p className="flex items-center gap-1 text-xs text-muted"><Minus className="size-3" aria-hidden="true" />Chỉ người có quyền “Chuyển Job” được bỏ chọn dòng cần gỡ.</p>}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" variant="primary" loading={busy} disabled={!!o.blocked || (needsDate && !eff)}>Chốt kế hoạch thuyên chuyển</Button>
+        <Button type="submit" variant="primary" loading={busy} disabled={!!o.blocked || (needsDate && !eff)}>{titleOnly ? "Chốt kế hoạch đổi chức danh" : "Chốt kế hoạch thuyên chuyển"}</Button>
         {onReprepare && (o.blocked || needsDate) && <ReprepareButton onReprepare={onReprepare} busy={reprepareBusy} />}
       </div>
     </form>

@@ -5,7 +5,8 @@ from __future__ import annotations
 import io
 import json
 import re
-from datetime import date
+import uuid
+from datetime import UTC, date, datetime
 
 import httpx
 import pytest
@@ -644,3 +645,85 @@ async def test_unclaimed_jobs_notice(admin, configured, respx_mock) -> None:  # 
         assert count(unclaimed(await load(s, user))) == n - 2
         # Without lifecycle.job.execute (viewer): no notice.
         assert unclaimed(await load(s, SimpleNamespace(id=me["id"], has=lambda p: False))) is None
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_sync_reclassifies_stored_requests_without_kind(admin, configured, respx_mock) -> None:  # type: ignore[no-untyped-def]
+    from sqlalchemy import select
+
+    from app.core.workflow.models import Job
+    from app.modules.lifecycle.models import LifecycleRequest
+    from tests.test_title_change_parse import PROMOTION
+
+    mock_systems(respx_mock)
+    async with get_sessionmaker()() as s:
+        s.add(
+            LifecycleRequest(
+                id="9901",
+                subject="(RTR-900) Thăng chức",
+                status="Open",
+                kind=None,
+                created_at=datetime.now(UTC),
+                parse_errors=["Chưa phân loại được loại biến động “Thăng chức”."],
+                description_text=PROMOTION,
+                sdp_updated_ms="1",
+            )
+        )
+        await s.commit()
+    summary = await _sync()
+    assert "requests" not in (summary.get("errors") or {}), summary
+    assert summary["requests_reclassified"] == 1, summary
+    async with get_sessionmaker()() as s:
+        r = await s.get(LifecycleRequest, "9901")
+        assert r is not None and r.kind == "title_change" and r.parse_errors == []
+        assert r.employee_id == "003237"
+        # Wiring: sync re-classifies it, then auto-creates the title_change draft Job.
+        job = await s.scalar(select(Job).where(Job.external_ref == "9901"))
+        assert job is not None and job.workflow_key == "lifecycle.title_change"
+        await s.delete(job)
+        await s.delete(r)
+        await s.commit()
+
+
+async def test_reparse_ignores_old_requests_and_counts_reclassified(admin, configured) -> None:  # type: ignore[no-untyped-def]
+    from datetime import timedelta
+
+    from app.modules.lifecycle.models import LifecycleRequest
+    from app.modules.lifecycle.settings import LifecycleSettings
+    from app.modules.lifecycle.sync import reparse_unclassified
+    from tests.test_title_change_parse import PROMOTION
+
+    now = datetime.now(UTC)
+    old = now - timedelta(days=LifecycleSettings().rtr_lookback_days + 5)
+    async with get_sessionmaker()() as s:
+        for rid, created in (("9911", now), ("9912", old)):
+            s.add(LifecycleRequest(id=rid, subject="x", status="Open", kind=None, created_at=created, description_text=PROMOTION, sdp_updated_ms="1"))  # fmt: skip
+        s.add(LifecycleRequest(id="9913", subject="x", status="Open", kind=None, created_at=now, description_text="không rõ", sdp_updated_ms="1"))  # fmt: skip
+        await s.commit()
+        assert await reparse_unclassified(s, LifecycleSettings()) == 1
+        await s.commit()
+        kinds = {i: (await s.get(LifecycleRequest, i)).kind for i in ("9911", "9912", "9913")}  # type: ignore[union-attr]
+        assert kinds == {"9911": "title_change", "9912": None, "9913": None}
+        for i in kinds:
+            await s.delete(await s.get(LifecycleRequest, i))
+        await s.commit()
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_reparse_failure_does_not_mark_sdp_failed(admin, configured, respx_mock, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from app.modules.lifecycle import sync as sync_mod
+
+    async def boom(*_a, **_k):  # type: ignore[no-untyped-def]
+        raise RuntimeError("parse bug")
+
+    monkeypatch.setattr(sync_mod, "reparse_unclassified", boom)
+    mock_systems(respx_mock)
+    summary = await _sync()
+    from app.modules.lifecycle.models import SyncRun
+
+    async with get_sessionmaker()() as s:
+        run = await s.get(SyncRun, uuid.UUID(summary["run_id"]))
+        assert run is not None and "reparse" in run.errors and "requests" not in run.errors, (
+            run and run.errors
+        )
+    assert "jobs_created" in summary  # only computed when the sdp source is OK

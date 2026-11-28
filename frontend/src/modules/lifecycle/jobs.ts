@@ -58,7 +58,7 @@ export type JobListStep = Omit<JobStep, "before_state" | "output" | "checklist" 
 export type JobListItem = Omit<Job, "assignments" | "steps"> & { steps: JobListStep[] };
 
 /** Onboard / offboard / transfer (the reassignment workflow is an internal helper). */
-export const JOB_WORKFLOWS = "lifecycle.onboard,lifecycle.offboard,lifecycle.transfer,lifecycle.mailbox_release";
+export const JOB_WORKFLOWS = "lifecycle.onboard,lifecycle.offboard,lifecycle.transfer,lifecycle.title_change,lifecycle.mailbox_release";
 
 export interface Evidence {
   id: string;
@@ -73,14 +73,14 @@ export interface Evidence {
 
 export interface Job {
   id: string;
-  workflow_key: "lifecycle.onboard" | "lifecycle.offboard" | "lifecycle.transfer" | string;
+  workflow_key: "lifecycle.onboard" | "lifecycle.offboard" | "lifecycle.transfer" | "lifecycle.title_change" | string;
   workflow_title: string;
   status: JobStatus;
   subject_key: string;
   subject_label: string;
   external_ref: string | null;
   params: {
-    kind: "onboard" | "offboard" | "transfer";
+    kind: "onboard" | "offboard" | "transfer" | "title_change";
     request_id: string;
     request_display_id: string | null;
     effective_date: string | null;
@@ -166,9 +166,9 @@ export function operatorTask(job: Pick<JobListItem, "status" | "current_step" | 
   return { act: false, text: `Không cần làm gì: hệ thống đang chạy ${at}, trang tự cập nhật.` };
 }
 
-export const WORKFLOW_LABEL: Record<string, string> = { "lifecycle.onboard": "Onboard", "lifecycle.offboard": "Offboard", "lifecycle.transfer": "Thuyên chuyển", "lifecycle.mailbox_release": "Hết hạn giữ mailbox" };
+export const WORKFLOW_LABEL: Record<string, string> = { "lifecycle.onboard": "Onboard", "lifecycle.offboard": "Offboard", "lifecycle.transfer": "Thuyên chuyển", "lifecycle.title_change": "Đổi chức danh", "lifecycle.mailbox_release": "Hết hạn giữ mailbox" };
 /** Request kinds that get a Job, with the label used on buttons and headings. */
-export const JOB_KIND_LABEL: Record<string, string> = { onboard: "onboard", offboard: "offboard", transfer: "thuyên chuyển" };
+export const JOB_KIND_LABEL: Record<string, string> = { onboard: "onboard", offboard: "offboard", transfer: "thuyên chuyển", title_change: "đổi chức danh" };
 export const SYSTEM_WRITE_LABEL: Record<string, string> = { sdp: "ServiceDesk Plus", biostar: "BioStar" };
 
 export function useJob(id: string) {

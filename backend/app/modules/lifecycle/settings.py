@@ -13,7 +13,7 @@ from app.core.connectors.active_directory import inside
 from app.core.settings.service import load_settings
 from app.core.text import fold
 
-EventKind = Literal["onboard", "probation_to_official", "transfer", "offboard", "ignore"]
+EventKind = Literal["onboard", "probation_to_official", "transfer", "offboard", "title_change", "ignore"]
 
 MODULE_ID = "lifecycle"
 SETTINGS_KEY = "main"

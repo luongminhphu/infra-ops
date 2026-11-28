@@ -100,6 +100,9 @@ def classify_change_type(raw: str | None, settings: LifecycleSettings) -> EventK
         "cap tren" in folded
     ):  # RTR "Thay đổi cấp trên trực tiếp": IT moves the person's AD groups (transfer job)
         return "transfer"
+    # RTR "Thăng chức" / "Thay đổi chức danh": last, so "chức danh và cấp trên trực tiếp" stays a transfer.
+    if "thang chuc" in folded or "chuc danh" in folded:
+        return "title_change"
     return None
 
 

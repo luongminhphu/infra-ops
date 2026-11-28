@@ -95,3 +95,16 @@ describe("Nhận Job in the wizard", () => {
     expect(screen.queryByRole("button", { name: /Nhận Job/ })).toBeNull();
   });
 });
+
+describe("Giữ mailbox step in the prepare wizard", () => {
+  const draft = (kind: string) => asJob({ status: "draft", params: { kind, microsoft: true, employee: {}, assets: [] } });
+  it.each([["transfer", false], ["title_change", false], ["onboard", false], ["offboard", true]])("%s -> %s", async (kind, shown) => {
+    mockApi({
+      request: { id: "1", display_id: "1", kind, full_name: "An", employee_id: "003551", effective_date: null, band: null, band_source: null, details: [] },
+      sdp_user: null, allocation: null,
+    });
+    wizard(draft(kind));
+    await screen.findByText("Thông tin nhân viên có đúng không?");
+    expect(!!screen.queryByText("Giữ mailbox")).toBe(shown);
+  });
+});

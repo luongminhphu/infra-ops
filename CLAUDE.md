@@ -8,7 +8,7 @@ and `docs/adding-a-module.md` before structural changes; `docs/design-system.md`
 - `backend/app/core/*` – platform core. `backend/app/modules/<id>/` – modules (manifest.py required).
 - `frontend/src/core/*` – shell, design system (`ui/`), core pages. `frontend/src/modules/<id>/` – module UI.
 - `backend/migrations/<branch>/versions` – one Alembic branch per module (`core`, `lifecycle`, `workload`, `playbook`).
-- `docs/phase-0-proposal.md` – decisions and open questions; add a section per phase (latest: §75).
+- `docs/phase-0-proposal.md` – decisions and open questions; add a section per phase (latest: §76).
 
 ## Conventions
 
@@ -85,7 +85,9 @@ and `docs/adding-a-module.md` before structural changes; `docs/design-system.md`
   Offboard `options.mailbox_handover` (keep the mailbox) is changeable by whoever may run the Job (assignee scope) until
   `ad_move_ban` is confirmed; it needs `params.microsoft`. A kept mailbox adds the scheduled `lifecycle.mailbox_release` Job.
   Transfer (Phase 70) also runs these steps on the effective date (plan pinned by IT; removals / OU change need
-  `lifecycle.job.assign`); with Microsoft off it keeps the manual group steps. No Kerberos yet. Only tested with fakes (never run against a real tenant) – say so in reviews.
+  `lifecycle.job.assign`); with Microsoft off it keeps the manual group steps. Title change (Phase 76, `title_change`: "Thăng chức" /
+  "Thay đổi chức danh") reuses the transfer step keys but pins only the AD `title` (Chức danh nội bộ); license lines are
+  suggestions IT ticks; a guard fails the AD step if the pinned plan holds anything else. No Kerberos yet. Only tested with fakes (never run against a real tenant) – say so in reviews.
 
 ## Commands
 

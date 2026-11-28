@@ -138,6 +138,29 @@ async def reparse_all(session: AsyncSession, settings: LifecycleSettings) -> int
     return len(reqs)
 
 
+async def reparse_unclassified(session: AsyncSession, settings: LifecycleSettings) -> int:
+    """Re-parse stored requests without a kind inside the lookback window (a new keyword may now classify them);
+    no SDP call. Returns how many got a kind."""
+    since = datetime.now(UTC) - timedelta(days=settings.rtr_lookback_days)
+    reqs = (
+        await session.scalars(
+            select(LifecycleRequest).where(
+                LifecycleRequest.kind.is_(None),
+                LifecycleRequest.description_text != "",
+                LifecycleRequest.created_at >= since,
+            )
+        )
+    ).all()
+    changed = 0
+    for r in reqs:
+        if parse_rtr_description(r.description_text, settings).kind is None:
+            continue  # still unclassified: leave the stored parse (and its errors) alone
+        apply_parse(r, r.description_text, settings)
+        changed += 1
+    await session.flush()
+    return changed
+
+
 def request_dict(r: LifecycleRequest) -> dict[str, Any]:
     return {
         "id": r.id,
@@ -312,6 +335,10 @@ async def _sync(
                 stats.update(await sync_requests(session, client, settings))
             except Exception as exc:
                 errors["requests"] = _err(exc)
+            try:
+                stats["requests_reclassified"] = await reparse_unclassified(session, settings)
+            except Exception as exc:  # separate from the SDP read: a parse bug must not mark sdp as failed
+                errors["reparse"] = _err(exc)
             try:
                 raw_users = await client.list_all("/api/v3/users", "users", sort_field="id", sort_order="asc")
                 sdp_users = [normalize.sdp_user(u, settings.sdp_user_employee_id_field) for u in raw_users]

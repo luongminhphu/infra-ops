@@ -28,7 +28,8 @@ __all__ = [
     "target_ou",
 ]
 
-TITLE_MAX = 64
+TITLE_MAX = 128  # AD `title` limit (upper bound 128); callers block a longer title instead of cutting it
+DEPARTMENT_MAX = 64
 FIELDS = ("division", "department", "unit")
 
 
@@ -227,9 +228,9 @@ def attribute_changes(current_ad: dict, employee: dict) -> dict[str, str]:
     """Attributes to write: only non-empty new values that differ from AD."""
     want: dict[str, str] = {}
     if title := (employee.get("job_title") or "").strip():
-        want["title"] = title[:TITLE_MAX]
+        want["title"] = title
     if dept := (employee.get("department") or "").strip():  # "Phòng – Bộ phận", like onboard
-        want["department"] = dept[:TITLE_MAX]
+        want["department"] = dept[:DEPARTMENT_MAX]
     if mid := str(employee.get("manager_employee_id") or "").strip():
         want["manager_employee_id"] = mid
     return {k: v for k, v in want.items() if str(current_ad.get(k) or "") != v}

@@ -157,6 +157,25 @@ describe("TransferPlanForm", () => {
     render(<TransferPlanForm step={step(tplan)} busy={false} onSubmit={vi.fn()} onReprepare={again} />);
     expect(screen.queryByRole("button", { name: "Chuẩn bị lại" })).toBeNull();
   });
+  it("title change: only the title and license lines, none ticked by default", () => {
+    perms.assign = false; // the execute permission is enough for a title change
+    const onSubmit = show({
+      title_only: true, ou: "OU=Old,DC=c,DC=l", target_ou: null, ou_options: [], add: [], remove: [],
+      current: { title: "Nhân viên", department: "Kho" }, attributes: { title: "Trưởng nhóm" }, effective_date: "2026-12-01",
+      licenses: { add: ["sku-e3"], remove: ["sku-f1"], names: { "sku-e3": "E3", "sku-f1": "F1" }, level: "Manager" },
+      biostar: { add: ["20"], remove: ["10"] },
+    });
+    expect(screen.getByText("Trưởng nhóm")).toBeTruthy();
+    for (const hidden of ["OU", "Phòng ban", "Quản lý (manager)"]) expect(screen.queryByText(hidden)).toBeNull();
+    expect(screen.queryByText(/Nhóm thêm|Nhóm gỡ|BioStar/)).toBeNull();
+    expect((screen.getByRole("checkbox", { name: "E3" }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole("checkbox", { name: "F1" }) as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Chốt kế hoạch đổi chức danh" }));
+    expect(onSubmit).toHaveBeenLastCalledWith({ add_licenses: [], remove_licenses: [] });
+    fireEvent.click(screen.getByRole("checkbox", { name: "E3" }));
+    fireEvent.click(screen.getByRole("button", { name: "Chốt kế hoạch đổi chức danh" }));
+    expect(onSubmit).toHaveBeenLastCalledWith({ add_licenses: ["sku-e3"], remove_licenses: [] });
+  });
   it("cannot be submitted while the plan is blocked", () => {
     show({ blocked: true, warnings: ["Không đọc được AD"] });
     expect((screen.getByRole("button", { name: "Chốt kế hoạch thuyên chuyển" }) as HTMLButtonElement).disabled).toBe(true);

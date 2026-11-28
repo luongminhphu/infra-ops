@@ -5,6 +5,7 @@ export const KIND_LABEL: Record<Kind, string> = {
   onboard: "Nhân viên mới",
   probation_to_official: "Thử việc → chính thức",
   transfer: "Thuyên chuyển",
+  title_change: "Đổi chức danh",
   offboard: "Nghỉ việc",
   ignore: "Bỏ qua",
 };

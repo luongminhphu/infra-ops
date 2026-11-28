@@ -902,6 +902,7 @@ async def test_checklist_versions_and_snapshot(admin, client) -> None:  # type: 
         "lifecycle.offboard",
         "lifecycle.mailbox_release",
         "lifecycle.transfer",
+        "lifecycle.title_change",
     }
     onboard = flows["lifecycle.onboard"]
     assert onboard["verify_steps"] and onboard["checklist_version"] == 0

@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/core/api/client";
 
-export type Kind = "onboard" | "probation_to_official" | "transfer" | "offboard" | "ignore";
+export type Kind = "onboard" | "probation_to_official" | "transfer" | "title_change" | "offboard" | "ignore";
 export type Severity = "high" | "medium" | "low";
 export type CellStatus = "match" | "mismatch" | "pending" | "skipped" | "warning" | "failed";
 

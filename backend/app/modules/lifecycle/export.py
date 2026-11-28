@@ -16,6 +16,7 @@ KIND_LABEL = {
     "onboard": "Onboard",
     "offboard": "Offboard",
     "transfer": "Thuyên chuyển",
+    "title_change": "Đổi chức danh",
     "probation_to_official": "Thử việc → chính thức",
 }
 SEVERITY_LABEL = {"high": "Cao", "medium": "Trung bình", "low": "Thấp"}

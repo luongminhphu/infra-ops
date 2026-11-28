@@ -27,3 +27,18 @@ describe("operatorTask", () => {
     expect(operatorTask(job(step({ status: "in_progress" }), "running"))).toEqual({ act: false, text: expect.stringMatching(/^Không cần làm gì/) });
   });
 });
+
+describe("title_change kind", () => {
+  it("is labelled, gets a Job button and is listed with the Job workflows", async () => {
+    const { JOB_KIND_LABEL, JOB_WORKFLOWS, WORKFLOW_LABEL } = await import("./jobs");
+    const { KIND_LABEL } = await import("./labels");
+    const { prepItems } = await import("./MyJobs");
+    expect(KIND_LABEL.title_change).toBe("Đổi chức danh");
+    expect("title_change" in JOB_KIND_LABEL).toBe(true); // drives the "Tạo Job …" button
+    expect(`Tạo Job ${JOB_KIND_LABEL.title_change}`).toBe("Tạo Job đổi chức danh");
+    expect(JOB_WORKFLOWS.split(",")).toContain("lifecycle.title_change");
+    expect(WORKFLOW_LABEL["lifecycle.title_change"]).toBe("Đổi chức danh");
+    const items = prepItems({ status: "draft", params: { kind: "title_change" } } as never);
+    expect(items.map((i) => i.text).join(" ")).not.toContain("mang trả");
+  });
+});

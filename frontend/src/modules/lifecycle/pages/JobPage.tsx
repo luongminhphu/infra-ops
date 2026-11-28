@@ -47,7 +47,7 @@ export function mailboxOptionOpen(job: Job): boolean {
     && !!ban && ["pending", "waiting"].includes(ban.status) && !ban.confirmed_at;
 }
 
-const EMPLOYEE_WORKFLOWS = new Set(["lifecycle.onboard", "lifecycle.offboard", "lifecycle.transfer", "lifecycle.mailbox_release"]);
+const EMPLOYEE_WORKFLOWS = new Set(["lifecycle.onboard", "lifecycle.offboard", "lifecycle.transfer", "lifecycle.title_change", "lifecycle.mailbox_release"]);
 
 interface PreviewStep {
   key: string;
