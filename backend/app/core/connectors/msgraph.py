@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.core.connectors import http
+from app.core.connectors import dryrun, http
 from app.core.connectors.base import (
     ConnectionContext,
     ConnectorType,
@@ -182,7 +182,13 @@ class GraphClient:
             },
             headers={"ConsistencyLevel": "eventual"},
         )
-        return (data or {}).get("value") or []
+        found = [self._overlay(u) for u in (data or {}).get("value") or []]
+        ids = {u.get("id") for u in found}
+        return found + [
+            self._overlay(u)
+            for u in self._created_users()
+            if u.get("employeeId") == emp and u["id"] not in ids
+        ]
 
     async def find_user_by_upn(self, upn: str) -> dict[str, Any] | None:
         data = await self._call(
@@ -195,7 +201,12 @@ class GraphClient:
             },
             headers={"ConsistencyLevel": "eventual"},
         )
-        found = (data or {}).get("value") or []
+        found = [self._overlay(u) for u in (data or {}).get("value") or []]
+        found += [
+            self._overlay(u)
+            for u in self._created_users()
+            if str(u.get("userPrincipalName", "")).lower() == upn.lower()
+        ]
         return found[0] if found else None
 
     async def address_taken(self, value: str) -> bool:
@@ -217,10 +228,57 @@ class GraphClient:
         )
         return bool((deleted or {}).get("value"))
 
+    # Dry-run read-your-writes overlay (this Job's recorded msgraph writes; other Jobs never see them).
+    #   write                              -> read that reflects it
+    #   POST /users (recorder fake user)   -> get_user(fake id) / find_user_by_* return it (no GET for a fake id)
+    #   set_usage_location(uid, code)      -> get_user / find_user_by_* usageLocation
+    #   assign_licenses / swap_licenses    -> assignedLicenses gain / lose {skuId}; adding any licence also adds an
+    #                                         exchange provisionedPlan Enabled/Success (ASSUMPTION: provisioning is
+    #                                         instant, so the licence step does not wait for the mailbox)
+    #   revoke_sessions(uid)               -> no read changes
+    #   free_units / subscribed_skus       -> NOT simulated (consumedUnits unchanged; shortcut: licence stock is not
+    #                                         decremented by a dry run)
+    def _created_users(self) -> list[dict[str, Any]]:
+        return [
+            {**e.response, "accountEnabled": e.response.get("accountEnabled", True)}
+            for e in dryrun.writes("msgraph", self.ctx.dry_run)
+            if e.op == "POST /users" and e.response.get("id")
+        ]
+
+    def _overlay(self, user: dict[str, Any]) -> dict[str, Any]:
+        user = dict(user)
+        prefix = f"/users/{user.get('id')}".lower()
+        for e in dryrun.writes("msgraph", self.ctx.dry_run):
+            body = e.payload.get("json") or {}
+            if e.op.lower() == f"patch {prefix}" and "usageLocation" in body:
+                user["usageLocation"] = body["usageLocation"]
+            elif e.op.lower() == f"post {prefix}/assignlicense":
+                drop = {str(x).lower() for x in body.get("removeLicenses") or []}
+                lic = [
+                    a for a in user.get("assignedLicenses") or [] if str(a.get("skuId")).lower() not in drop
+                ]
+                have = {str(a.get("skuId")).lower() for a in lic}
+                add = [a for a in body.get("addLicenses") or [] if str(a.get("skuId")).lower() not in have]
+                user["assignedLicenses"] = lic + add
+                if add:
+                    plans = user.get("provisionedPlans") or []
+                    user["provisionedPlans"] = [
+                        *plans,
+                        {
+                            "service": "exchange",
+                            "capabilityStatus": "Enabled",
+                            "provisioningStatus": "Success",
+                        },
+                    ]
+        return user
+
     async def get_user(self, user_id: str) -> dict[str, Any] | None:
-        return await self._call(
-            "GET", f"/users/{self._uid(user_id)}", ok_404=True, params={"$select": USER_SELECT}
-        )
+        uid = self._uid(user_id)
+        for u in self._created_users():
+            if str(u["id"]).lower() == uid.lower():
+                return self._overlay(u)
+        data = await self._call("GET", f"/users/{uid}", ok_404=True, params={"$select": USER_SELECT})
+        return self._overlay(data) if data else data
 
     async def subscribed_skus(self) -> list[dict[str, Any]]:
         data = await self._call("GET", "/subscribedSkus")

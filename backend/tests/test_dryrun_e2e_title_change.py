@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
+import pytest
 import respx
 from sqlalchemy import delete, select
 
@@ -60,6 +61,24 @@ async def ad_profile(admin) -> str:  # type: ignore[no-untyped-def]
     return p["id"]
 
 
+@pytest.fixture
+async def tidy(admin):  # type: ignore[no-untyped-def]
+    """Put back the connections, requests and settings the `systems` fixture adds (test_lifecycle_api runs right after this file
+    and counts the configured BioStar systems). Request it FIRST so it is set up first and torn down last."""
+    before = {p["id"] for p in (await admin.get("/api/core/connections")).json()}
+    values = (await admin.get("/api/lifecycle/settings")).json()["values"]
+    async with get_sessionmaker()() as s:
+        reqs = set((await s.scalars(select(LifecycleRequest.id))).all())
+    yield
+    async with get_sessionmaker()() as s:
+        await s.execute(delete(LifecycleRequest).where(LifecycleRequest.id.not_in(reqs)))
+        await s.commit()
+    assert (await admin.put("/api/lifecycle/settings", json=values)).status_code == 200
+    for p in (await admin.get("/api/core/connections")).json():
+        if p["id"] not in before:
+            await admin.delete(f"/api/core/connections/{p['id']}")
+
+
 async def drive(job_id: Any) -> list[str]:
     """Do what the people and the worker would: advance, confirm, complete manual steps. Returns the log."""
     log: list[str] = []
@@ -85,7 +104,7 @@ async def drive(job_id: Any) -> list[str]:
 
 
 @respx.mock(assert_all_called=False)
-async def test_title_change_dry_run_end_to_end(admin, systems, transfer_env, monkeypatch) -> None:  # type: ignore[no-untyped-def]  # noqa: F811
+async def test_title_change_dry_run_end_to_end(tidy, admin, systems, transfer_env, monkeypatch) -> None:  # type: ignore[no-untyped-def]  # noqa: F811
     e = transfer_env
     profile = await ad_profile(admin)
     e.settings = e.settings.model_copy(update={"ad_profile_id": profile})
