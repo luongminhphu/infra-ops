@@ -21,7 +21,9 @@ import { useDebounced } from "@/core/lib/useDebounced";
 import { useRules, useSyncNow, useSyncStatus, type ReconResponse, type ReconRow } from "../api";
 import { CellChip } from "../CellChip";
 import { KIND_LABEL, NOTE_TITLE, SEVERITY, SOURCE_LABEL } from "../labels";
+import { Tabs } from "@/core/ui/tabs";
 import { EmployeePanel } from "./EmployeePanel";
+import { SdpMissingIdsPage } from "./SdpMissingIdsPage";
 
 const FILTER_KEYS = ["q", "severity", "rule", "kind", "department", "only_issues"] as const;
 const WIDE = "(min-width: 1280px)";
@@ -116,7 +118,7 @@ function BulkAckDialog({ rows, rule, ruleTitle, onClose, onDone }: { rows: Recon
 
 const hasOpenIssue = (row: ReconRow, system: string) => row.issues.some((i) => !i.acked && i.system === system);
 
-export function ReconciliationPage() {
+function EmployeeReconciliation() {
   const { can } = useAuth();
   const connections = useQuery({
     queryKey: ["connections"],
@@ -576,5 +578,32 @@ export function ReconciliationPage() {
         </>
       )}
     </>
+  );
+}
+
+const SDP_TAB = "sdp-missing-ids";
+
+/** Two views of the same question "is the Mã NV right everywhere": per employee, and SDP users without one. */
+export function ReconciliationPage() {
+  const [params, setParams] = useSearchParams();
+  const tab = params.get("tab") === SDP_TAB ? SDP_TAB : "employees";
+  const onChange = (k: string) => {
+    const next = new URLSearchParams(params);
+    if (k === SDP_TAB) next.set("tab", k);
+    else next.delete("tab");
+    setParams(next, { replace: true });
+  };
+  return (
+    <Tabs
+      label="Đối soát"
+      value={tab}
+      onChange={onChange}
+      tabs={[
+        { key: "employees", label: "Theo Mã NV" },
+        { key: SDP_TAB, label: "User SDP thiếu Mã NV" },
+      ]}
+    >
+      {tab === SDP_TAB ? <SdpMissingIdsPage /> : <EmployeeReconciliation />}
+    </Tabs>
   );
 }

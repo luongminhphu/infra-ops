@@ -3,7 +3,7 @@ import { Button } from "@/core/ui/button";
 import { Field, Input, Select } from "@/core/ui/field";
 import { OP_LABEL, OUTCOME, type Fact, type Op, type Operand, type OutcomeResult, type StepNode } from "./api";
 import { findJobStep, useWorkflows } from "./JobStep";
-import { useTools } from "./Tools";
+import { SDP_ALIAS, useTools } from "./Tools";
 
 const OPS = Object.keys(OP_LABEL) as Op[];
 
@@ -53,7 +53,7 @@ export function StepKindEditor({ node, facts, onChange }: { node: StepNode; fact
       children: k === "check" ? node.children.slice(0, 2).map((b, i) => ({ ...b, label: i === 0 ? "Đúng" : "Sai" })) : node.children,
     });
   const actions = node.actions ?? [];
-  const toolList = [...tools.entries()];
+  const toolList = [...tools.entries()].filter(([k]) => k !== SDP_ALIAS); // alias of a retired page: kept for old steps only
   return (
     <div className="grid gap-3">
       <Field label="Loại bước">
@@ -132,6 +132,7 @@ export function StepKindEditor({ node, facts, onChange }: { node: StepNode; fact
             <Field label={`Công cụ ${i + 1}`}>
               <Select value={a.tool} onChange={(e) => onChange({ actions: actions.map((x, j) => (j === i ? { ...x, tool: e.target.value } : x)) })}>
                 {!tools.has(a.tool) && <option value={a.tool}>{a.tool} (không có quyền / đã gỡ)</option>}
+                {a.tool === SDP_ALIAS && tools.has(SDP_ALIAS) && <option value={SDP_ALIAS}>{tools.get(SDP_ALIAS)!.module} › {tools.get(SDP_ALIAS)!.label}</option>}
                 {toolList.map(([k, t]) => <option key={k} value={k}>{t.module} › {t.label}</option>)}
               </Select>
             </Field>
