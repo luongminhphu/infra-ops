@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
@@ -307,7 +308,9 @@ async def list_dry_runs(
                 Job.assignee_user_id == user.id,
             )
         )
-    if status:
+    if status == "open":
+        stmt = stmt.where(Job.status.notin_(("completed", "cancelled")))
+    elif status:
         stmt = stmt.where(Job.status == status)
     jobs = (
         await session.scalars(
@@ -422,6 +425,11 @@ async def dry_run_report(
     }
 
 
+def _clean(v: Any) -> Any:
+    """Drop control characters openpyxl rejects (everything < 0x20 except TAB / LF / CR)."""
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", v) if isinstance(v, str) else v
+
+
 @router.get("/jobs/{job_id}/dry-run-report.xlsx")
 async def dry_run_report_xlsx(
     job_id: uuid.UUID, user: CurrentUser = Depends(current_user), session: AsyncSession = Depends(get_session)
@@ -442,7 +450,7 @@ async def dry_run_report_xlsx(
     for e in effects[:XLSX_MAX_ROWS]:
         ws.append(
             [
-                safe(v)
+                safe(_clean(v))
                 for v in (
                     SYSTEM_LABEL.get(e.system, e.system),
                     titles.get(e.step_key or "", e.step_key or ""),

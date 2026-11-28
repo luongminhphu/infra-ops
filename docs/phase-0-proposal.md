@@ -1973,7 +1973,7 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
   - U2: chỉ Manager và Supervisor, bắt đầu từ trang Request RTR hoặc Playbook.
   - U3: làm đủ 4 loại Job, kể cả mô phỏng đồng bộ giữa hệ thống.
   - U4: bước làm tay do người chạy thử tự làm. App bỏ chờ ngày hiệu lực và tự xác minh checklist. Biên bản chỉ là PDF xem trước, số "DRY RUN".
-  - U5: bắt buộc có request RTR. Request đã đóng chỉ bị cảnh báo.
+  - U5: bắt buộc có request RTR. Request đã đóng chỉ bị cảnh báo (bước kiểm tra vẫn qua, bước đóng request ghi "không đổi trạng thái").
 - **An toàn (core):**
   - Mỗi lần chạy code của một bước nằm trong một "recorder" của Job (`app.core.connectors.dryrun`, ContextVar, một helper `_call_step` duy nhất trong engine; có test quét source).
   - Khi chạy thử:
@@ -1990,24 +1990,26 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
   - Bước cần chờ thật quá 3 lần thì dừng với "Khi chạy thật sẽ phải chờ: …".
   - Chỉ workflow có `dry_run_supported` mới chạy thử được (4 loại + Thu hồi mailbox).
 - **Đọc thấy kết quả của chính lần chạy thử:** mỗi connector áp effect của Job lên kết quả đọc: tài sản vừa gán, request vừa đóng, user BioStar vừa tạo/xoá, tài khoản AD vừa tạo/sửa/chuyển OU, mailbox vừa bật, license vừa gán.
-- **Giả định (có nhãn trong báo cáo):** chỉ khi chính lần chạy thử đã ghi thay đổi AD tương ứng. Ví dụ:
+- **Giả định (có nhãn trong báo cáo):** mỗi giả định chỉ xuất hiện khi chính lần chạy thử đã gây ra nó (ví dụ khi đã ghi thay đổi AD tương ứng). Ví dụ:
   - Entra Connect đồng bộ tài khoản mới;
   - SDP nhập người dùng từ AD (không thêm nếu SDP đã có user cùng Mã NV);
   - khoá AD → khoá Entra;
   - chuyển vào Ban_Users → Entra xoá user;
   - mailbox sẵn sàng ngay sau khi gán license;
-  - đăng ký thẻ/vân tay tại thiết bị BioStar.
+  - đăng ký thẻ/vân tay tại thiết bị BioStar;
+  - biên bản được lập, chốt số và ký ("Khi chạy thử"), request đã đóng thì không đổi trạng thái.
 
   OU đích được đọc trước. OU không tồn tại thì bước thất bại như khi chạy thật.
 - **Không mô phỏng:** số license còn lại (đọc thật), phạm vi đồng bộ của Entra Connect, quyền đọc khác nhau giữa khoá dùng chung và khoá cá nhân (báo cáo ghi rõ).
 - **Giao diện:**
   - Nút "Chạy thử" trên trang Request RTR, và "Chạy thử với một request" trên Playbook (qua URL).
   - Banner "CHẠY THỬ" trên trang Job.
-  - Trang "Các lần chạy thử": danh sách, huỷ lần còn mở.
+  - Trang "Các lần chạy thử": danh sách (mặc định chỉ lần đang mở, tối đa 50 dòng, có thông báo khi bị cắt), huỷ lần còn mở.
+  - Nút "Chạy thử" chỉ hiện với người có quyền chạy thử, chạy Job (`lifecycle.job.execute`) và xem mọi Job (`lifecycle.job.view_all`); Playbook cần thêm `lifecycle.reconciliation.view`.
   - Trang báo cáo: các bước, thay đổi theo từng hệ thống với nhãn Ghi / Giả định / Cảnh báo, xuất Excel.
-  - Biên bản xem trước bằng PDF, không tạo bản ghi biên bản.
+  - "Xem trước biên bản (PDF)", không tạo bản ghi biên bản; báo cáo có một dòng giả định cho biên bản.
 - **Triển khai:**
   - Tính năng **tắt mặc định** ("Cho phép chạy thử" trong Cấu hình module). Chỉ bật sau khi mọi máy chủ (api, worker) đã chạy phiên bản này, vì worker bản cũ không biết cờ chạy thử và sẽ chạy Job như thật.
-  - Trước khi hạ phiên bản: tắt "Cho phép chạy thử", huỷ mọi lần còn mở ở trang "Các lần chạy thử", rồi mới hạ. `alembic downgrade` của 0013 xoá Job chạy thử trước khi bỏ cột.
+  - Trước khi hạ phiên bản: tắt "Cho phép chạy thử", huỷ mọi lần còn mở ở trang "Các lần chạy thử", rồi mới hạ. Hạ phiên bản **bắt buộc** chạy `alembic downgrade` về 0013 (nhánh core): nó xoá Job chạy thử trước khi bỏ cột; không làm bước này thì Job chạy thử hiện như Job thật ở bản cũ.
   - Kiểm tra trước khi tạo: mọi hệ thống Job dùng phải có kết nối bật và credential Read; Exchange và BioStar thường chưa có, cần thêm.
 - **Giới hạn / Deferred:** không có TTL dọn Job chạy thử (huỷ thủ công); đọc bằng khoá Read dùng chung; phần Microsoft chỉ được thử với hệ thống giả, chưa chạy với tenant thật.

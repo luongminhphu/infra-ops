@@ -46,8 +46,15 @@ describe("Chạy thử from the request list", () => {
     await screen.findByText("#9");
     expect(screen.queryByRole("button", { name: /Chạy thử/ })).toBeNull();
   });
-  it("creates and navigates to the job", async () => {
+  it("hides the button when the person cannot run or see every Job", async () => {
     perms = ["core.workflow.dry_run"];
+    mockApi(() => json(201, {}));
+    wrap(<RequestsPage />);
+    await screen.findByText("#9");
+    expect(screen.queryByRole("button", { name: /Chạy thử/ })).toBeNull();
+  });
+  it("creates and navigates to the job", async () => {
+    perms = ["core.workflow.dry_run", "lifecycle.job.execute", "lifecycle.job.view_all"];
     mockApi(() => json(201, { id: "j1", warnings: [] }));
     wrap(<RequestsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Chạy thử request #9/ }));
@@ -57,7 +64,7 @@ describe("Chạy thử from the request list", () => {
     expect(calls).toContain("POST /api/lifecycle/jobs/dry-run");
   });
   it("lists what is missing when a read connection is not ready", async () => {
-    perms = ["core.workflow.dry_run"];
+    perms = ["core.workflow.dry_run", "lifecycle.job.execute", "lifecycle.job.view_all"];
     mockApi(() => json(400, { error: { code: "dry_run_missing_read", message: "Thiếu kết nối đọc.", details: { missing: ["Exchange", "BioStar"] } } }));
     wrap(<RequestsPage />);
     await userEvent.click(await screen.findByRole("button", { name: /Chạy thử request #9/ }));
@@ -80,6 +87,24 @@ describe("dry-run Job", () => {
     expect(await screen.findByText(/CHẠY THỬ – không ghi gì/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "Xem báo cáo chạy thử" }).getAttribute("href")).toBe("/lifecycle/dry-runs/job1");
     expect(screen.queryByRole("button", { name: /Nhận Job/ })).toBeNull();
+  });
+});
+
+describe("dry-run wizard", () => {
+  it("does not offer to make a purchase proposal", async () => {
+    perms = ["lifecycle.job.execute", "workload.purchase.create"];
+    const prep = {
+      request: { id: "9", display_id: "9", kind: "onboard", full_name: "An", employee_id: "003551", effective_date: null, band: null, band_source: null, details: [] },
+      sdp_user: null,
+      allocation: { status: "ok", lines: [{ label: "Laptop", quantity: 1, catalog_name: "Laptop", picked: [], reuse: [], buy: 1, wait: 0 }] },
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => json(200, url.includes("/prepare") ? prep : { items: [], errors: [] })));
+    const draft = { id: "job1", workflow_key: "lifecycle.onboard", subject_label: "An", status: "draft", dry_run: true, params: { kind: "onboard" }, steps: [], events: [], assignments: [], assignee: null, progress: { done: 0, total: 0 } } as unknown as Job;
+    wrap(<JobWizard job={draft} onFull={() => {}} />);
+    await userEvent.click(await screen.findByRole("button", { name: /tiếp tục/i }));
+    await userEvent.click(await screen.findByRole("button", { name: /tiếp tục/i }));
+    expect(await screen.findByText("Khi chạy thật: cần đề xuất mua")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /Lập đề xuất mua/ })).toBeNull();
   });
 });
 

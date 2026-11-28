@@ -107,6 +107,13 @@ Each job has an assignee (the RTR request's SDP technician, refreshed on sync). 
 Writes use the Write credential of each connection; SDP writes send `input_data`; nothing is retried
 automatically except reads, and each step re-reads state so a manual retry never duplicates changes.
 
+## Dry run (Phase 79)
+
+A dry-run Job runs a workflow whose steps read real data but never write: each step runs inside a recorder
+(`core.connectors.dryrun`) and `open_connection` returns only guarded connectors (`dry_run_guarded`), which record the
+write as an effect instead. A workflow opts in with `dry_run_supported`. Dry-run Jobs are hidden from all queries
+unless the query opts in (`include_dry_run`, `engine.get_job_for`).
+
 ## Security model
 
 - Browser never sees tokens of external systems; secrets are write-only through the API and

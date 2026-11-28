@@ -350,7 +350,9 @@ function PrepareWizard({ job, act, canRun }: { job: Job; act: ReturnType<typeof 
                 return (
                   <li key={l.label} className="flex flex-wrap items-center gap-2">
                     <span className="min-w-0 flex-1 font-medium text-ink">{l.label} × {l.buy}</span>
-                    {done ? (
+                    {job.dry_run ? (
+                      <span className="text-muted">Khi chạy thật: cần đề xuất mua</span>
+                    ) : done ? (
                       <StatusBadge status="done" label="Đã đề xuất" />
                     ) : can("workload.purchase.create") ? (
                       <Link to={buyLink(p.request, l, `/lifecycle/jobs/${job.id}?view=wizard`)} className="inline-flex h-8 items-center gap-1.5 rounded-sm border border-line bg-surface px-3 font-medium text-ink hover:bg-surface-2">

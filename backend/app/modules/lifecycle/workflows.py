@@ -117,6 +117,13 @@ async def check_request(ctx: StepContext) -> StepOutcome:
         return StepOutcome("failed", f"Không đọc được request #{rid} trên SDP: {_err(exc)}")
     status = ((req.get("status") or {}).get("name")) or ""
     out = {"status": status, "subject": req.get("subject")}
+    if s.is_closed(status) and (rec := dryrun.active()):
+        # A dry run only warns: the real run fails here (the person reopens the request or cancels the Job).
+        rec.warn(
+            "sdp",
+            f"Khi chạy thật: request đang ở trạng thái “{status}” – bước này sẽ dừng cho tới khi mở lại request.",
+        )
+        return StepOutcome("done", f"[Giả định] Request đang ở trạng thái “{status}” (chỉ cảnh báo).", out)
     if s.is_closed(status):
         return StepOutcome(
             "failed",
@@ -248,6 +255,14 @@ async def _document_step(ctx: StepContext, kind_short: str) -> StepOutcome:
             documents.validate_data(kind, data)  # same check (and message) as the real draft
         except AppError as exc:
             return StepOutcome("failed", exc.message)
+        if rec := dryrun.active():
+            rec.assume(
+                "lifecycle",
+                "document",
+                kind.key,
+                {"number": "DRY RUN"},
+                f"Khi chạy thật: lập, chốt số và ký {kind.title}.",
+            )
         return StepOutcome(
             "done",
             f"[Giả định] {kind.title} sẽ được lập, chốt số và ký. Xem bản xem trước (số DRY RUN).",
@@ -356,6 +371,19 @@ async def close_request(ctx: StepContext) -> StepOutcome:
                 if not any("infra-ops" in n and emp_id in n for n in notes):
                     await c.add_note(rid, _summary_html(ctx))
                 done["noted"] = True
+            if (
+                (rec := dryrun.active())
+                and s.is_closed((ctx.outputs.get("check_request") or {}).get("status") or "")
+                and not done.get("status_set")
+            ):
+                rec.assume(
+                    "sdp",
+                    "set_status",
+                    f"/api/v3/requests/{rid}",
+                    {},
+                    "Khi chạy thật: request đã đóng – không đổi trạng thái.",
+                )
+                done["status_set"] = (ctx.outputs.get("check_request") or {}).get("status")
             if not done.get("status_set"):
                 await c.set_request_status(rid, s.sdp_close_status)
                 done["status_set"] = s.sdp_close_status

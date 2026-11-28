@@ -62,7 +62,9 @@ async def test_dry_run_document_step_creates_no_document(rec, monkeypatch) -> No
     assert out.output["number"] == "DRY RUN" and "document_id" not in out.output
     pd = out.output["dry_run_document"]
     assert pd["kind"] == "lifecycle.handover" and pd["data"]["assets"][0]["tag"] == "LT0123"
-    assert rec.effects == []  # the preview itself records nothing
+    (eff,) = rec.effects  # P5: one assumption so the report shows the record
+    assert (eff.system, eff.op, eff.target, eff.payload) == ("lifecycle", "document", "lifecycle.handover", {"number": "DRY RUN"})  # fmt: skip
+    assert eff.assumption and eff.note.startswith("Khi chạy thật: lập, chốt số và ký")
 
 
 async def test_dry_run_document_step_fails_like_the_real_one(rec) -> None:  # type: ignore[no-untyped-def]

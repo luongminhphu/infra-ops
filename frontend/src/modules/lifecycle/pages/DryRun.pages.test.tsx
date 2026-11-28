@@ -64,6 +64,17 @@ describe("Các lần chạy thử", () => {
     await userEvent.click(screen.getByText("NV 2"));
     await screen.findByRole("heading", { name: /Báo cáo chạy thử – Onboard – Nguyen An/ });
   });
+  it("shows open runs by default and says when the list is cut at 50", async () => {
+    perms = ["core.workflow.dry_run"];
+    mockApi();
+    wrap("/lifecycle/dry-runs");
+    await screen.findByText("NV 1");
+    expect(calls.some((c) => c.includes("status=open") && c.includes("limit=50"))).toBe(true);
+    expect(screen.queryByText(/Hiển thị 50 lần gần nhất/)).toBeNull();
+    vi.stubGlobal("fetch", vi.fn(async () => json(Array.from({ length: 50 }, (_, i) => row(`x${i}`, "running")))));
+    await userEvent.selectOptions(screen.getByLabelText("Trạng thái"), "running");
+    expect(await screen.findByText(/Hiển thị 50 lần gần nhất/)).toBeTruthy();
+  });
   it("cancels an open run only with the execute permission", async () => {
     perms = ["core.workflow.dry_run", "lifecycle.job.execute"];
     mockApi();

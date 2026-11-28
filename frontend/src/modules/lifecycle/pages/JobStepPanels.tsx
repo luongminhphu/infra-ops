@@ -274,7 +274,7 @@ export function DocumentLink({ step, jobId }: { step: JobStep; jobId?: string })
     return (
       <a href={`/api/lifecycle/jobs/${jobId}/dry-run-document/${step.key}.pdf`} target="_blank" rel="noreferrer" className="inline-flex h-8 items-center gap-1.5 rounded-sm bg-primary px-3 font-medium text-on-primary hover:bg-primary-hover">
         <FileText className="size-4" aria-hidden="true" />
-        Xem biên bản xem trước (PDF)
+        Xem trước biên bản (PDF)
       </a>
     );
   const id = step.output.document_id as string | undefined;

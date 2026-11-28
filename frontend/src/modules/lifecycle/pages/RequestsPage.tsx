@@ -59,7 +59,7 @@ function DryRunDialog({ target, onClose }: { target: RtrRequest | null; onClose:
   const navigate = useNavigate();
   const qc = useQueryClient();
   const start = useMutation({
-    mutationFn: (id: string) => api<Job & { warnings: string[] }>("/api/lifecycle/jobs/dry-run", { method: "POST", json: { request_id: id } }),
+    mutationFn: (id: string) => api<Job>("/api/lifecycle/jobs/dry-run", { method: "POST", json: { request_id: id } }),
     onSuccess: async (j) => {
       await qc.invalidateQueries({ queryKey: ["jobs"] });
       navigate(`/lifecycle/jobs/${j.id}`);
@@ -67,15 +67,15 @@ function DryRunDialog({ target, onClose }: { target: RtrRequest | null; onClose:
   });
   const err = start.error instanceof ApiError ? start.error : null;
   const missing = err?.code === "dry_run_missing_read" ? ((err.details as { missing?: string[] } | undefined)?.missing ?? []) : [];
-  const warnings = start.data?.warnings ?? [];
+  const close = () => { start.reset(); onClose(); };
   return (
     <Dialog
       open={!!target}
-      onClose={() => { start.reset(); onClose(); }}
+      onClose={close}
       title={`Chạy thử request #${target?.display_id ?? target?.id ?? ""}`}
       footer={
         <>
-          <Button onClick={onClose}>Đóng</Button>
+          <Button onClick={close}>Đóng</Button>
           <Button variant="primary" loading={start.isPending} disabled={start.isPending} onClick={() => target && start.mutate(target.id)}>
             <FlaskConical className="size-4" aria-hidden="true" />Bắt đầu
           </Button>
@@ -86,9 +86,6 @@ function DryRunDialog({ target, onClose }: { target: RtrRequest | null; onClose:
         Chạy thử đọc dữ liệu thật nhưng không ghi gì ra AD, Exchange, Microsoft 365, BioStar, SDP. Các bước làm tay bạn
         vẫn tự làm.
       </p>
-      <div role="status" className="mt-2 space-y-2 text-sm empty:hidden">
-        {warnings.length > 0 && <ul className="list-disc pl-5">{warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
-      </div>
       {err && (
         <div role="alert" className="rounded-sm bg-failed-soft p-2.5 text-sm">
           <p className="font-medium text-failed">{err.message}</p>
@@ -216,7 +213,7 @@ export function RequestsPage() {
             <StatusBadge status="done" label="Đầy đủ" />
           ),
       },
-      ...(can("core.workflow.dry_run")
+      ...(can("core.workflow.dry_run") && can("lifecycle.job.execute") && can("lifecycle.job.view_all")
         ? [{
             id: "dry_run",
             header: "Chạy thử",

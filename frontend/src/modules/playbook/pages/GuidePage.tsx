@@ -59,7 +59,7 @@ export function GuidePage() {
         }
         actions={
           <span className="inline-flex flex-wrap gap-2">
-            {kinds.size > 0 && can("core.workflow.dry_run") && dryRun}
+            {kinds.size > 0 && can("core.workflow.dry_run") && can("lifecycle.job.execute") && can("lifecycle.job.view_all") && can("lifecycle.reconciliation.view") && dryRun}
             {can("playbook.guides.edit") && <Link to={`/playbook/${id}/edit`} className={buttonVariants({})}><Pencil className="size-4" aria-hidden="true" />Soạn</Link>}
           </span>
         }

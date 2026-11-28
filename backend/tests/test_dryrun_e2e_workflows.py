@@ -420,7 +420,9 @@ async def test_onboard_end_to_end(world) -> None:  # type: ignore[no-untyped-def
     assert ops(eff["biostar"], "write") == ["POST /api/users"] and ops(eff["biostar"], "assumption") == [
         "enroll"
     ]
-    assert "lifecycle" not in eff  # no child Job is scheduled by an onboard
+    assert ops(eff["lifecycle"], "assumption") == [
+        "document"
+    ]  # no child Job is scheduled, only the record is assumed
     # the handover record: a preview step output, no Document row (assert_nothing_real counts them)
     doc = step_of(done, "handover_doc")
     assert doc["output"]["number"] == "DRY RUN" and "document_id" not in doc["output"]
@@ -459,7 +461,7 @@ async def test_offboard_keep_mailbox_end_to_end(world) -> None:  # type: ignore[
     ]  # exactly one
     assert [e["op"] for e in gx if e["kind"] == "write"] == [f"POST /users/{GUID}/revokeSignInSessions"] * 2
     assert [e["step_key"] for e in assumed] == ["account_disable"]
-    assert ops(eff["lifecycle"], "assumption") == ["schedule_job"]
+    assert ops(eff["lifecycle"], "assumption") == ["schedule_job", "document"]
     sched = next(e for e in eff["lifecycle"] if e["op"] == "schedule_job")
     assert sched["payload"]["workflow"] == "lifecycle.mailbox_release" and sched["note"].startswith("Khi chạy thật: tạo Job")  # fmt: skip
     assert "deleted_user" not in ops(
@@ -489,8 +491,24 @@ async def test_offboard_without_mailbox_end_to_end(world) -> None:  # type: igno
         (f"PATCH /users/{GUID}", f"/users/{GUID}"),
         ("deleted_user", GUID),
     ]
-    assert "lifecycle" not in eff  # no schedule_job: nothing is kept
+    assert ops(eff["lifecycle"], "assumption") == ["document"]  # no schedule_job: nothing is kept
     assert step_of(done, "ad_move_ban")["attempts"] == 1
+    await assert_nothing_real(w, jid)
+
+
+async def test_offboard_closed_request_warns_and_completes(world) -> None:  # type: ignore[no-untyped-def]
+    """P1: a closed request only warns in a dry run; close_request assumes (never PUTs) the status change."""
+    w = world
+    leaver(w)
+    w.sdp.requests["9102"] = "Closed"
+    j = await create(w, "9102")
+    done, _ = await start_and_drive(w, j)
+    jid = j["id"]
+    assert_done(done)
+    assert "Closed" in await warnings_of(w, jid)
+    eff = await effects(w, jid)
+    assert "PUT /api/v3/requests/9102" not in ops(eff["sdp"], "write")
+    assert any(e["note"] == "Khi chạy thật: request đã đóng – không đổi trạng thái." for e in eff["sdp"])
     await assert_nothing_real(w, jid)
 
 

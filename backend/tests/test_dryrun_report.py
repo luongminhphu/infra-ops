@@ -113,3 +113,24 @@ async def test_xlsx_export(env, client) -> None:  # type: ignore[no-untyped-def]
     async with get_sessionmaker()() as s:
         logs = (await s.scalars(select(AuditLog).where(AuditLog.action == "workflow.dry_run_exported"))).all()
         assert any(a.target_id == jid and a.target_label.startswith("[CHẠY THỬ] ") for a in logs)
+
+
+async def test_xlsx_strips_control_characters(env, client) -> None:  # type: ignore[no-untyped-def]  # noqa: F811
+    sup = await _sup(client)
+    jid = (await sup.post(URL, json={"request_id": "9101"})).json()["id"]
+    async with get_sessionmaker()() as s:
+        job = await s.get(Job, jid, execution_options={"include_dry_run": True})
+        assert job is not None
+        s.add(
+            DryRunEffect(
+                job_id=job.id, seq=1, step_key=job.steps[0].key, system="sdp", op="add", target="t\x07x",
+                payload={}, response={}, assumption=False, note="a\x1fb\tc",
+            )
+        )  # fmt: skip
+        await s.commit()
+    r = await sup.get(f"/api/core/jobs/{jid}/dry-run-report.xlsx")
+    assert r.status_code == 200, r.text
+    ws = load_workbook(io.BytesIO(r.content)).active
+    assert ws is not None
+    row = list(ws.iter_rows(values_only=True))[1]
+    assert row[4] == "tx" and row[6] == "ab\tc"

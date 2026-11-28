@@ -29,18 +29,19 @@ interface DryRunRow {
   warnings: number;
 }
 
+const LIMIT = 50;
 const isOpen = (r: DryRunRow) => !["completed", "cancelled"].includes(r.status);
 
 export function DryRunsPage() {
   const { can } = useAuth();
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState("open");
   const [target, setTarget] = useState<DryRunRow | null>(null);
   const [reason, setReason] = useState("");
   const list = useQuery({
     queryKey: ["dry-runs", status],
-    queryFn: () => api<DryRunRow[]>(`/api/core/dry-runs?${new URLSearchParams({ status, limit: "50" })}`),
+    queryFn: () => api<DryRunRow[]>(`/api/core/dry-runs?${new URLSearchParams({ status, limit: String(LIMIT) })}`),
   });
   const cancel = useMutation({
     mutationFn: (r: DryRunRow) => api(`/api/core/jobs/${r.id}/cancel`, { method: "POST", json: { reason } }),
@@ -88,7 +89,7 @@ export function DryRunsPage() {
         title="Các lần chạy thử"
         description={
           <>
-            Mọi lần chạy thử Job (kể cả đã xong hoặc huỷ).
+            Các lần chạy thử Job (mặc định chỉ lần đang mở; chọn “Tất cả” để xem cả đã xong hoặc huỷ).
             <HelpTip title="Chạy thử là gì?">
               <span className="block">Chạy thử đọc dữ liệu thật nhưng không ghi gì ra hệ thống thật; các thao tác ghi được ghi lại thành báo cáo “sẽ làm gì”.</span>
               <span className="block">Trước khi hạ phiên bản: tắt Cho phép chạy thử, rồi huỷ mọi lần còn mở ở đây.</span>
@@ -99,6 +100,7 @@ export function DryRunsPage() {
       <div className="mb-3 max-w-xs">
         <Field label="Trạng thái">
           <Select value={status} onChange={(e) => setStatus(e.target.value)}>
+            <option value="open">Đang mở</option>
             <option value="">Tất cả</option>
             {(Object.keys(JOB_STATUS) as JobStatus[]).map((s) => <option key={s} value={s}>{JOB_STATUS[s].label}</option>)}
           </Select>
@@ -109,6 +111,7 @@ export function DryRunsPage() {
       ) : list.isLoading ? (
         <div className="rounded-md border border-line bg-surface"><LoadingRows rows={6} /></div>
       ) : (
+        <>
         <DataTable
           data={list.data ?? []}
           columns={columns}
@@ -117,6 +120,10 @@ export function DryRunsPage() {
           onRowClick={(r) => navigate(`/lifecycle/dry-runs/${r.id}`)}
           empty={<EmptyState icon={FlaskConical} title="Chưa có lần chạy thử nào">Mở một request RTR và bấm “Chạy thử” để mô phỏng Job mà không ghi ra hệ thống thật.</EmptyState>}
         />
+        {(list.data?.length ?? 0) >= LIMIT && (
+          <p className="mt-2 text-sm text-muted">Hiển thị {LIMIT} lần gần nhất – lọc trạng thái để xem thêm.</p>
+        )}
+        </>
       )}
       <Dialog
         open={!!target}
