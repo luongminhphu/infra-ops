@@ -4,6 +4,8 @@ import type { FrontendModule } from "@/core/modules";
 import { AttendancePage } from "./pages/AttendancePage";
 import { DocumentPage } from "./pages/DocumentPage";
 import { DocumentsPage } from "./pages/DocumentsPage";
+import { DryRunsPage } from "./pages/DryRunsPage";
+import { DryRunReportPage } from "./pages/DryRunReportPage";
 import { FlowsPage } from "./pages/FlowsPage";
 import { StockPage } from "./pages/StockPage";
 import { JobPage } from "./pages/JobPage";
@@ -24,6 +26,8 @@ export const lifecycleModule: FrontendModule = {
   id: "lifecycle",
   routes: [
     { path: "lifecycle/jobs", element: <RequirePermission permission="lifecycle.job.view"><JobsPage /></RequirePermission> },
+    { path: "lifecycle/dry-runs", element: <RequirePermission permission="core.workflow.dry_run"><DryRunsPage /></RequirePermission> },
+    { path: "lifecycle/dry-runs/:id", element: <RequirePermission permission="core.workflow.dry_run"><DryRunReportPage /></RequirePermission> },
     { path: "lifecycle/flows", element: <RequirePermission permission="core.workflow.checklist.manage"><FlowsPage /></RequirePermission> },
     // The allocation and stock pages are one page now: keep old links working.
     { path: "lifecycle/inventory", element: <Navigate to="/lifecycle/stock?tab=onboard" replace /> },
