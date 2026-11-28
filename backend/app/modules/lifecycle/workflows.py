@@ -336,7 +336,12 @@ async def close_request(ctx: StepContext) -> StepOutcome:
     return StepOutcome("done", "Đã cập nhật request SDP: " + ", ".join(p for p in parts if p) + ".", done)
 
 
-KIND_TITLE = {"onboard": "Onboard", "offboard": "Offboard", "transfer": "Thuyên chuyển"}
+KIND_TITLE = {
+    "onboard": "Onboard",
+    "offboard": "Offboard",
+    "transfer": "Thuyên chuyển",
+    "title_change": "Đổi chức danh",
+}
 
 
 def _summary_html(ctx: StepContext) -> str:
@@ -355,7 +360,9 @@ def _summary_html(ctx: StepContext) -> str:
 
 async def preview_close(ctx: StepContext) -> list[str]:
     s = await load_module_settings(ctx.session)
-    out = ["Đính kèm bản scan biên bản đã ký vào request."]
+    out = (
+        [] if ctx.params.get("kind") == "title_change" else ["Đính kèm bản scan biên bản đã ký vào request."]
+    )
     if s.sdp_add_note:
         out.append("Thêm ghi chú tóm tắt kết quả các bước vào request.")
     out.append(f"Chuyển request sang trạng thái “{s.sdp_close_status}”.")
@@ -1233,4 +1240,108 @@ TRANSFER = WorkflowDefinition(
     ],
 )
 
-WORKFLOW_BY_KIND = {"onboard": ONBOARD, "offboard": OFFBOARD, "transfer": TRANSFER}
+# Title change (promotion / retitling): only the AD title and the M365 licenses / devices of the new title; never OU,
+# groups or BioStar (C-01), and no handover record.
+TITLE_CHANGE = WorkflowDefinition(
+    key="lifecycle.title_change",
+    subject_is_employee=True,
+    title="Đổi chức danh",
+    view_permission=VIEW,
+    view_all_permission=VIEW_ALL,
+    execute_permission=EXECUTE,
+    override_permission=OVERRIDE,
+    required_for_close=("ad_transfer", "ad_title_manual"),  # whichever applies (Microsoft on / off)
+    verify_steps=True,
+    steps=[
+        CHECK,
+        FIND_USER,
+        StepDefinition(
+            "transfer_plan",
+            "Kế hoạch đổi chức danh (chức danh AD, license, thiết bị)",
+            "manual",
+            "Kiểm tra chức danh AD mới và các dòng license đề xuất theo chức danh mới; tick dòng cần áp dụng.",
+            run=run_transfer_plan,
+            when=_microsoft,
+            prepare=prepare_transfer_plan,
+            skippable=False,
+            checklist=("Chức danh mới đúng theo request", "Dòng license được chọn đúng theo chức danh mới"),
+        ),
+        StepDefinition(
+            "ad_transfer",
+            "Cập nhật chức danh trên AD",
+            "auto",
+            "Đến ngày hiệu lực: đọc chức danh hiện tại và chỉ ghi thuộc tính title nếu khác.",
+            run=ad_transfer,
+            when=_microsoft,
+            preview=preview_ad_transfer,
+            writes=("ad",),
+            confirm=True,
+            confirm_text="Sẽ đổi chức danh (title) của tài khoản AD, không đổi OU, nhóm hay thuộc tính khác. "
+            "Nhập lại Mã NV để xác nhận.",
+            skippable=False,
+            checklist=("Chức danh AD đúng theo kế hoạch",),
+        ),
+        StepDefinition(
+            "m365_relicense",
+            "Đổi license Microsoft 365 theo chức danh mới",
+            "auto",
+            "Đến ngày hiệu lực: áp dụng các dòng license IT đã chọn trong kế hoạch.",
+            run=m365_relicense,
+            when=_microsoft,
+            preview=preview_m365_relicense,
+            writes=("m365",),
+            confirm=True,
+            confirm_text="Sẽ thêm/gỡ license Microsoft 365 của user. Nhập lại Mã NV để xác nhận.",
+            wait_timeout_seconds=M365_WAIT_SECONDS,
+            checklist=("License M365 đúng theo chức danh mới",),
+        ),
+        StepDefinition(
+            "transfer_assets",
+            "Thiết bị theo chức danh mới",
+            "manual",
+            "So thiết bị đang dùng với tiêu chuẩn của chức danh mới: bổ sung hoặc cân nhắc thu hồi phần vượt chuẩn.",
+            run=run_transfer_assets,
+            when=_microsoft,
+            prepare=prepare_transfer_assets,
+            checklist=("Đã bổ sung / thu hồi thiết bị theo chức danh mới",),
+        ),
+        StepDefinition(
+            "ad_title_manual",
+            "Cập nhật chức danh trên AD",
+            "manual",
+            "Đổi thuộc tính Chức danh (title) của tài khoản AD theo chức danh mới trong request RTR.",
+            when=_not_microsoft,
+            skippable=False,
+            checklist=("Đã đổi chức danh trên AD đúng theo request", "Đã kiểm tra lại chức danh trên AD"),
+            evidence_required=True,
+        ),
+        StepDefinition(
+            "rtr_checklist",
+            "Cập nhật RTR",
+            "manual",
+            "Sao chép tóm tắt vào hệ thống RTR để HR tick hoàn tất các task.",
+            run=run_rtr_checklist,
+            when=_microsoft,
+            prepare=prepare_rtr_checklist,
+            skippable=False,
+            checklist=("Đã tick hoàn tất các task trên hệ thống RTR",),
+        ),
+        StepDefinition(
+            "close_request",
+            "Cập nhật và đóng request SDP",
+            "auto",
+            "Ghi chú kết quả và chuyển trạng thái request (không có biên bản).",
+            run=close_request,
+            preview=preview_close,
+            writes=("sdp",),
+            checklist=("Request SDP đã đóng và có ghi chú kết quả",),
+        ),
+    ],
+)
+
+WORKFLOW_BY_KIND = {
+    "onboard": ONBOARD,
+    "offboard": OFFBOARD,
+    "transfer": TRANSFER,
+    "title_change": TITLE_CHANGE,
+}

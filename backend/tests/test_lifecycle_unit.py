@@ -68,6 +68,11 @@ def test_custom_labels_and_mapping() -> None:
         ("Thay đổi cấp trên trực tiếp", "transfer"),
         ("Thôi việc", "offboard"),
         ("Khác", None),
+        ("Thăng chức", "title_change"),
+        ("Thay đổi chức danh", "title_change"),
+        ("Thay đổi chức danh và cấp trên trực tiếp", "transfer"),
+        ("Bổ nhiệm chính thức", "probation_to_official"),
+        ("Tân tuyển - bổ nhiệm", "onboard"),
     ],
 )
 def test_classify_change_type_keywords(raw: str, kind: str | None) -> None:

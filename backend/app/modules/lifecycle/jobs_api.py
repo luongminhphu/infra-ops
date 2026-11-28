@@ -98,7 +98,7 @@ async def create_job_for_request(
 ) -> tuple[Job, bool]:
     if req.kind not in WORKFLOW_BY_KIND:
         raise AppError(
-            "Chỉ tạo Job cho request Nhân viên mới, Nghỉ việc hoặc Thuyên chuyển. "
+            "Chỉ tạo Job cho request Nhân viên mới, Nghỉ việc, Thuyên chuyển hoặc Đổi chức danh. "
             "Phân loại request ở Cấu hình module nếu cần.",
             code="unsupported_kind",
         )

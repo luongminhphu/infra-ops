@@ -63,7 +63,10 @@ async def prefill(
     # shortcut: SDP employee IDs are 6 digits, so "3268" means "003268"; revisit if IDs get longer.
     if employee_id.isdigit() and len(employee_id) < 6:
         employee_id = employee_id.zfill(6)
-    wanted = {"handover": ("onboard", "transfer"), "return": ("offboard", "transfer")}[kind]
+    wanted = {
+        "handover": ("onboard", "transfer", "title_change"),
+        "return": ("offboard", "transfer", "title_change"),
+    }[kind]
     reqs = (
         await session.scalars(
             select(LifecycleRequest)

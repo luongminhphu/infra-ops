@@ -168,7 +168,7 @@ function JobsSection({ employeeId, requests, latestId }: { employeeId: string; r
           </Button>
         ))}
       {items.length === 0 && open.length === 0 && (
-        <p className="text-sm text-muted">Chưa có Job cho nhân viên này. Job được tạo từ request RTR Nhân viên mới, Nghỉ việc hoặc Thuyên chuyển / đổi cấp trên.</p>
+        <p className="text-sm text-muted">Chưa có Job cho nhân viên này. Job được tạo từ request RTR Nhân viên mới, Nghỉ việc hoặc Thuyên chuyển / đổi cấp trên / Đổi chức danh.</p>
       )}
     </Section>
   );

@@ -41,7 +41,7 @@ from app.modules.lifecycle.stock import router as stock_router
 from app.modules.lifecycle.stocktake_api import next_action as stocktake_action
 from app.modules.lifecycle.stocktake_api import router as stocktake_router
 from app.modules.lifecycle.stocktake_record import STOCKTAKE_RECORD
-from app.modules.lifecycle.workflows import MAILBOX_RELEASE, OFFBOARD, ONBOARD, TRANSFER
+from app.modules.lifecycle.workflows import MAILBOX_RELEASE, OFFBOARD, ONBOARD, TITLE_CHANGE, TRANSFER
 
 
 async def _sync(session: AsyncSession) -> dict[str, Any]:
@@ -182,7 +182,16 @@ manifest = ModuleManifest(
         stocktake_router,
         sdp_ids_router,
     ],
-    workflows=[ONBOARD, OFFBOARD, MAILBOX_RELEASE, TRANSFER, REASSIGN_JOB, ASSET_STATE, ASSET_DISPOSE],
+    workflows=[
+        ONBOARD,
+        OFFBOARD,
+        MAILBOX_RELEASE,
+        TRANSFER,
+        TITLE_CHANGE,
+        REASSIGN_JOB,
+        ASSET_STATE,
+        ASSET_DISPOSE,
+    ],
     document_kinds=[HANDOVER, RETURN, STOCKTAKE_RECORD],
     # Filed under the shared menu headings by what each page is for (core orders the headings).
     nav=[

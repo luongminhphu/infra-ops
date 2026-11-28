@@ -1883,3 +1883,35 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
   - kiểm technician SDP ngay lúc nhận (hiện chưa có technician thì lệnh gán lỗi với câu chung);
   - kiểm accessibility tự động bằng axe.
 - Chỉ thử với dữ liệu giả.
+
+## 76. Đổi chức danh (Thăng chức / Thay đổi chức danh) (28/11/2026)
+
+- **Bối cảnh:** request RTR "Thăng chức" và "Thay đổi chức danh" trước đây hiện "Chưa phân loại" kèm 1 lỗi. Người dùng chọn tách thành loại riêng **"Đổi chức danh"** (`title_change`).
+- **Nhận diện:**
+  - Từ khoá "thăng chức" và "chức danh" được xét ở **cuối** `classify_change_type`, nên các loại đang chạy giữ nguyên. Ví dụ: "Thay đổi chức danh và cấp trên trực tiếp" vẫn là Thuyên chuyển, "Bổ nhiệm chính thức" vẫn là Thử việc → chính thức.
+  - Gán tay ở Cấu hình module (Loại biến động) vẫn được ưu tiên.
+  - Mỗi lần đồng bộ, request đã lưu mà chưa có loại được parse lại ngay trong DB, không gọi SDP. Vì vậy các request cũ tự được phân loại lại mà không cần sửa trên SDP.
+- **Job `lifecycle.title_change`:**
+  - Các bước: kiểm request → tìm user SDP → kế hoạch → cập nhật chức danh AD → license M365 → thiết bị → checklist RTR → đóng request.
+  - Khi Microsoft tắt, các bước AD, license và thiết bị được thay bằng bước tay "Cập nhật chức danh trên AD", có bằng chứng và không được bỏ qua.
+  - Job dùng lại các bước của Thuyên chuyển với cùng step key, nhưng kế hoạch **chỉ có thuộc tính `title`** lấy từ "Chức danh nội bộ" (người dùng chọn). Không có OU, nhóm AD, manager, department hay BioStar.
+  - Bước ghi AD có chốt chặn: kế hoạch đã ghim chứa bất kỳ thay đổi nào khác title thì bước báo lỗi và không ghi.
+  - Bước ghi AD đọc title hiện tại trước. Đã đúng thì không ghi; `before_state` giữ title cũ.
+- **Chức danh tối đa 128 ký tự** (giới hạn thuộc tính `title` của AD): so sánh dùng chuỗi đầy đủ; dài hơn thì kế hoạch dừng lại, báo rút gọn trên request (không cắt im lặng). Onboard cũng chặn tương tự trước khi tạo tài khoản. Hai request mẫu dài 91 ký tự được ghi đủ.
+- **Phân loại lại khi đồng bộ:** chỉ request trong cửa sổ `rtr_lookback_days`, có `stats.requests_reclassified`; lỗi bước này ghi `errors.reparse`, không làm hỏng đối soát SDP.
+- **License và thiết bị:**
+  - Chỉ đề xuất, theo cấp suy từ **chức danh mới** vì request không có trường Band.
+  - Mọi dòng thêm/gỡ license mặc định không chọn; IT tick rồi xác nhận bằng Mã NV.
+- **Ghi chú SDP và tóm tắt RTR:** có tiêu đề "Đổi chức danh", không có dòng nhóm AD. Bước đóng request không đòi biên bản.
+- **Giao diện:**
+  - Nhãn và bộ lọc "Đổi chức danh", nút "Tạo Job đổi chức danh".
+  - Panel kế hoạch chỉ hiện chức danh và license.
+  - Wizard: bước "Giữ mailbox" chỉ còn ở offboard (sửa luôn lỗi cũ hiện bước này ở Thuyên chuyển).
+- **Playbook:** có mẫu "Đổi chức danh" dạng tuyến tính, các bước Job của workflow mới. Muốn khung Playbook hiện trong Job thì phải tạo guide từ mẫu và xuất bản. Khi tắt Microsoft, mẫu rẽ nhánh "Tắt Microsoft" tới bước tay cập nhật chức danh.
+- **Chưa xử lý:**
+  - Cập nhật chức danh trên SDP: SDP nhập user từ AD qua LDAP.
+  - Chức danh bên ngoài (chữ ký, danh thiếp), GRC và chứng chỉ hành nghề.
+  - Một người có cùng lúc request Thuyên chuyển và Thăng chức: Job chạy sau ghi đè title.
+  - Request chỉ đổi chức danh bên ngoài vẫn ghi chức danh nội bộ vào AD (theo lựa chọn U2).
+  - Đổi loại của request sau khi đã có Job (ví dụ sửa gán loại biến động) tạo Job thứ hai theo loại mới – hành vi có sẵn cho mọi loại.
+- Microsoft chỉ được thử với fake, chưa chạy trên tenant thật.

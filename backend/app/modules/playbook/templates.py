@@ -636,6 +636,48 @@ TRANSFER: dict[str, Any] = {
     },
 }
 
+TITLE_CHANGE: dict[str, Any] = {
+    "title": "Đổi chức danh",
+    "category": "Vòng đời nhân sự",
+    "description": "Từ request đổi chức danh (Chức danh nội bộ) trên SDP đến ngày hiệu lực: chỉ cập nhật chức danh trên AD, "
+    "license M365 và thiết bị theo chức danh mới. Phòng ban, quản lý, nhóm AD và BioStar giữ nguyên.",
+    "tree": {
+        "root": "receive",
+        "nodes": {
+            "receive": _step(
+                "Tiếp nhận request đổi chức danh trên SDP",
+                "Request *Đổi chức danh* từ RTR được đồng bộ về infra-ops và tạo **Job đổi chức danh nháp**.\n\n"
+                "- Đọc **ngày hiệu lực** và **Chức danh nội bộ** mới\n"
+                "- Request thiếu chức danh mới thì Job không lập được kế hoạch: yêu cầu HR bổ sung",
+                [("", "transfer_plan")],
+                [("lifecycle.requests", "Xem request RTR"), ("lifecycle.jobs", "Mở Job đổi chức danh")],
+            ),
+            "transfer_plan": _step(
+                "Xác nhận kế hoạch đổi chức danh",
+                "",
+                [("", "ad_transfer"), ("Tắt Microsoft", "ad_title_manual")],
+            ),
+            "ad_transfer": _step("Cập nhật chức danh trên AD", "", [("", "m365_relicense")]),
+            "ad_title_manual": _step("Cập nhật chức danh trên AD (làm tay)", "", [("", "assets")]),
+            "m365_relicense": _step("Đổi license M365", "", [("", "assets")]),
+            "assets": _step(
+                "Thiết bị theo chức danh mới",
+                "",
+                [("", "rtr_checklist")],
+                [("lifecycle.stock", "Kho thiết bị"), ("workload.purchases", "Đề xuất mua thiết bị")],
+            ),
+            "rtr_checklist": _step("Cập nhật checklist RTR", "", [("", "close")]),
+            "close": _step("Đóng request SDP", "", [("", "done")]),
+            "done": _step(
+                "Đổi chức danh hoàn tất",
+                "Chức danh trên AD, license và thiết bị đã khớp với chức danh mới.",
+                kind="outcome",
+                outcome={"result": "standard", "approval": "Không cần duyệt thêm"},
+            ),
+        },
+    },
+}
+
 # Steps the app's Job runs are "Bước của Job": the reader sees the Job step and its current checklist (Lưu đồ quy
 # trình), so the template never repeats – and never drifts from – what the Job checks.
 MS_NOTE = "(Khi bật tích hợp Microsoft; khi tắt, bước này tự bỏ qua và làm tay theo quy định công ty.)"
@@ -673,11 +715,21 @@ JOB_STEPS = {
         "rtr_checklist": ("rtr_checklist", MS_NOTE),
         "close": ("close_request", ""),
     }),
+    "title_change": ("lifecycle.title_change", {
+        "transfer_plan": ("transfer_plan", MS_NOTE + " Làm tay: so chức danh mới với AD."),
+        "ad_transfer": ("ad_transfer", MS_NOTE + " Chỉ đổi thuộc tính chức danh; chỉ chạy từ ngày hiệu lực."),
+        "ad_title_manual": ("ad_title_manual", "Chỉ dùng khi tắt tích hợp Microsoft (làm tay); bật Microsoft thì Job đổi chức danh trong bước AD."),
+        "m365_relicense": ("m365_relicense", MS_NOTE + " Chỉ chạy từ ngày hiệu lực."),
+        "assets": ("transfer_assets", MS_NOTE + " Phần thiếu: đề xuất mua hoặc lấy từ kho; phần vượt chuẩn: cân nhắc thu hồi theo Playbook Thu hồi thiết bị."),
+        "rtr_checklist": ("rtr_checklist", MS_NOTE),
+        "close": ("close_request", ""),
+    }),
 }  # fmt: skip
 for _tpl, (_wf, _steps) in (
     (ONBOARD, JOB_STEPS["onboard"]),
     (OFFBOARD, JOB_STEPS["offboard"]),
     (TRANSFER, JOB_STEPS["transfer"]),
+    (TITLE_CHANGE, JOB_STEPS["title_change"]),
 ):
     for _node, (_step_key, _note) in _steps.items():
         n = _tpl["tree"]["nodes"][_node]
@@ -693,6 +745,7 @@ TEMPLATES: dict[str, dict[str, Any]] = {
     "onboard": ONBOARD,
     "offboard": OFFBOARD,
     "transfer": TRANSFER,
+    "title_change": TITLE_CHANGE,
     "extra_device": EXTRA_DEVICE,
     "recall_device": RECALL_DEVICE,
     "replace_device": REPLACE_DEVICE,

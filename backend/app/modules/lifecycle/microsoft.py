@@ -143,6 +143,10 @@ async def prepare_account_plan(ctx: StepContext) -> StepOutcome:
     manager_dn = None
     cn = full
     dept = emp.get("department") or ""
+    if len(str(emp.get("job_title") or "")) > tr.TITLE_MAX:
+        warnings.append(
+            f"Chức danh dài hơn {tr.TITLE_MAX} ký tự – rút gọn trên request trước khi tạo tài khoản."
+        )
     if len(dept) > DEPARTMENT_MAX:
         warnings.append(f"Phòng ban dài hơn {DEPARTMENT_MAX} ký tự – sẽ bị cắt khi ghi vào AD.")
         dept = dept[:DEPARTMENT_MAX]
@@ -328,6 +332,10 @@ async def ad_account(ctx: StepContext) -> StepOutcome:
                     )
                 if taken:
                     return StepOutcome("failed", f"UPN {upn} đã tồn tại trên Entra ID – huỷ Job và tạo lại.")
+                if len(str(p["title"])) > tr.TITLE_MAX:
+                    return StepOutcome(
+                        "failed", f"Chức danh quá {tr.TITLE_MAX} ký tự – rút gọn trên request."
+                    )
                 attrs: dict[str, Any] = {
                     "sAMAccountName": sam,
                     "userPrincipalName": upn,
@@ -520,7 +528,7 @@ async def run_it_handover(ctx: StepContext) -> StepOutcome:
 
 
 # ------------------------------------------------------------------ rtr_checklist
-def _transfer_lines(o: dict[str, Any]) -> list[str]:
+def _transfer_lines(o: dict[str, Any], group_line: bool = True) -> list[str]:
     plan, adt = o.get("transfer_plan") or {}, o.get("ad_transfer") or {}
     lic, bio, assets = (
         o.get("m365_relicense") or {},
@@ -530,7 +538,7 @@ def _transfer_lines(o: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     if plan.get("target_ou"):
         lines.append(f"OU: {plan.get('ou') or '—'} → {plan['target_ou']}")
-    if plan:
+    if plan and group_line:
         n_add, n_rm = (
             adt.get("added", len(plan.get("add") or [])),
             adt.get("removed", len(plan.get("remove") or [])),
@@ -564,10 +572,15 @@ def build_rtr_summary(ctx: StepContext, kind: str) -> str:
     """Plain Vietnamese text HR copies into the RTR system (shared by onboard and offboard)."""
     emp, o = _emp(ctx), ctx.outputs
     plan, lic = o.get("account_plan") or {}, o.get("m365_license") or {}
-    title = {"onboard": "Onboard", "offboard": "Offboard", "transfer": "Thuyên chuyển"}[kind]
+    title = {
+        "onboard": "Onboard",
+        "offboard": "Offboard",
+        "transfer": "Thuyên chuyển",
+        "title_change": "Đổi chức danh",
+    }[kind]
     lines = [f"{title} – {emp.get('full_name') or ''} (Mã NV {emp.get('id') or ''})"]
-    if kind == "transfer":
-        return "\n".join([*lines, *_transfer_lines(o)])
+    if kind in ("transfer", "title_change"):
+        return "\n".join([*lines, *_transfer_lines(o, group_line=kind == "transfer")])
     if kind == "offboard":
         acc = o.get("account_disable") or {}
         if acc:
@@ -602,7 +615,7 @@ def build_rtr_summary(ctx: StepContext, kind: str) -> str:
 
 def _rtr_kind(ctx: StepContext) -> str:
     kind = ctx.params.get("kind")
-    return kind if kind in ("offboard", "transfer") else "onboard"
+    return kind if kind in ("offboard", "transfer", "title_change") else "onboard"
 
 
 async def prepare_rtr_checklist(ctx: StepContext) -> StepOutcome:
@@ -1050,6 +1063,13 @@ async def prepare_transfer_plan(ctx: StepContext) -> StepOutcome:
     if not ms_enabled(s):
         return StepOutcome("skipped", DISABLED)
     emp, eid = _emp(ctx), str(_emp(ctx).get("id") or "")
+    title_only = _title_change(ctx)
+    if title_only and not str(emp.get("job_title") or "").strip():
+        msg = "Request chưa có chức danh mới"
+        return StepOutcome("waiting", msg, {"blocked": True, "warnings": [msg]})
+    if len(str(emp.get("job_title") or "").strip()) > tr.TITLE_MAX:
+        msg = f"Chức danh quá {tr.TITLE_MAX} ký tự – rút gọn trên request"
+        return StepOutcome("waiting", msg, {"blocked": True, "warnings": [msg]})
     warnings: list[str] = []
     raw_eff, eff = ctx.params.get("effective_date"), None
     try:
@@ -1066,7 +1086,7 @@ async def prepare_transfer_plan(ctx: StepContext) -> StepOutcome:
                     "waiting", f"Không lập được kế hoạch: {why}", {"blocked": True, "warnings": [why]}
                 )
             cur_ou = _split_dn(u["dn"])[1]
-            built = tr.full_org(emp, ctx.params.get("employee_old") or {}, str(u.get("department") or ""), s)
+            built = None if title_only else tr.full_org(emp, ctx.params.get("employee_old") or {}, str(u.get("department") or ""), s)  # fmt: skip
             org, known, org_src = built if built else (None, frozenset[str](), "request")
             emp_org = tr.org_employee(org) if org else {}
             ou, groups = None, {"add": [], "remove": []}
@@ -1092,7 +1112,10 @@ async def prepare_transfer_plan(ctx: StepContext) -> StepOutcome:
                             warnings.append(f"Bỏ qua nhóm {g}: {bad}.")
                         else:
                             groups[kind].append(g)
-            attrs = tr.attribute_changes(u, {**emp, "department": tr.department_text(org or {})})
+            if title_only:  # title only: never department / manager / OU / groups (C-01)
+                attrs = tr.attribute_changes(u, {"job_title": emp["job_title"]})
+            else:
+                attrs = tr.attribute_changes(u, {**emp, "department": tr.department_text(org or {})})
             if mid := attrs.pop("manager_employee_id", None):
                 found = await c.find_users(mid) if EMPLOYEE_ID.match(mid) else []
                 if len(found) != 1:
@@ -1111,13 +1134,14 @@ async def prepare_transfer_plan(ctx: StepContext) -> StepOutcome:
     biostar = await _plan_biostar(ctx, s, eid, emp_org, known, warnings) if org else {"add": [], "remove": []}
     out = {
         "blocked": False,
+        "title_only": title_only,  # the panel hides OU / groups / BioStar for a title change
         "pinned": False,  # step output is merged: a stale pin (after a rejected verify) must not survive (C-22)
         "employee_id": eid,
         "dn": u["dn"],
         "upn": u.get("userPrincipalName"),
         "ou": cur_ou,
         "target_ou": ou,
-        "ou_options": _ou_options(s),
+        "ou_options": [] if title_only else _ou_options(s),
         "org": org,
         "add": groups["add"],
         "remove": groups["remove"],
@@ -1129,6 +1153,12 @@ async def prepare_transfer_plan(ctx: StepContext) -> StepOutcome:
         "sources": sources,
         "warnings": warnings,
     }
+    if title_only:
+        msg = (
+            f"Đổi chức danh AD ({'có' if attrs else 'không'} thay đổi), "
+            f"license theo chức danh mới +{len(licenses['add'])}/-{len(licenses['remove'])} (chọn dòng cần áp dụng)."
+        )
+        return StepOutcome("waiting", msg, out)
     return StepOutcome(
         "waiting",
         f"Thêm {len(out['add'])} nhóm, gỡ {len(out['remove'])} nhóm, "
@@ -1158,13 +1188,16 @@ async def run_transfer_plan(ctx: StepContext) -> StepOutcome:
     plan = dict(ctx.step.output or {})
     if "dn" not in plan or plan.get("blocked"):
         raise AppError(
-            "Chưa có kế hoạch thuyên chuyển hợp lệ (bước chuẩn bị chưa xong).", code="plan_not_ready"
+            f"Chưa có kế hoạch {'đổi chức danh' if _title_change(ctx) else 'thuyên chuyển'} hợp lệ (bước chuẩn bị chưa xong).",
+            code="plan_not_ready",
         )
     eff = plan.get("effective_date") or ctx.input.get("effective_date")
     try:
         eff = date.fromisoformat(str(eff)).isoformat()
     except ValueError:
         raise AppError("Cần nhập ngày hiệu lực (yyyy-mm-dd).", code="effective_date_required") from None
+    if _title_change(ctx):
+        return _pin_title_change(ctx, plan, eff)
     remove = list(plan.get("remove") or [])
     kept = _pick(remove, ctx.input.get("remove"), "group_not_in_plan", "Nhóm")
     lic, bio = dict(plan.get("licenses") or {}), dict(plan.get("biostar") or {})
@@ -1198,10 +1231,40 @@ async def run_transfer_plan(ctx: StepContext) -> StepOutcome:
     return StepOutcome("done", f"Đã chốt kế hoạch (hiệu lực {date.fromisoformat(eff):%d/%m/%Y}): gỡ {n} mục.", pinned)  # fmt: skip
 
 
+def _title_change(ctx: StepContext) -> bool:
+    return ctx.params.get("kind") == "title_change"
+
+
+def _pin_title_change(ctx: StepContext, plan: dict[str, Any], eff: str) -> StepOutcome:
+    """Pin a title-change plan: only the title; license lines apply only when ticked (default none, U3)."""
+    lic = dict(plan.get("licenses") or {})
+    add = _pick(lic.get("add") or [], ctx.input.get("add_licenses") or [], "license_not_in_plan", "License")
+    rm = _pick(
+        lic.get("remove") or [], ctx.input.get("remove_licenses") or [], "license_not_in_plan", "License"
+    )
+    pinned = {
+        **plan,
+        "add": [],
+        "remove": [],
+        "target_ou": None,
+        "ou_options": [],
+        "attributes": {k: v for k, v in (plan.get("attributes") or {}).items() if k == "title"},
+        "licenses": {**lic, "add": add, "remove": rm},
+        "biostar": {"add": [], "remove": []},
+        "effective_date": eff,
+        "pinned": True,
+    }
+    msg = f"Đã chốt kế hoạch (hiệu lực {date.fromisoformat(eff):%d/%m/%Y}): license thêm {len(add)}, gỡ {len(rm)}."
+    return StepOutcome("done", msg, pinned)
+
+
 def pinned_transfer(ctx: StepContext) -> dict[str, Any]:
     plan = ctx.outputs.get("transfer_plan") or {}
     if not plan.get("pinned"):
-        raise AppError("Chưa có kế hoạch thuyên chuyển đã chốt.", code="plan_missing")
+        raise AppError(
+            f"Chưa có kế hoạch {'đổi chức danh' if _title_change(ctx) else 'thuyên chuyển'} đã chốt.",
+            code="plan_missing",
+        )
     return plan
 
 
@@ -1215,8 +1278,14 @@ def effective_wait(plan: dict[str, Any]) -> StepOutcome | None:
 async def preview_ad_transfer(ctx: StepContext) -> list[str]:
     p = ctx.outputs.get("transfer_plan") or {}
     if not p.get("pinned"):
-        return ["Chưa có kế hoạch thuyên chuyển đã chốt."]
+        return [f"Chưa có kế hoạch {'đổi chức danh' if _title_change(ctx) else 'thuyên chuyển'} đã chốt."]
     lines = await _preview_account(ctx)
+    if _title_change(ctx):
+        title = (p.get("attributes") or {}).get("title")
+        lines.append(f"Đổi chức danh AD: {(p.get('current') or {}).get('title') or '—'} → {title}." if title else "Chức danh AD không đổi.")  # fmt: skip
+        if p.get("effective_date"):
+            lines.append(f"Chỉ chạy từ ngày hiệu lực {date.fromisoformat(p['effective_date']):%d/%m/%Y}.")
+        return lines
     move = f"chuyển OU {p['ou']} → {p['target_ou']}" if p.get("target_ou") else "giữ nguyên OU"
     lines.append(f"Thêm {len(p['add'])} nhóm, gỡ {len(p['remove'])} nhóm, {move}.")
     if p.get("attributes"):
@@ -1231,6 +1300,13 @@ async def ad_transfer(ctx: StepContext) -> StepOutcome:
     if not ms_enabled(s):
         return StepOutcome("skipped", DISABLED)
     p = pinned_transfer(ctx)
+    title_only = _title_change(ctx)
+    if title_only and (p.get("add") or p.get("remove") or p.get("target_ou") or set(p.get("attributes") or {}) - {"title"}):  # fmt: skip
+        return StepOutcome(
+            "failed",
+            "Kế hoạch đổi chức danh có thay đổi nhóm, OU hoặc thuộc tính khác chức danh – không ghi. "
+            "Huỷ Job và tạo lại từ request.",
+        )
     if wait := effective_wait(p):
         return wait
     eid = str(p.get("employee_id") or "")
@@ -1315,7 +1391,9 @@ async def ad_transfer(ctx: StepContext) -> StepOutcome:
         raise
     except Exception as exc:
         return StepOutcome(
-            "failed", f"Không hoàn tất thuyên chuyển trên AD: {_err(exc)}", before_state=before
+            "failed",
+            f"Không hoàn tất {'đổi chức danh' if title_only else 'thuyên chuyển'} trên AD: {_err(exc)}",
+            before_state=before,
         )
     # Outputs compare the first-seen state (kept across retries) with the final one, not this run's intent.
     first = {**before, **(getattr(ctx.step, "before_state", None) or {})}
@@ -1333,6 +1411,9 @@ async def ad_transfer(ctx: StepContext) -> StepOutcome:
         "moved": moved,
         "warnings": warnings,
     }
+    if title_only:
+        msg = "Đã đổi chức danh trên AD." if attrs else "Chức danh trên AD đã đúng – không thay đổi."
+        return StepOutcome("done", msg, out, before_state=before)
     msg = f"Đã thêm {len(added)} nhóm, gỡ {len(removed)} nhóm, {'chuyển OU' if moved else 'giữ OU'}, đổi {len(attrs)} thuộc tính."
     return StepOutcome("done", msg, out, before_state=before)
 
