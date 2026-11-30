@@ -93,6 +93,7 @@ export function DryRunsPage() {
             <HelpTip title="Chạy thử là gì?">
               <span className="block">Chạy thử đọc dữ liệu thật nhưng không ghi gì ra hệ thống thật; các thao tác ghi được ghi lại thành báo cáo “sẽ làm gì”.</span>
               <span className="block">Trước khi hạ phiên bản: tắt Cho phép chạy thử, rồi huỷ mọi lần còn mở ở đây.</span>
+              <span className="block">Lần chạy thử bỏ dở quá 14 ngày tự huỷ; lần đã kết thúc quá 30 ngày bị xoá cùng báo cáo.</span>
             </HelpTip>
           </>
         }
