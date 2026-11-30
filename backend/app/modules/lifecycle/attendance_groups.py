@@ -7,7 +7,7 @@ import uuid
 from collections import Counter
 from typing import Any, Self
 
-from jinja2 import TemplateError
+from jinja2 import StrictUndefined, TemplateError
 from jinja2.sandbox import SandboxedEnvironment
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
@@ -22,7 +22,11 @@ from app.modules.lifecycle.normalize import id_key
 from app.modules.lifecycle.settings import MODULE_ID
 
 SETTINGS_KEY = "attendance"
-EMAIL = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$")  # no CR/LF, comma or semicolon: header safe
+NO_RUN = "Chưa có dữ liệu đồng bộ BioStar đầy đủ"
+# ASCII only (plain SMTP has no SMTPUTF8), no CR/LF, comma, semicolon or angle brackets: header safe.
+EMAIL = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
+GROUP_ID = r"^[0-9a-f]{32}$"  # server generated (uuid4 hex)
+MAX_RENDERED = 20_000
 DEFAULT_SUBJECT = "[Chấm công] {{ nhom }} – kỳ {{ ky }}"
 DEFAULT_BODY = (
     "Kính gửi anh/chị,\n\n"
@@ -34,11 +38,14 @@ DEFAULT_BODY = (
 # Sample values: a template is rendered once on save so a bad one (or a sandbox violation) is refused early.
 SAMPLE = {"nhom": "Nhóm A", "ky": "11/2026", "tu_ngay": "26/10/2026", "den_ngay": "25/11/2026",
           "so_nguoi": 10, "nhom_biostar": "A, B", "thieu_du_lieu": 0}  # fmt: skip
-_env = SandboxedEnvironment(autoescape=False, keep_trailing_newline=True)
+_env = SandboxedEnvironment(autoescape=False, keep_trailing_newline=True, undefined=StrictUndefined)
 
 
 def render(template: str, ctx: dict[str, Any]) -> str:
-    return _env.from_string(template).render(ctx)
+    out = _env.from_string(template).render(ctx)
+    if len(out) > MAX_RENDERED:
+        raise TemplateError(f"Nội dung sau khi áp mẫu dài quá {MAX_RENDERED} ký tự.")
+    return out
 
 
 def _emails(values: list[str]) -> list[str]:
@@ -49,7 +56,7 @@ def _emails(values: list[str]) -> list[str]:
 
 
 class AttendanceGroup(BaseModel):
-    id: str = Field(default_factory=lambda: uuid.uuid4().hex, min_length=1, max_length=64)
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex, pattern=GROUP_ID)
     name: str = Field(min_length=1, max_length=100)
     biostar_groups: list[str] = Field(min_length=1, max_length=40)
     to: list[str] = Field(default_factory=list, max_length=20)
@@ -123,7 +130,14 @@ async def latest_full_biostar_run(session: AsyncSession) -> SyncRun | None:
     """Newest finished run whose BioStar reads all succeeded (a partial BioStar read hides group members)."""
     runs = await session.scalars(
         select(SyncRun)
-        .where(SyncRun.finished_at.is_not(None), SyncRun.status.in_(["success", "partial"]))
+        .where(
+            SyncRun.finished_at.is_not(None),
+            SyncRun.status.in_(["success", "partial"]),
+            # retention deletes old snapshots: a run without BioStar users cannot tell who is in a group
+            select(Snapshot.id)
+            .where(Snapshot.run_id == SyncRun.id, Snapshot.system == "biostar_user")
+            .exists(),
+        )
         .order_by(SyncRun.started_at.desc())
         .limit(20)
     )
@@ -133,7 +147,7 @@ async def latest_full_biostar_run(session: AsyncSession) -> SyncRun | None:
 async def group_members(session: AsyncSession, settings: AttendanceSettings) -> dict[str, Any]:
     run = await latest_full_biostar_run(session)
     if run is None:
-        return {"synced_at": None, "error": "Chưa có lần đồng bộ BioStar thành công", "groups": [],
+        return {"synced_at": None, "error": NO_RUN, "groups": [],
                 "unassigned": {"count": 0, "groups": {}}}  # fmt: skip
     users = [
         s.data

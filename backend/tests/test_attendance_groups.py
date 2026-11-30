@@ -38,7 +38,8 @@ def test_invalid_settings(data: dict) -> None:  # type: ignore[type-arg]
 def test_valid_settings_get_server_ids_and_defaults() -> None:
     s = ag.AttendanceSettings.model_validate({"groups": [grp("Kế toán", ["Kế toán"], to=["a@b.vn"])]})
     assert len(s.groups[0].id) == 32 and s.auto_draft is False
-    assert ag.render("x{{ ''.__class__ }}", {}) == "x"  # sandbox: private attributes are not reachable
+    with pytest.raises(Exception, match="unsafe"):  # sandbox: private attributes are not reachable
+        ag.render("x{{ ''.__class__ }}", {})
     assert ag.render(s.mail_subject, ag.SAMPLE) == "[Chấm công] Nhóm A – kỳ 11/2026"
 
 
@@ -115,7 +116,7 @@ async def test_no_full_run_is_an_error(admin, clean_runs) -> None:  # type: igno
         assert run is None or run.started_at.year < 2100  # the partial 2100 run is never chosen
         if run is None:
             d = await ag.group_members(sess, s)
-            assert d["error"] == "Chưa có lần đồng bộ BioStar thành công" and d["groups"] == []
+            assert d["error"] == "Chưa có dữ liệu đồng bộ BioStar đầy đủ" and d["groups"] == []
 
 
 async def test_id_key_collision(admin, clean_runs) -> None:  # type: ignore[no-untyped-def]

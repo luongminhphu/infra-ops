@@ -125,6 +125,8 @@ def _send_sync(ctx: ConnectionContext, msg: EmailMessage) -> list[str]:
         raise SmtpError(_code(exc)) from None  # nothing was handed over yet
     try:
         refused = conn.send_message(msg) or {}
+    except smtplib.SMTPNotSupportedError:  # e.g. a non-ASCII address without SMTPUTF8: refused before sending
+        raise SmtpError("smtp_invalid_message") from None
     except (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused):
         raise SmtpError("smtp_refused") from None
     except (smtplib.SMTPResponseException, ValueError):  # the server answered: definitely not accepted
@@ -157,6 +159,8 @@ async def send_mail(
     cfg: SmtpConfig = ctx.config  # type: ignore[assignment]
     tos = [to] if isinstance(to, str) else list(to)
     values = [cfg.from_address, subject, *tos, *cc, *([reply_to] if reply_to else [])]
+    if not tos or any("," in v for v in [*tos, *cc, *([reply_to] if reply_to else [])]):
+        raise SmtpError("smtp_invalid_message")  # one address per item: a comma would smuggle more recipients
     if any("\r" in v or "\n" in v for v in values):
         raise SmtpError("smtp_invalid_message")
     msg = EmailMessage()

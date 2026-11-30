@@ -22,6 +22,7 @@ from app.core.timeutil import TZ
 from app.core.xlsx import header, safe
 from app.modules.lifecycle.attendance_input import extract, rows_from_text
 from app.modules.lifecycle.normalize import id_key
+from app.modules.lifecycle.parsing import name_key
 from app.modules.lifecycle.settings import load as load_settings
 from app.modules.lifecycle.settings import main_biostar
 
@@ -99,6 +100,8 @@ def match_users(
     for key, uids in cands.items():
         uids = list(dict.fromkeys(uids))
         emps = wanted[key]
+        if len(emps) == 1 and len(uids) > 1 and emps[0] in uids:
+            uids = [emps[0]]  # two accounts in one system: the one whose ID is exactly the Mã NV wins
         if len(emps) > 1 or len(uids) > 1:
             if report is not None:
                 report.collisions.append(
@@ -197,7 +200,7 @@ def to_xlsx(report: Report, logo: bytes | None = None) -> bytes:
     for line in [
         f"Khoảng thời gian: {report.date_from:%d/%m/%Y} – {report.date_to:%d/%m/%Y} (giờ Việt Nam).",
         f"Số nhân viên yêu cầu: {len(report.employee_ids)}; tìm thấy trên BioStar: "
-        f"{len(report.employee_ids) - len(report.not_found)}.",
+        f"{len(report.employee_ids) - len(report.not_found) - len(report.unresolved)}.",
         "Giờ vào / Giờ ra = lần quẹt thành công đầu tiên / cuối cùng trong ngày (chưa tính ca qua đêm).",
         *(f"Không tìm thấy trên BioStar: {e}" for e in report.not_found),
         *(f"Trùng 5 số cuối, không tính lượt quẹt: {c}" for c in report.collisions),
@@ -248,6 +251,16 @@ async def build_report(
                     if users_cache is not None:
                         users_cache[key] = users
                 by_user = match_users(ids, users, report, profile.name)
+                names = {str(u.get("user_id")): u.get("name") or "" for u in users}
+                for uid, emp in list(by_user.items()):
+                    seen = report.names.get(emp)
+                    if seen and names[uid] and name_key(seen) != name_key(names[uid]):
+                        # same last 5 digits, different person than an earlier system's: do not merge this one
+                        del by_user[uid]
+                        report.collisions.append(
+                            f"{profile.name}: Mã NV {emp} khớp BioStar {uid} ({names[uid]}) nhưng tên khác "
+                            f"“{seen}” ở hệ thống trước – không gộp nguồn này."
+                        )
                 for u in users:
                     if emp := by_user.get(str(u.get("user_id"))):
                         found.add(emp)

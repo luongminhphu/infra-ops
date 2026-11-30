@@ -7,11 +7,11 @@ import io
 import uuid
 import zipfile
 from datetime import date
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -62,6 +62,14 @@ async def view_settings_perm(user: CurrentUser = Depends(current_user)) -> Curre
 log = get_logger(__name__)
 # Not-found IDs sent back in a header for the on-screen result (the full list is in the file's Ghi chú sheet).
 SHOWN_NOT_FOUND = 50
+
+
+def collision_headers(report: Report) -> dict[str, str]:
+    """Last-5-digit clashes: how many and which Mã NV were left out (details in the Ghi chú sheet)."""
+    return {
+        "X-Collisions": str(len(report.collisions)),
+        "X-Collision-Ids": ",".join(sorted(report.unresolved)[:SHOWN_NOT_FOUND]),
+    }
 
 
 class AttendanceIn(BaseModel):
@@ -204,6 +212,7 @@ async def export_attendance(
             "X-Requested": str(len(ids)),
             "X-Not-Found": str(len(report.not_found)),
             "X-Not-Found-Ids": ",".join(report.not_found[:SHOWN_NOT_FOUND]),
+            **collision_headers(report),
             "X-Read-Ok": str(report.read_ok),
             "X-Read-Errors": str(len(report.errors)),
             # Header values are latin-1: the (Vietnamese) reasons travel percent-encoded, one per line.
@@ -266,6 +275,7 @@ async def export_group_attendance(
     if group is None:
         raise NotFound("Không tìm thấy nhóm chấm công.")
     month, year = (int(x) for x in body.period.split("/"))
+    attendance_drafts.period_end_of(body.period)  # range check
     date_from, date_to = period_for_label(year, month)
     data = await attendance_groups.group_members(session, settings)
     if data["error"]:
@@ -305,6 +315,7 @@ async def export_group_attendance(
             "Content-Disposition": f'attachment; filename="{name}"',
             "X-Requested": str(len(ids)),
             "X-Not-Found": str(len(report.not_found)),
+            **collision_headers(report),
             "X-Read-Errors": str(len(report.errors)),
             "X-Read-Error-Detail": quote("\n".join(report.errors)[:1500]),
         },
@@ -356,7 +367,10 @@ async def list_drafts(
 
 class ComposeIn(BaseModel):
     period: str = Field(pattern=r"^(0[1-9]|1[0-2])/\d{4}$")
-    group_ids: list[str] | None = Field(default=None, max_length=30)
+    group_ids: list[Annotated[str, StringConstraints(pattern=attendance_groups.GROUP_ID)]] | None = Field(
+        default=None, max_length=30
+    )
+    force: bool = False  # re-compose drafts whose file was already downloaded
 
 
 @router.post("/attendance/drafts/compose")
@@ -365,9 +379,8 @@ async def compose_drafts(
 ) -> list[dict[str, Any]]:
     await attendance_drafts.compose(
         session, user.actor, attendance_drafts.period_end_of(body.period), body.group_ids,
-        users_cache={}, commit_each=True,
+        users_cache={}, force=body.force,
     )  # fmt: skip
-    await session.commit()
     return await drafts_for(session, user, body.period)
 
 
@@ -482,10 +495,18 @@ async def drafts_zip(
 
 @router.get("/attendance/drafts/{draft_id}/file")
 async def draft_file(
-    draft_id: uuid.UUID, _: CurrentUser = Depends(export_perm), session: AsyncSession = Depends(get_session)
+    draft_id: uuid.UUID,
+    user: CurrentUser = Depends(export_perm),
+    session: AsyncSession = Depends(get_session),
 ) -> Response:
     d = await session.get(AttendanceDraft, draft_id)
     if d is None or d.file_id is None:
         raise NotFound("Bản nháp chưa có file Excel.")
     _, data = await read_file(session, d.file_id)
+    await record(
+        session, actor=user.actor, module_id=MODULE_ID, action="lifecycle.attendance_draft_file_downloaded",
+        target_type="attendance_draft", target_id=str(d.id), target_label=d.group_name,
+        message=f"Nhóm {d.group_name}, kỳ {period_label(d.period_end)}",
+    )  # fmt: skip
+    await session.commit()
     return _xlsx_response(data, d.filename, d.synced_at)
