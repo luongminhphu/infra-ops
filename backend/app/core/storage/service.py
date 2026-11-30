@@ -13,7 +13,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.errors import AppError, NotFound
+from app.core.logging import get_logger
 from app.core.storage.models import StoredFile
+
+log = get_logger(__name__)
 
 _MAGIC = {
     "application/pdf": (b"%PDF-",),
@@ -134,4 +137,7 @@ async def delete_blobs(keys: list[str]) -> None:
     """Remove stored bytes; call only AFTER the transaction that deleted their rows has committed."""
     storage = get_storage()
     for key in keys:
-        await storage.delete(key)
+        try:
+            await storage.delete(key)
+        except Exception as exc:  # the row is already gone: an orphan blob must not fail the caller
+            log.warning("storage_blob_delete_failed", key=key, error=type(exc).__name__)

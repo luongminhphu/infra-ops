@@ -203,8 +203,10 @@ async def compose(
             continue
         if auto:
             draft.attempts += 1
-        # The previous file goes with the re-compose, unless it was downloaded (it may have been sent by hand).
-        old = draft.file_id if draft.downloaded_at is None else None
+        # The previous file goes with the re-compose, unless it was downloaded (it may have been sent by hand)
+        # or a failed send already reached some recipients (Cc received it). Excel/zip downloads do not count.
+        sent_partly = draft.status == "failed" and bool(draft.rejected)
+        old = draft.file_id if draft.downloaded_at is None and not sent_partly else None
         try:
             await _compose_one(session, actor, draft, g, settings, by_id.get(g.id), data, users_cache, auto)
         except AppError as exc:

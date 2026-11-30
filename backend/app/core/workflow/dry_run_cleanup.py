@@ -59,6 +59,10 @@ async def _cancel_abandoned(session: AsyncSession) -> int:
             cancelled += 1
 
 
+async def _audit(session: AsyncSession, action: str, after: dict[str, int]) -> None:
+    await record(session, actor=Actor(None, "system"), module_id="core", action=action, after=after)
+
+
 async def _delete_finished(session: AsyncSession) -> tuple[int, int]:
     deleted = files = 0
     skipped: set[UUID] = set()
@@ -81,6 +85,8 @@ async def _delete_finished(session: AsyncSession) -> tuple[int, int]:
             await session.delete(job)
         await session.flush()  # evidence rows go first (cascade), then the files they pointed at
         keys = [k for k in [await delete_file(session, f) for f in file_ids] if k]
+        if jobs:  # audited in the batch's own transaction: a later failure cannot leave deletions unrecorded
+            await _audit(session, "workflow.dry_run_delete", {"deleted": len(jobs), "files": len(keys)})
         await session.commit()
         await delete_blobs(keys)
         deleted += len(jobs)
@@ -92,13 +98,7 @@ async def _delete_finished(session: AsyncSession) -> tuple[int, int]:
 async def run(session: AsyncSession) -> dict[str, Any]:
     cancelled = await _cancel_abandoned(session)
     deleted, files = await _delete_finished(session)
-    if cancelled + deleted:
-        await record(
-            session,
-            actor=Actor(None, "system"),
-            module_id="core",
-            action="workflow.dry_run_cleanup",
-            after={"cancelled": cancelled, "deleted": deleted, "files": files},
-        )
+    if cancelled:
+        await _audit(session, "workflow.dry_run_cleanup", {"cancelled": cancelled})
         await session.commit()
     return {"cancelled": cancelled, "deleted": deleted, "files": files}

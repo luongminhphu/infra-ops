@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
+import pytest
 import respx
 from sqlalchemy import func, select
 
@@ -74,10 +75,31 @@ async def test_delete_file_referenced_by_fk_is_refused_and_transaction_survives(
         )
         await s.flush()
         before = await s.scalar(select(func.count()).select_from(StoredFile))
+        loaded = await s.get(
+            StoredFile, used.id
+        )  # already in the session: must stay readable after the refusal
         assert await delete_file(s, used.id) is None
+        assert loaded.filename == "u.pdf" and loaded.storage_key == used.storage_key  # no MissingGreenlet
         assert await s.scalar(select(func.count()).select_from(StoredFile)) == before  # session still usable
         await s.rollback()
     assert await _exists(used.id) and await _blob(used.storage_key)
+
+
+async def test_delete_blobs_swallows_storage_errors(monkeypatch, caplog) -> None:  # type: ignore[no-untyped-def]
+    async with get_sessionmaker()() as s:
+        f = await save_file(s, b"%PDF-1 two", "y.pdf", "application/pdf", "t@x")
+        await s.commit()
+    storage = get_storage()
+    real = type(storage).delete
+
+    async def flaky(self, key):  # type: ignore[no-untyped-def]
+        if key == "bad/key":
+            raise OSError("disk gone")
+        await real(self, key)
+
+    monkeypatch.setattr(type(storage), "delete", flaky)
+    await delete_blobs(["bad/key", f.storage_key])  # must not raise, and must go on to the next key
+    assert not await _blob(f.storage_key)
 
 
 async def _compose(admin, gid: str | None = None, **extra):  # type: ignore[no-untyped-def]
@@ -137,4 +159,38 @@ async def test_recompose_deletes_previous_file(admin, client, configured, respx_
     res = (await _compose(admin, first["group_id"]))[0]
     assert res["status"] == "error"
     assert not await _exists(cur) and not await _blob(cur_key)
+    await admin.put(S, json={})
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+@pytest.mark.usefixtures("configured", "clean")
+async def test_recompose_survives_blob_failure_and_keeps_file_after_partial_send(
+    admin, respx_mock, monkeypatch
+) -> None:
+    await _mock_bs(respx_mock, [ev("1003551", "2026-11-02T01:00:00.00Z")])
+    await _seed(["Alpha"])
+    await admin.put(S, json=_cfg("Alpha"))
+    first = (await _compose(admin))[0]
+    did = uuid.UUID(first["id"])
+
+    # H2: the filesystem fails while deleting the old bytes; the compose still completes.
+    async def boom(self, key):  # type: ignore[no-untyped-def]
+        raise OSError("read-only")
+
+    async with get_sessionmaker()() as s:
+        old = (await s.get(AttendanceDraft, did)).file_id
+    with monkeypatch.context() as m:
+        m.setattr(type(get_storage()), "delete", boom)
+        res = await _compose(admin, first["group_id"])
+    assert res[0]["status"] == "draft"
+    assert not await _exists(old)  # the row is gone even though the blob delete failed
+
+    # H3: a failed send that reached some recipients keeps the file.
+    async with get_sessionmaker()() as s:
+        d = await s.get(AttendanceDraft, did)
+        d.status, d.rejected = "failed", ["x@y.vn"]
+        cur = d.file_id
+        await s.commit()
+    await _compose(admin, first["group_id"], force=True)
+    assert await _exists(cur)
     await admin.put(S, json={})

@@ -2,6 +2,7 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import delete, select
 
 from app.core.connections.models import ConnectionProfile
 from app.core.connections.service import open_connection, select_profile
@@ -67,3 +68,36 @@ async def test_preflight_messages_unchanged() -> None:
         with pytest.raises(AppError) as e2:
             await _dry_run_preflight(s, SimpleNamespace(**{**cfg, "sdp_profile_id": uuid.uuid4()}), wf, {})
     assert e2.value.details["missing"] == ["Chưa cấu hình kết nối ServiceDesk Plus"]
+
+
+async def test_preflight_excludes_extra_biostar_sources() -> None:
+    from app.modules.lifecycle.jobs_api import _SYSTEM_LABEL
+
+    mine = await _add("biostar", f"src-{uuid.uuid4().hex[:6]}")
+    wf = SimpleNamespace(steps=[SimpleNamespace(when=lambda p: True, writes=("biostar",))])
+    async with get_sessionmaker()() as s:
+        every = (
+            await s.scalars(select(ConnectionProfile.id).where(ConnectionProfile.system_type == "biostar"))
+        ).all()
+        cfg = SimpleNamespace(
+            sdp_profile_id=None,
+            exchange_profile_id=None,
+            ad_profile_id=None,
+            graph_profile_id=None,
+            biostar_profile_id=None,
+            biostar_sources=[SimpleNamespace(profile_id=i) for i in every],  # all are extra read-only sources
+        )
+        with pytest.raises(AppError) as e:
+            await _dry_run_preflight(s, cfg, wf, {})
+    assert mine in every
+    assert f"Chưa cấu hình kết nối {_SYSTEM_LABEL['biostar']}" in e.value.details["missing"]
+
+
+@pytest.fixture(autouse=True)
+async def _cleanup_profiles():  # type: ignore[no-untyped-def]
+    async with get_sessionmaker()() as s:
+        before = set((await s.scalars(select(ConnectionProfile.id))).all())
+    yield
+    async with get_sessionmaker()() as s:
+        await s.execute(delete(ConnectionProfile).where(ConnectionProfile.id.not_in(before)))
+        await s.commit()

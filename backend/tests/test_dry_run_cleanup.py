@@ -107,8 +107,39 @@ async def test_cancels_abandoned_and_deletes_finished_dry_runs_only(app) -> None
             (await s.scalars(select(AuditLog.id).where(AuditLog.action == "workflow.dry_run_cleanup"))).all()
         )
         assert n == audits_before + 1
-        await s.execute(Job.__table__.delete().where(Job.id.in_([*real.values(), fresh_open, fresh_done])))
+        await s.execute(
+            Job.__table__.delete().where(
+                Job.id.in_([*real.values(), *old_open.values(), fresh_open, fresh_done])
+            )
+        )
         await s.commit()
+
+
+async def test_delete_batch_is_audited_even_if_blob_removal_fails(app, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from app.core.workflow import dry_run_cleanup
+
+    jid, _ = await _seed(dry=True, status="completed", days=31, file=True)
+
+    async def boom(keys):  # type: ignore[no-untyped-def]
+        raise RuntimeError("fs")
+
+    async def count() -> int:
+        async with get_sessionmaker()() as s:
+            return len(
+                (
+                    await s.scalars(select(AuditLog.id).where(AuditLog.action == "workflow.dry_run_delete"))
+                ).all()
+            )
+
+    before = await count()
+    monkeypatch.setattr(dry_run_cleanup, "delete_blobs", boom)
+    try:
+        await _run()
+        raise AssertionError("expected the patched delete_blobs to fail")
+    except RuntimeError:
+        pass
+    assert await _state(jid) is None  # the batch committed...
+    assert await count() > before  # ...together with its audit record
 
 
 async def test_locked_dry_run_is_skipped_without_error(app) -> None:  # type: ignore[no-untyped-def]
