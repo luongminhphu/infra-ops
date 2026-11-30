@@ -132,6 +132,11 @@ manifest = ModuleManifest(
             ("manager", "supervisor", "operator"),
         ),
         Permission(
+            "lifecycle.attendance.send",
+            "Soạn và gửi email báo cáo chấm công theo nhóm",
+            ("manager", "supervisor"),
+        ),
+        Permission(
             "lifecycle.offboard_review.export",
             "Rà soát nhân sự nghỉ việc hằng tháng và lập email gửi HR (ISO 27001)",
             ("manager", "supervisor"),

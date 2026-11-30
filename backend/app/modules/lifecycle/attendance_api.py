@@ -13,15 +13,17 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit.service import record
-from app.core.auth.deps import CurrentUser, require
+from app.core.auth.deps import CurrentUser, current_user, require
 from app.core.branding.service import logo_bytes
 from app.core.connections.service import open_connection
 from app.core.connectors.base import Purpose
 from app.core.connectors.biostar import BioStarClient
 from app.core.db import get_session
-from app.core.errors import AppError
+from app.core.errors import AppError, PermissionDenied
 from app.core.logging import get_logger
+from app.core.settings.service import save_settings
 from app.core.timeutil import today_vn
+from app.modules.lifecycle import attendance_groups
 from app.modules.lifecycle.attendance import (
     MAX_DAYS,
     MAX_EMPLOYEES,
@@ -43,6 +45,16 @@ from app.modules.lifecycle.settings import load as load_settings
 
 router = APIRouter(tags=["lifecycle"])
 export_perm = require("lifecycle.attendance.export")
+manage_perm = require("lifecycle.settings.manage")
+
+
+async def view_settings_perm(user: CurrentUser = Depends(current_user)) -> CurrentUser:
+    """Settings are readable by whoever configures them or sends the mails (`require` demands all codes)."""
+    if not (user.has("lifecycle.settings.manage") or user.has("lifecycle.attendance.send")):
+        raise PermissionDenied("Bạn không có quyền thực hiện thao tác này.")
+    return user
+
+
 log = get_logger(__name__)
 # Not-found IDs sent back in a header for the on-screen result (the full list is in the file's Ghi chú sheet).
 SHOWN_NOT_FOUND = 50
@@ -237,3 +249,38 @@ async def export_attendance(
             "X-Source-Detail": quote("\n".join(sources)[:1500]),
         },
     )
+
+
+# ---------------------------------------------------------------- attendance groups
+@router.get("/attendance/settings")
+async def get_attendance_settings(
+    _: CurrentUser = Depends(view_settings_perm), session: AsyncSession = Depends(get_session)
+) -> dict[str, Any]:
+    return (await attendance_groups.load(session)).model_dump(mode="json")
+
+
+@router.put("/attendance/settings")
+async def put_attendance_settings(
+    body: dict[str, Any],
+    user: CurrentUser = Depends(manage_perm),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Saved under its own key (audited by the core settings service); nothing is re-parsed."""
+    saved = await save_settings(
+        session,
+        user.actor,
+        MODULE_ID,
+        attendance_groups.SETTINGS_KEY,
+        attendance_groups.AttendanceSettings,
+        body,
+    )
+    await session.commit()
+    return saved.model_dump(mode="json")
+
+
+@router.get("/attendance/groups")
+async def attendance_group_members(
+    _: CurrentUser = Depends(export_perm), session: AsyncSession = Depends(get_session)
+) -> dict[str, Any]:
+    # Recipients are included: export users are internal staff and the e-mail needs them.
+    return await attendance_groups.group_members(session, await attendance_groups.load(session))
