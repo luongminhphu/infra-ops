@@ -8,7 +8,7 @@ and `docs/adding-a-module.md` before structural changes; `docs/design-system.md`
 - `backend/app/core/*` – platform core. `backend/app/modules/<id>/` – modules (manifest.py required).
 - `frontend/src/core/*` – shell, design system (`ui/`), core pages. `frontend/src/modules/<id>/` – module UI.
 - `backend/migrations/<branch>/versions` – one Alembic branch per module (`core`, `lifecycle`, `workload`, `playbook`).
-- `docs/phase-0-proposal.md` – decisions and open questions; add a section per phase (latest: §80).
+- `docs/phase-0-proposal.md` – decisions and open questions; add a section per phase (latest: §81).
 
 ## Conventions
 
@@ -62,7 +62,9 @@ and `docs/adding-a-module.md` before structural changes; `docs/design-system.md`
 - Printable records: declare a `DocumentKind` in the manifest (pydantic data model + `build_context`);
   core handles templates (versioned DOCX, docxtpl autoescaped), numbering, PDF (LibreOffice), signed
   uploads (magic-byte checked) and audit. Never hard-code layout in code – it lives in the DOCX.
-- Files go through `core.storage.service.save_file/read_file`, never direct filesystem paths.
+- Files go through `core.storage.service.save_file/read_file/delete_file`, never direct filesystem paths; `delete_file`
+  removes the row (kept when a foreign key still uses it) and `delete_blobs` the bytes after commit – the caller checks
+  references without a foreign key.
 - Processes: declare a `WorkflowDefinition` (core/workflow) in the manifest. Steps run in the worker,
   never in API requests; give each step a default `checklist` (+ `evidence_required`) when the workflow sets
   `verify_steps=True` (operators confirm every step; managers edit checklists in the UI); every write step must read current state first (idempotent on retry), return

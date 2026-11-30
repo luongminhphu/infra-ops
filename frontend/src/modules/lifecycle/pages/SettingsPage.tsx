@@ -581,8 +581,8 @@ export function SettingsPage() {
         </Button>
       </Panel>
 
-      <div className="grid items-start gap-4 xl:grid-cols-2">
-        <Panel title="Nhóm loại trừ khỏi đối soát">
+      <div className="grid items-stretch gap-4 xl:grid-cols-2">
+        <Panel title="Nhóm loại trừ khỏi đối soát" className="h-full">
           <GroupPicker
             id="excluded-groups"
             label="Nhóm loại trừ khỏi đối soát"
@@ -593,7 +593,7 @@ export function SettingsPage() {
           />
         </Panel>
         {/* Saved on its own (separate settings key): Enter in its fields must not submit the page form. */}
-        <div onKeyDown={(e) => { if (e.key === "Enter" && e.target instanceof HTMLInputElement) e.preventDefault(); }}>
+        <div className="h-full" onKeyDown={(e) => { if (e.key === "Enter" && e.target instanceof HTMLInputElement) e.preventDefault(); }}>
           <AttendanceGroupsPanel smtpProfiles={profileOptions("smtp")} />
         </div>
       </div>

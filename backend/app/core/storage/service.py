@@ -8,11 +8,15 @@ import os
 import uuid
 from pathlib import Path
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.errors import AppError, NotFound
+from app.core.logging import get_logger
 from app.core.storage.models import StoredFile
+
+log = get_logger(__name__)
 
 _MAGIC = {
     "application/pdf": (b"%PDF-",),
@@ -74,6 +78,9 @@ class LocalFileStorage:
         except FileNotFoundError as exc:
             raise NotFound("Không tìm thấy nội dung file trên kho lưu trữ.") from exc
 
+    async def delete(self, key: str) -> None:
+        await asyncio.to_thread(self._path(key).unlink, missing_ok=True)
+
 
 def get_storage() -> LocalFileStorage:
     return LocalFileStorage(get_settings().storage_dir)
@@ -104,3 +111,33 @@ async def read_file(session: AsyncSession, file_id: uuid.UUID) -> tuple[StoredFi
     if row is None:
         raise NotFound("File không tồn tại.")
     return row, await get_storage().get(row.storage_key)
+
+
+async def delete_file(session: AsyncSession, file_id: uuid.UUID) -> str | None:
+    """Delete the ``core_file`` row in the caller's transaction and return its storage key, or None when the
+    file is missing or still referenced through a foreign key (the database refuses; nothing changes).
+
+    Contract: the caller is responsible for references that have NO foreign key (``AttendanceDraft.file_id``,
+    branding logo, ids inside JSON...) - check them before calling. After the caller commits, pass the key to
+    ``delete_blobs``; rows go first, so a failure in between only leaves an orphan blob, never a dangling row."""
+    row = await session.get(StoredFile, file_id)
+    if row is None:
+        return None
+    key = row.storage_key
+    try:
+        async with session.begin_nested():
+            await session.delete(row)
+            await session.flush()
+    except IntegrityError:
+        return None
+    return key
+
+
+async def delete_blobs(keys: list[str]) -> None:
+    """Remove stored bytes; call only AFTER the transaction that deleted their rows has committed."""
+    storage = get_storage()
+    for key in keys:
+        try:
+            await storage.delete(key)
+        except Exception as exc:  # the row is already gone: an orphan blob must not fail the caller
+            log.warning("storage_blob_delete_failed", key=key, error=type(exc).__name__)

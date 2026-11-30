@@ -57,6 +57,12 @@ async def _workflow_pump(session: AsyncSession) -> dict[str, Any]:
     return await pump(session)
 
 
+async def _dry_run_cleanup(session: AsyncSession) -> dict[str, Any]:
+    from app.core.workflow.dry_run_cleanup import run
+
+    return await run(session)
+
+
 CORE_MANIFEST = ModuleManifest(
     id="core",
     name="Hệ thống",
@@ -91,6 +97,14 @@ CORE_MANIFEST = ModuleManifest(
             interval_seconds=300,
             timeout_seconds=600,
             initial_delay_seconds=30,
+        ),
+        ScheduledTask(
+            "core.dry_run_cleanup",
+            "Huỷ lần chạy thử bỏ dở quá 14 ngày, xoá lần đã kết thúc quá 30 ngày",
+            _dry_run_cleanup,
+            interval_seconds=86400,
+            timeout_seconds=900,
+            initial_delay_seconds=120,
         ),
     ],
     dashboard_widgets=[

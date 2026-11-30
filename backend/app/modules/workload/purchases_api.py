@@ -24,11 +24,11 @@ from app.core.audit.service import Actor, record
 from app.core.auth.deps import CurrentUser, require
 from app.core.auth.models import User
 from app.core.config import get_settings
-from app.core.connections.models import ConnectionProfile
+from app.core.connections.service import select_profile
 from app.core.db import get_session
 from app.core.errors import AppError, Conflict, NotFound
 from app.core.storage.models import StoredFile
-from app.core.storage.service import check_size, get_storage, read_file, safe_filename, save_file, sniff
+from app.core.storage.service import check_size, delete_blobs, read_file, safe_filename, save_file, sniff
 from app.core.workflow.engine import create_job, start_job
 from app.core.workflow.models import Job
 from app.core.xlsx import header, safe
@@ -343,8 +343,11 @@ async def create_purchase(
     await _catalog(session, body.catalog_item_id)
     ref = body.source_ref or None
     if body.source == "onboard" and not body.ticket_id and ref:
-        # shortcut: check-then-insert, two clicks in the same instant can still both pass; add a partial
-        # unique index if that is ever seen.
+        # Serialise double clicks on the same line: the second waits, then sees the first's proposal.
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext('workload.purchase.onboard'), hashtext(:ref))"),
+            {"ref": ref},
+        )
         same = [
             x
             for x in (await session.scalars(_onboard_open(ref))).all()
@@ -523,12 +526,7 @@ async def receive_target(
 ) -> dict[str, Any]:
     """Which SDP connection "Nhập kho SDP" will write to (shown before the user confirms)."""
     settings = await load_module_settings(session)
-    stmt = select(ConnectionProfile).where(ConnectionProfile.system_type == "sdp")
-    if settings.sdp_profile_id:
-        stmt = stmt.where(ConnectionProfile.id == settings.sdp_profile_id)
-    else:
-        stmt = stmt.where(ConnectionProfile.environment == "prod", ConnectionProfile.enabled.is_(True))
-    prof = (await session.scalars(stmt.order_by(ConnectionProfile.created_at).limit(1))).first()
+    prof = await select_profile(session, "sdp", profile_id=settings.sdp_profile_id)
     return {
         "connection": {"name": prof.name, "environment": prof.environment, "enabled": prof.enabled}
         if prof
@@ -911,10 +909,7 @@ async def cleanup_quote_files(session: AsyncSession) -> dict[str, Any]:
     )
     await session.commit()
     # Bytes go only once the rows are gone for good.
-    # shortcut: uses the storage's private path helper; switch to a core delete helper once there is one.
-    storage = get_storage()
-    for key in keys:
-        await asyncio.to_thread(storage._path(key).unlink, missing_ok=True)
+    await delete_blobs(keys)
     return {"deleted": len(rows)}
 
 

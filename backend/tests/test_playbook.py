@@ -86,7 +86,8 @@ async def test_guide_draft_publish_versions_and_readers(admin, client) -> None: 
                                               "role_ids": [roles["operator"]]})  # fmt: skip
     await client.login("hb-op@test.local")
     listed = (await client.get("/api/playbook/guides")).json()
-    assert [g["title"] for g in listed["items"]] == ["Xử lý mất mạng"] and not listed["can_edit"]
+    titles = [g["title"] for g in listed["items"]]  # other files may leave published guides
+    assert titles.count("Xử lý mất mạng") == 1 and not listed["can_edit"]
     pub = (await client.get(f"/api/playbook/guides/{gid}")).json()
     assert pub["version"] == 1 and pub["tree"]["nodes"]["start"]["children"][1]["to"] == "cable"
     assert (await client.get(f"/api/playbook/guides/{gid}", params={"version": "draft"})).status_code == 404
