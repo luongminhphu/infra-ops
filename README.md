@@ -280,6 +280,7 @@ Test không bao giờ gọi hệ thống thật: SDP/BioStar được mock bằn
 | 78 | Gộp "User SDP thiếu Mã NV" thành tab của trang Đối soát theo Mã NV; đường dẫn cũ chuyển hướng | Xong |
 | 79 | Chạy thử Job (Onboard/Offboard/Thuyên chuyển/Đổi chức danh): đọc thật, chặn mọi lệnh ghi, mô phỏng đồng bộ có nhãn "giả định", báo cáo + Excel; tắt mặc định | Xong, chỉ thử với hệ thống giả |
 | 80 | Nhóm chấm công: nhóm BioStar → báo cáo Excel kỳ 26→25 theo nhóm, email nháp (tự soạn ngày 26), gửi SMTP hoặc .eml; trang Cấu hình module chia 6 tab | Xong, chưa thử SMTP/Outlook thật |
+| 81 | Dọn dẹp: xoá file trong storage, chọn kết nối dùng chung, tự dọn Job chạy thử (14/30 ngày), khoá chống bấm đúp đề xuất mua, UI nhỏ | Xong |
 
 ## Đăng nhập
 
