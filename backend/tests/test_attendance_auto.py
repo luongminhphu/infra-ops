@@ -117,3 +117,23 @@ async def test_next_action_one_per_period(admin, client, configured, respx_mock,
         (await s.scalars(select(AttendanceDraft))).first().status = "draft"  # type: ignore[union-attr]
         await s.commit()
     assert await mine(client) == []
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_incomplete_read_is_error_not_draft(admin, configured, respx_mock, clean, monkeypatch) -> None:  # type: ignore[no-untyped-def]  # noqa: F811
+    from app.modules.lifecycle import attendance_drafts
+
+    real = attendance_drafts.build_report
+
+    async def partial(*a, **k):  # type: ignore[no-untyped-def]
+        rep = await real(*a, **k)
+        rep.errors.append("BioStar: không đọc được")
+        return rep
+
+    monkeypatch.setattr(attendance_drafts, "build_report", partial)
+    await setup(admin, respx_mock, "Alpha")
+    await run(vn(11, 27, 9))
+    (d,) = await drafts()
+    assert (d.status, d.attempts) == ("error", 1) and "Đọc thiếu nguồn" in d.status_detail
+    await run(vn(11, 27, 10))
+    assert (await drafts())[0].attempts == 2

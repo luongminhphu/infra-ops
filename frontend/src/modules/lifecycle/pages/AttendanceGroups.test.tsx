@@ -178,10 +178,31 @@ describe("AttendanceMailPage", () => {
     stub([draft({ status: "unknown" })], (url, init) =>
       init?.method === "POST" && url.endsWith("/mark-sent") ? json(draft({ status: "sent", sent_at: "2026-11-27T03:00:00Z", sent_via: "manual" })) : undefined);
     page();
-    expect(await screen.findByText(/Kiểm tra Hộp thư đã gửi/)).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Gửi qua SMTP" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(await screen.findByText(/Kiểm bản CC trong Hộp thư đến/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Đánh dấu đã gửi" }));
     await waitFor(() => expect(calls("POST")).toHaveLength(1));
     expect(String(calls("POST")[0]![0])).toBe("/api/lifecycle/attendance/drafts/d1/mark-sent");
+  });
+
+  it("resends an unknown draft only after the confirmation, with confirm_resend", async () => {
+    stub([draft({ status: "unknown" })], (url, init) =>
+      init?.method === "POST" && url.endsWith("/send") ? json(draft({ status: "sent", sent_at: "2026-11-27T03:00:00Z", sent_via: "smtp" })) : undefined);
+    page();
+    await userEvent.click(await screen.findByRole("button", { name: "Gửi lại qua SMTP" }));
+    const dlg = await screen.findByRole("dialog");
+    expect(within(dlg).getByText(/Chỉ gửi lại khi chắc chắn chưa ai nhận/)).toBeTruthy();
+    expect(calls("POST")).toHaveLength(0);
+    await userEvent.click(within(dlg).getByRole("button", { name: "Gửi lại" }));
+    await waitFor(() => expect(calls("POST")).toHaveLength(1));
+    expect(JSON.parse((calls("POST")[0]![1] as RequestInit).body as string)).toEqual({ confirm_resend: true });
+  });
+
+  it("explains sender_no_email", async () => {
+    stub([draft()], (url, init) =>
+      init?.method === "POST" && url.endsWith("/send") ? json({ error: { code: "sender_no_email", message: "x" } }, 400) : undefined);
+    page();
+    await userEvent.click(await screen.findByRole("button", { name: "Gửi qua SMTP" }));
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Gửi" }));
+    expect(await screen.findByText(/chưa có địa chỉ email hợp lệ/)).toBeTruthy();
   });
 });

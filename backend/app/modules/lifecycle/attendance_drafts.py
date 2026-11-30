@@ -62,6 +62,7 @@ async def _compose_one(
     members: dict[str, Any] | None,
     data: dict[str, Any],
     users_cache: dict[str, list[dict[str, Any]]] | None,
+    auto: bool = False,
 ) -> None:
     date_from, date_to = period_for_label(draft.period_end.year, draft.period_end.month)
     draft.group_name, draft.to, draft.cc = (
@@ -90,6 +91,8 @@ async def _compose_one(
         f"Thành viên theo nhóm BioStar ({', '.join(group.biostar_groups)}) tại {synced:%d/%m/%Y %H:%M}.",
         *(f"Không còn hoạt động trên BioStar: {m['employee_id']} – {m['name']}" for m in inactive),
     ]
+    if auto and report.errors:  # a source could not be read: a half report must not wait as a normal draft
+        raise AppError("Đọc thiếu nguồn dữ liệu: " + "; ".join(report.errors)[:400], code="read_incomplete")
     warnings = [*report.collisions, *report.errors]
     if inactive:
         warnings.append(f"{len(inactive)} người không còn hoạt động trên BioStar (xem sheet Ghi chú).")
@@ -201,7 +204,7 @@ async def compose(
         if auto:
             draft.attempts += 1
         try:
-            await _compose_one(session, actor, draft, g, settings, by_id.get(g.id), data, users_cache)
+            await _compose_one(session, actor, draft, g, settings, by_id.get(g.id), data, users_cache, auto)
         except AppError as exc:
             draft.status, draft.status_detail = "error", exc.message[:500]
         except Exception:

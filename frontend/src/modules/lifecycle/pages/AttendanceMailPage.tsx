@@ -23,6 +23,7 @@ const ACTION_ERRORS: Record<string, string> = {
   already_sending: "Email đang được gửi. Chờ vài giây rồi tải lại trang để xem kết quả; đừng bấm gửi lần nữa.",
   draft_not_sendable: "Bản nháp này không còn ở trạng thái gửi được (đã gửi, đã huỷ hoặc đã được soạn lại). Tải lại trang để xem trạng thái mới.",
   group_deleted: "Nhóm chấm công này đã bị xoá nên không gửi được.",
+  sender_no_email: "Tài khoản của bạn chưa có địa chỉ email hợp lệ (cần để người nhận trả lời và để bạn nhận bản CC). Dùng “Tải .eml” để gửi bằng Outlook.",
   draft_not_markable: "Bản nháp này không thể đánh dấu đã gửi ở trạng thái hiện tại. Tải lại trang để xem trạng thái mới.",
 };
 
@@ -96,7 +97,8 @@ function DraftForm({ draft: d, period }: { draft: AttendanceDraft; period: strin
   const dirty = subject !== d.subject || body !== (d.body ?? "");
   const subjectError = subject.trim() ? "" : "Nhập tiêu đề email.";
   const recipients = d.to.length + d.cc.length;
-  const sendable = !!d.id && d.has_file && d.to.length > 0 && !dirty && ["draft", "failed"].includes(d.status);
+  const sendable = !!d.id && d.has_file && d.to.length > 0 && !dirty && ["draft", "failed", "unknown"].includes(d.status);
+  const resend = d.status === "unknown";
   const fileName = d.filename ?? "";
 
   const save = useMutation({
@@ -105,7 +107,7 @@ function DraftForm({ draft: d, period }: { draft: AttendanceDraft; period: strin
     onError: fail,
   });
   const send = useMutation({
-    mutationFn: () => api<AttendanceDraft>(`${BASE}/${d.id}/send`, { method: "POST" }),
+    mutationFn: () => api<AttendanceDraft>(`${BASE}/${d.id}/send`, { method: "POST", ...(resend ? { json: { confirm_resend: true } } : {}) }),
     onMutate: () => setActionError(null),
     onSuccess: (r) => {
       done(r);
@@ -183,7 +185,7 @@ function DraftForm({ draft: d, period }: { draft: AttendanceDraft; period: strin
         {d.status === "unknown" && (
           <div role="alert" className="rounded-md border border-waiting bg-waiting-soft px-3 py-2 text-sm">
             <p className="font-medium">Không rõ email đã gửi chưa.</p>
-            <p className="text-pretty">Kiểm tra Hộp thư đã gửi của tài khoản gửi. Nếu email đã đi, bấm “Đánh dấu đã gửi”. Nếu chưa, gửi lại bằng Outlook (.eml) – app không tự gửi lại để tránh trùng.</p>
+            <p className="text-pretty">{d.status_detail || "Kiểm bản CC trong Hộp thư đến của bạn (hoặc hỏi người nhận) rồi bấm “Đánh dấu đã gửi”; chỉ gửi lại khi chắc chắn chưa nhận."}</p>
           </div>
         )}
         {(d.status === "failed" || d.status === "error") && (
@@ -258,7 +260,7 @@ function DraftForm({ draft: d, period }: { draft: AttendanceDraft; period: strin
           )}
           {d.status !== "sent" && d.status !== "cancelled" && (
             <Button onClick={() => setConfirm(true)} disabled={!sendable || send.isPending} loading={send.isPending}>
-              {!send.isPending && <Send className="size-4" aria-hidden="true" />}Gửi qua SMTP
+              {!send.isPending && <Send className="size-4" aria-hidden="true" />}{resend ? "Gửi lại qua SMTP" : "Gửi qua SMTP"}
             </Button>
           )}
           {(d.downloaded_at || d.status === "unknown") && d.status !== "sent" && (
@@ -270,7 +272,8 @@ function DraftForm({ draft: d, period }: { draft: AttendanceDraft; period: strin
         </div>
         {d.downloaded_at && d.status !== "sent" && <p className="text-sm text-muted">Đã tải .eml lúc {formatDateTime(d.downloaded_at)}. Sau khi gửi bằng Outlook, bấm “Đánh dấu đã gửi”.</p>}
       </form>
-      <ConfirmDialog open={confirm} onClose={() => setConfirm(false)} onConfirm={() => send.mutate()} title="Gửi email qua SMTP?" confirmLabel="Gửi" confirmVariant="primary">
+      <ConfirmDialog open={confirm} onClose={() => setConfirm(false)} onConfirm={() => send.mutate()} title={resend ? "Gửi lại email qua SMTP?" : "Gửi email qua SMTP?"} confirmLabel={resend ? "Gửi lại" : "Gửi"} confirmVariant="primary">
+        {resend && <span className="block font-medium">Chỉ gửi lại khi chắc chắn chưa ai nhận – nếu không người nhận sẽ nhận hai email.</span>}
         Gửi tới {d.to.length} người nhận{d.cc.length ? ` (CC ${d.cc.length})` : ""}{fileName ? `, kèm file ${fileName}` : ""}. Email đã gửi không thu hồi được.
       </ConfirmDialog>
       <ConfirmDialog open={confirmCancel} onClose={() => setConfirmCancel(false)} onConfirm={() => cancel.mutate()} title="Huỷ bản nháp?" confirmLabel="Huỷ bản nháp">

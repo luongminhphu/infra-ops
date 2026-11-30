@@ -7,7 +7,7 @@ import email
 import smtplib
 import time
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from email import policy
 from typing import Any, ClassVar
 
@@ -171,7 +171,11 @@ async def test_failed_can_retry_unknown_cannot(admin, env) -> None:  # type: ign
     did = await _draft()
     Fake.result = TimeoutError()
     j = (await admin.post(f"{D}/{did}/send")).json()
-    assert j["status"] == "unknown" and "Hộp thư đã gửi" in j["status_detail"]
+    assert (
+        j["status"] == "unknown"
+        and "Đánh dấu đã gửi" in j["status_detail"]
+        and "Hộp thư đến" in j["status_detail"]
+    )
     assert (await admin.post(f"{D}/{did}/send")).status_code == 409
     m = await admin.post(f"{D}/{did}/mark-sent")
     assert m.status_code == 200 and m.json()["status"] == "sent" and m.json()["sent_via"] == "manual"
@@ -222,3 +226,89 @@ async def test_viewer_forbidden(admin, client, env) -> None:  # type: ignore[no-
     await client.login("att-mail-viewer@test.local")
     for p in ("send", "eml", "mark-sent"):
         assert (await client.post(f"{D}/{did}/{p}")).status_code == 403
+
+
+async def test_stale_sending_becomes_unknown(admin, env) -> None:  # type: ignore[no-untyped-def]
+    await _group(admin, env)
+    fresh = await _draft(status="sending")
+    r = await admin.get(D, params={"period": "11/2026"})
+    assert r.json()[0]["status"] == "sending"  # just claimed: still in flight
+    async with get_sessionmaker()() as s:
+        await s.execute(update(AttendanceDraft).values(updated_at=datetime.now(UTC) - timedelta(minutes=11)))
+        await s.commit()
+    j = (await admin.get(D, params={"period": "11/2026"})).json()[0]
+    assert j["status"] == "unknown" and "Đánh dấu đã gửi" in j["status_detail"] and j["id"] == fresh
+    async with get_sessionmaker()() as s:
+        rows = (await s.scalars(select(AuditLog).where(AuditLog.target_id == fresh))).all()
+    assert any(a.action == "lifecycle.attendance_mail_sent" and a.result == "failure" for a in rows)
+    m = await admin.post(f"{D}/{fresh}/mark-sent")
+    assert m.status_code == 200 and m.json()["sent_via"] == "manual"
+
+
+async def test_unsent_draft_shows_current_recipients(admin, env) -> None:  # type: ignore[no-untyped-def]
+    await _group(admin, env, to=["new@x.vn"], cc=[])
+    await _draft()  # stored with old@x.vn
+    j = (await admin.get(D, params={"period": "11/2026"})).json()[0]
+    assert j["to"] == ["new@x.vn"] and j["cc"] == []
+    async with get_sessionmaker()() as s:
+        await s.execute(update(AttendanceDraft).values(status="sent"))
+        await s.commit()
+    assert (await admin.get(D, params={"period": "11/2026"})).json()[0]["to"] == ["old@x.vn"]
+
+
+async def test_sender_without_email_blocked(admin, env) -> None:  # type: ignore[no-untyped-def]
+    await _group(admin, env)
+    did = await _draft()
+    async with get_sessionmaker()() as s:
+        await s.execute(update(User).where(User.upn == ME).values(email="bad address"))
+        await s.commit()
+    try:
+        r = await admin.post(f"{D}/{did}/send")
+        assert r.status_code == 400 and r.json()["error"]["code"] == "sender_no_email"
+        assert (await _row(did)).status == "draft" and Fake.sent == []  # nothing claimed
+    finally:
+        async with get_sessionmaker()() as s:
+            await s.execute(update(User).where(User.upn == ME).values(email=ME))
+            await s.commit()
+
+
+async def test_settings_bad_profile_and_eml_no_recipients(admin, env) -> None:  # type: ignore[no-untyped-def]
+    r = await admin.put(S, json={"smtp_profile_id": str(uuid.uuid4())})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "bad_smtp_profile"
+    other = (
+        await admin.post(
+            "/api/core/connections",
+            json={"system_type": "sdp", "name": "Not smtp", "base_url": "https://sdp.test"},
+        )
+    ).json()
+    assert "id" in other, other
+    r = await admin.put(S, json={"smtp_profile_id": other["id"]})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "bad_smtp_profile"
+    await _group(admin, env, to=[])
+    did = await _draft()
+    r = await admin.post(f"{D}/{did}/eml")
+    assert r.status_code == 400 and r.json()["error"]["code"] == "no_recipients"
+
+
+async def test_mark_sent_deleted_group_returns_full_item(admin, env) -> None:  # type: ignore[no-untyped-def]
+    await _group(admin, env)
+    did = await _draft(status="unknown")
+    await admin.put(S, json={})  # group removed from the configuration
+    j = (await admin.post(f"{D}/{did}/mark-sent")).json()
+    assert j["status"] == "sent" and j["group_name"] == "Alpha" and j["sent_via"] == "manual" and j["to"]
+
+
+async def test_resend_unknown_needs_confirmation(admin, env) -> None:  # type: ignore[no-untyped-def]
+    await _group(admin, env)
+    did = await _draft(status="unknown")
+    assert (await admin.post(f"{D}/{did}/send")).status_code == 409
+    assert (await admin.post(f"{D}/{did}/send", json={"confirm_resend": False})).status_code == 409
+    r = await admin.post(f"{D}/{did}/send", json={"confirm_resend": True})
+    assert r.status_code == 200 and r.json()["status"] == "sent" and len(Fake.sent) == 1
+    async with get_sessionmaker()() as s:
+        row = await s.scalar(
+            select(AuditLog).where(
+                AuditLog.target_id == did, AuditLog.action == "lifecycle.attendance_mail_sending"
+            )
+        )
+    assert row is not None and row.after == {"resend": True}

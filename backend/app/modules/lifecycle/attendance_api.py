@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.audit.service import record
 from app.core.auth.deps import CurrentUser, current_user, require
 from app.core.branding.service import logo_bytes
+from app.core.connections.models import ConnectionProfile
 from app.core.connections.service import open_connection
 from app.core.connectors.base import Purpose
 from app.core.db import get_session
@@ -237,6 +238,15 @@ async def put_attendance_settings(
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     """Saved under its own key (audited by the core settings service); nothing is re-parsed."""
+    if pid := body.get("smtp_profile_id"):
+        try:
+            profile = await session.get(ConnectionProfile, uuid.UUID(str(pid)))
+        except ValueError:
+            profile = None
+        if profile is None or profile.system_type != "smtp":
+            raise AppError(
+                "Kết nối SMTP đã chọn không tồn tại hoặc không phải SMTP.", code="bad_smtp_profile"
+            )
     before = {g.id for g in (await attendance_groups.load(session)).groups}
     saved = await save_settings(
         session,
@@ -338,10 +348,12 @@ def draft_json(
         return {"id": None, "group_id": group.id, "group_name": group.name, "period": label, "status": "none",
                 "to": group.to, "cc": group.cc, "has_file": False, "warnings": [], "rejected": [],
                 "employee_count": 0, "missing_count": 0}  # fmt: skip
+    unsent = d.status not in ("sent", "sending", "unknown", "cancelled")  # shows what would be sent now
+    to, cc = (group.to, group.cc) if unsent else (d.to, d.cc)
     return {
         "id": str(d.id), "group_id": d.group_id, "group_name": group.name, "period": label, "status": d.status,
         "status_detail": d.status_detail, "employee_count": d.employee_count, "missing_count": d.missing_count,
-        "warnings": d.warnings, "to": d.to, "cc": d.cc, "subject": d.subject,
+        "warnings": d.warnings, "to": to, "cc": cc, "subject": d.subject,
         "body": d.body if can_send else None, "synced_at": d.synced_at, "created_at": d.created_at,
         "downloaded_at": d.downloaded_at, "sent_at": d.sent_at, "sent_via": d.sent_via,
         "rejected": d.rejected, "has_file": d.file_id is not None, "filename": d.filename,
@@ -352,6 +364,7 @@ def draft_json(
 async def drafts_for(session: AsyncSession, user: CurrentUser, label: str) -> list[dict[str, Any]]:
     """Every configured group with its draft for the period (or status ``none``)."""
     end = attendance_drafts.period_end_of(label)
+    await attendance_mail.expire_stale_sending(session)
     groups = (await attendance_groups.load(session)).groups
     rows = {
         d.group_id: d
@@ -520,14 +533,29 @@ async def draft_file(
 
 async def _item(session: AsyncSession, user: CurrentUser, d: AttendanceDraft) -> dict[str, Any]:
     items = await drafts_for(session, user, period_label(d.period_end))
-    return next((i for i in items if i["group_id"] == d.group_id), {"id": str(d.id), "status": d.status})
+    if item := next((i for i in items if i["group_id"] == d.group_id), None):
+        return item
+    # group removed from the configuration: still return the full item
+    ghost = attendance_groups.AttendanceGroup(
+        id=d.group_id, name=d.group_name, biostar_groups=["-"], to=d.to, cc=d.cc
+    )
+    names = await attendance_mail.names_by_upn(session, {d.sent_by} if d.sent_by else set())
+    return draft_json(d, ghost, period_label(d.period_end), user.has("lifecycle.attendance.send"), names)
+
+
+class SendIn(BaseModel):
+    confirm_resend: bool = False  # required to send again a draft whose result is unknown
 
 
 @router.post("/attendance/drafts/{draft_id}/send")
 async def send_draft(
-    draft_id: uuid.UUID, user: CurrentUser = Depends(send_perm), session: AsyncSession = Depends(get_session)
+    draft_id: uuid.UUID,
+    body: SendIn | None = None,
+    user: CurrentUser = Depends(send_perm),
+    session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
-    return await _item(session, user, await attendance_mail.send(session, user, draft_id))
+    sent = await attendance_mail.send(session, user, draft_id, bool(body and body.confirm_resend))
+    return await _item(session, user, sent)
 
 
 @router.post("/attendance/drafts/{draft_id}/eml")

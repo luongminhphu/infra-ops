@@ -8,14 +8,14 @@ To / Cc always come from the group's *current* configuration (the sender cannot 
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email import policy
 from email.message import EmailMessage
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.audit.service import record
+from app.core.audit.service import Actor, record
 from app.core.auth.deps import CurrentUser
 from app.core.auth.models import User
 from app.core.connections.service import open_connection
@@ -33,7 +33,34 @@ log = get_logger(__name__)
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 SENDABLE = {"draft", "failed"}
 MANUAL = {"draft", "failed", "unknown"}  # may be downloaded as .eml / marked as sent by hand
-UNKNOWN_DETAIL = "Không rõ thư đã được nhận chưa – kiểm Hộp thư đã gửi rồi bấm Đánh dấu đã gửi."
+UNKNOWN_DETAIL = (
+    "Không rõ thư đã được máy chủ nhận chưa. Kiểm bản CC trong Hộp thư đến của bạn (hoặc hỏi người nhận) "
+    "rồi bấm Đánh dấu đã gửi; chỉ gửi lại khi chắc chắn chưa nhận."
+)
+STALE_SENDING = timedelta(minutes=10)  # a worker killed mid-send leaves "sending" behind
+
+
+async def expire_stale_sending(session: AsyncSession) -> None:
+    """A draft stuck in ``sending`` (process died after the claim) becomes ``unknown``: a person decides."""
+    rows = (
+        await session.scalars(
+            select(AttendanceDraft)
+            .where(
+                AttendanceDraft.status == "sending",
+                AttendanceDraft.updated_at < datetime.now(UTC) - STALE_SENDING,
+            )
+            .with_for_update(skip_locked=True)
+        )
+    ).all()
+    for d in rows:
+        d.status, d.status_detail = "unknown", UNKNOWN_DETAIL
+        await record(
+            session, actor=Actor.system(), module_id=MODULE_ID, action="lifecycle.attendance_mail_sent",
+            system_type="smtp", result="failure", after={"status": "unknown", "error": "sending_expired"},
+            message=f"Nhóm {d.group_name}, kỳ {period_label(d.period_end)}: kẹt ở trạng thái đang gửi", **_target(d),
+        )  # fmt: skip
+    if rows:
+        await session.commit()
 
 
 async def _lock(session: AsyncSession, draft_id: uuid.UUID) -> AttendanceDraft:
@@ -55,11 +82,15 @@ def _target(d: AttendanceDraft) -> dict[str, str]:
     return {"target_type": "attendance_draft", "target_id": str(d.id), "target_label": d.group_name}
 
 
-async def send(session: AsyncSession, user: CurrentUser, draft_id: uuid.UUID) -> AttendanceDraft:
+async def send(
+    session: AsyncSession, user: CurrentUser, draft_id: uuid.UUID, confirm_resend: bool = False
+) -> AttendanceDraft:
+    await expire_stale_sending(session)
     d = await _lock(session, draft_id)
     if d.status == "sending":
         raise Conflict("Bản nháp đang được gửi.", code="already_sending")
-    if d.status not in SENDABLE or d.file_id is None:
+    resend = d.status == "unknown" and confirm_resend
+    if not (d.status in SENDABLE or resend) or d.file_id is None:
         raise Conflict(
             "Bản nháp này không gửi được (đã gửi, đã huỷ hoặc chưa có file).", code="draft_not_sendable"
         )
@@ -71,20 +102,27 @@ async def send(session: AsyncSession, user: CurrentUser, draft_id: uuid.UUID) ->
         raise AppError(
             "Chọn kết nối SMTP ở Cấu hình module › BioStar › Nhóm chấm công.", code="no_smtp_profile"
         )
+    u = await session.get(User, user.id)
+    me = (u.email if u else None) or (user.upn if "@" in user.upn else None)
+    if not me or not attendance_groups.EMAIL.match(me):
+        raise AppError(
+            "Tài khoản của bạn chưa có địa chỉ email hợp lệ (cần để người nhận trả lời và để bạn nhận bản CC). "
+            "Dùng “Tải .eml” để gửi bằng Outlook.",
+            code="sender_no_email",
+        )
     _, ctx = await open_connection(
         session, "smtp", Purpose.WRITE, profile_id=profile_id
     )  # nothing claimed yet
     _, data = await read_file(session, d.file_id)
-    u = await session.get(User, user.id)
-    me = (u.email if u else None) or (user.upn if "@" in user.upn else None)
     to, cc = list(d.to), list(d.cc)
-    if me and me.lower() not in {a.lower() for a in [*to, *cc]}:
+    if me.lower() not in {a.lower() for a in [*to, *cc]}:
         cc.append(me)  # the sender gets a copy (U10)
     subject, body, filename = d.subject, d.body, d.filename
     d.status, d.status_detail, d.sent_by = "sending", "", user.upn
     await record(
         session, actor=user.actor, module_id=MODULE_ID, action="lifecycle.attendance_mail_sending",
-        system_type="smtp", message=f"Nhóm {d.group_name}, kỳ {period_label(d.period_end)}", **_target(d),
+        system_type="smtp", after={"resend": True} if resend else None,
+        message=f"Nhóm {d.group_name}, kỳ {period_label(d.period_end)}", **_target(d),
     )  # fmt: skip
     await session.commit()  # claim: a second request now sees "sending"
 
@@ -137,10 +175,13 @@ def build_eml(d: AttendanceDraft, data: bytes) -> bytes:
 
 
 async def download_eml(session: AsyncSession, user: CurrentUser, draft_id: uuid.UUID) -> tuple[str, bytes]:
+    await expire_stale_sending(session)
     d = await _lock(session, draft_id)
     if d.status not in MANUAL or d.file_id is None:
         raise Conflict("Bản nháp này không tải .eml được.", code="draft_not_sendable")
     await _sync_recipients(session, d)
+    if not d.to:
+        raise AppError("Nhóm chưa có người nhận (To) – khai báo ở cấu hình nhóm.", code="no_recipients")
     _, data = await read_file(session, d.file_id)
     eml = build_eml(d, data)
     d.downloaded_at, d.downloaded_by = datetime.now(UTC), user.upn
@@ -154,12 +195,13 @@ async def download_eml(session: AsyncSession, user: CurrentUser, draft_id: uuid.
 
 
 async def mark_sent(session: AsyncSession, user: CurrentUser, draft_id: uuid.UUID) -> AttendanceDraft:
+    await expire_stale_sending(session)
     d = await _lock(session, draft_id)
     if d.status not in MANUAL or not (d.downloaded_at or d.status == "unknown"):
         raise Conflict(
             "Chỉ đánh dấu đã gửi sau khi tải .eml hoặc khi chưa rõ kết quả gửi.", code="draft_not_markable"
         )
-    d.sent_via = "eml" if d.downloaded_at else "manual"
+    d.sent_via = "manual" if d.status == "unknown" else "eml"
     d.status, d.status_detail, d.sent_at, d.sent_by = "sent", "", datetime.now(UTC), user.upn
     await record(
         session, actor=user.actor, module_id=MODULE_ID, action="lifecycle.attendance_mail_marked_sent",
