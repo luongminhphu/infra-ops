@@ -282,3 +282,44 @@ class AssetReturn(Base):
     from_user: Mapped[str | None] = mapped_column(String(256))
     source: Mapped[str] = mapped_column(String(16), nullable=False, default="sync")
     marked_by: Mapped[str] = mapped_column(String(320), nullable=False, default="system")
+
+
+class AttendanceDraft(UUIDPk, Base):
+    """Mail draft with the Excel of one attendance group for one pay period (one per group and period)."""
+
+    __tablename__ = "lifecycle_attendance_draft"
+    __table_args__ = (
+        UniqueConstraint("period_end", "group_id", name="uq_lifecycle_att_draft_period_group"),
+        Index("ix_lifecycle_att_draft_status", "status"),
+    )
+
+    period_end: Mapped[date] = mapped_column(Date, nullable=False)
+    group_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    group_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    to: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    cc: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    subject: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    body: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    file_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    filename: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    employee_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    missing_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    warnings: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # draft | sending | sent | failed | unknown | cancelled | error (sending/sent/failed/unknown: T-04b)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")
+    status_detail: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_by: Mapped[str] = mapped_column(String(320), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+    downloaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    downloaded_by: Mapped[str | None] = mapped_column(String(320))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_by: Mapped[str | None] = mapped_column(String(320))
+    sent_via: Mapped[str | None] = mapped_column(String(8))  # smtp | eml | manual
+    rejected: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
