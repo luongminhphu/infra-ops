@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import smtplib
 import ssl
+from collections.abc import Sequence
 from email.message import EmailMessage
 from typing import Any, Literal
 
@@ -114,7 +115,8 @@ def _open(ctx: ConnectionContext) -> smtplib.SMTP:
     return conn
 
 
-def _send_sync(ctx: ConnectionContext, msg: EmailMessage) -> None:
+def _send_sync(ctx: ConnectionContext, msg: EmailMessage) -> list[str]:
+    """Returns the recipients the server refused (empty = everyone accepted)."""
     try:
         conn = _open(ctx)
     except AppError:
@@ -122,7 +124,9 @@ def _send_sync(ctx: ConnectionContext, msg: EmailMessage) -> None:
     except Exception as exc:
         raise SmtpError(_code(exc)) from None  # nothing was handed over yet
     try:
-        conn.send_message(msg)
+        refused = conn.send_message(msg) or {}
+    except smtplib.SMTPNotSupportedError:  # e.g. a non-ASCII address without SMTPUTF8: refused before sending
+        raise SmtpError("smtp_invalid_message") from None
     except (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused):
         raise SmtpError("smtp_refused") from None
     except (smtplib.SMTPResponseException, ValueError):  # the server answered: definitely not accepted
@@ -134,19 +138,47 @@ def _send_sync(ctx: ConnectionContext, msg: EmailMessage) -> None:
             conn.quit()
         except Exception:
             conn.close()
+    return list(refused)
 
 
-async def send_mail(ctx: ConnectionContext, *, to: str, subject: str, text: str, html: str) -> None:
-    """Send one message; raises :class:`SmtpError` with a stable code only."""
+async def send_mail(
+    ctx: ConnectionContext,
+    *,
+    to: str | list[str],
+    subject: str,
+    text: str,
+    html: str | None = None,
+    cc: Sequence[str] = (),
+    reply_to: str | None = None,
+    attachments: Sequence[tuple[str, bytes, str]] = (),
+) -> list[str]:
+    """Send one message; returns refused addresses (partial refusal). Raises :class:`SmtpError` (code only).
+
+    ``attachments`` are ``(filename, data, "maintype/subtype")``.
+    """
     cfg: SmtpConfig = ctx.config  # type: ignore[assignment]
+    tos = [to] if isinstance(to, str) else list(to)
+    values = [cfg.from_address, subject, *tos, *cc, *([reply_to] if reply_to else [])]
+    if not tos or any("," in v for v in [*tos, *cc, *([reply_to] if reply_to else [])]):
+        raise SmtpError("smtp_invalid_message")  # one address per item: a comma would smuggle more recipients
+    if any("\r" in v or "\n" in v for v in values):
+        raise SmtpError("smtp_invalid_message")
     msg = EmailMessage()
     try:
-        msg["From"], msg["To"], msg["Subject"] = cfg.from_address, to, subject
+        msg["From"], msg["To"], msg["Subject"] = cfg.from_address, ", ".join(tos), subject
+        if cc:
+            msg["Cc"] = ", ".join(cc)
+        if reply_to:
+            msg["Reply-To"] = reply_to
         msg.set_content(text)
-        msg.add_alternative(html, subtype="html")
+        if html is not None:
+            msg.add_alternative(html, subtype="html")
+        for filename, data, mime in attachments:
+            maintype, _, subtype = mime.partition("/")
+            msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=filename)
     except ValueError:
         raise SmtpError("smtp_invalid_message") from None
-    await asyncio.to_thread(_send_sync, ctx, msg)
+    return await asyncio.to_thread(_send_sync, ctx, msg)
 
 
 def _probe(ctx: ConnectionContext) -> TestReport:

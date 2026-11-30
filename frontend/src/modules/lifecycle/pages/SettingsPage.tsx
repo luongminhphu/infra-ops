@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, errorDetails } from "@/core/api/client";
@@ -6,11 +7,13 @@ import { Button } from "@/core/ui/button";
 import { ErrorState, LoadingRows, PageHeader, Panel } from "@/core/ui/feedback";
 import { Field, Input, Select, Switch, Textarea } from "@/core/ui/field";
 import { HelpTip } from "@/core/ui/help-tip";
-import { ArrowDown, ArrowUp, Plus, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, CircleAlert, Plus, PowerOff, Trash2, X } from "lucide-react";
+import { Tabs } from "@/core/ui/tabs";
 import { DateInput } from "@/core/ui/date-input";
 import { announce } from "@/core/ui/live-region";
 import type { Kind } from "../api";
 import { KIND_LABEL } from "../labels";
+import { AttendanceGroupsPanel } from "./AttendanceGroupsPanel";
 import { AllocationMatrixEditor, TiersEditor, type DeviceTier, type Matrix } from "./AllocationMatrix";
 
 interface Values {
@@ -172,8 +175,54 @@ export function StockSitesPicker({ value, onChange }: { value: string[]; onChang
   );
 }
 
+const list = (text: string) => text.split(",").map((s) => s.trim()).filter(Boolean);
+
+type TabKey = "general" | "sdp" | "biostar" | "microsoft" | "devices" | "documents";
+
+/** Which settings each tab edits; drives the "unsaved changes" dots. Every key of Values appears exactly once. */
+const TAB_KEYS: Record<TabKey, (keyof Values)[]> = {
+  general: ["sdp_profile_id", "biostar_profile_id", "onboard_grace_days", "offboard_grace_days", "snapshot_retention_days", "auto_create_jobs", "dry_run_enabled"],
+  sdp: [
+    "rtr_requester_name", "rtr_lookback_days", "field_labels", "transfer_new_labels", "transfer_old_labels", "change_type_map",
+    "sdp_user_employee_id_field", "match_assets_by_name", "asset_product_types", "asset_state_in_use", "asset_state_in_store",
+    "asset_state_pending_disposal", "asset_state_disposed", "asset_state_inventory", "asset_state_in_repair", "asset_state_to_be_returned",
+    "asset_fa_code_field", "sdp_close_status", "sdp_closed_statuses", "sdp_cancelled_statuses", "sdp_add_note", "sdp_attach_path", "sdp_attach_field",
+  ],
+  biostar: ["biostar_sources", "biostar_excluded_groups", "biostar_user_group_id", "biostar_access_group_ids", "biostar_expiry_date", "biostar_offboard_action"],
+  microsoft: [
+    "microsoft_enabled", "exchange_profile_id", "ad_profile_id", "graph_profile_id", "upn_domain", "naming_order", "ad_base_ou", "ad_default_ou",
+    "ad_ou_map", "ad_group_base", "ad_ban_ou", "ad_retained_ou", "mailbox_retention_days", "usage_location", "remote_routing_domain",
+    "entra_wait_hours", "mailbox_wait_hours",
+  ],
+  devices: ["stock_sites", "allocation_standard", "allocation_matrix", "device_tiers", "allocation_past_days"],
+  documents: ["reviewer_name", "hr_review_to", "hr_review_cc"],
+};
+const TAB_LABEL: Record<TabKey, string> = {
+  general: "Chung",
+  sdp: "ServiceDesk Plus",
+  biostar: "BioStar",
+  microsoft: "Microsoft",
+  devices: "Thiết bị",
+  documents: "Biên bản & email HR",
+};
+const TAB_ORDER = Object.keys(TAB_LABEL) as TabKey[];
+
+/** One style for every sub-heading inside a panel (HelpTip optional). */
+function Sub({ title, help, helpTitle, className = "", children }: { title: string; help?: ReactNode; helpTitle?: string; className?: string; children: ReactNode }) {
+  return (
+    <section className={`mt-5 first:mt-0 ${className}`}>
+      <h3 className="mb-2 flex items-center gap-1 text-base font-semibold">
+        {title}
+        {help && <HelpTip title={helpTitle ?? title}>{help}</HelpTip>}
+      </h3>
+      {children}
+    </section>
+  );
+}
+
 export function SettingsPage() {
   const qc = useQueryClient();
+  const [params, setParams] = useSearchParams();
   const q = useQuery({ queryKey: ["lifecycle", "settings"], queryFn: () => api<SettingsResponse>("/api/lifecycle/settings") });
   const types = useQuery({
     queryKey: ["lifecycle", "change-types"],
@@ -194,16 +243,17 @@ export function SettingsPage() {
     enabled: loadGroups,
     retry: false,
   });
+  const load = (x: Values) => {
+    setV(x);
+    setProductTypes(x.asset_product_types.join(", "));
+    setClosedStatuses(x.sdp_closed_statuses.join(", "));
+    setCancelledStatuses(x.sdp_cancelled_statuses.join(", "));
+    setExcludedGroups(x.biostar_excluded_groups.join(", "));
+    setHrTo(x.hr_review_to.join(", "));
+    setHrCc(x.hr_review_cc.join(", "));
+  };
   useEffect(() => {
-    if (q.data) {
-      setV(q.data.values);
-      setProductTypes(q.data.values.asset_product_types.join(", "));
-      setClosedStatuses(q.data.values.sdp_closed_statuses.join(", "));
-      setCancelledStatuses(q.data.values.sdp_cancelled_statuses.join(", "));
-      setExcludedGroups(q.data.values.biostar_excluded_groups.join(", "));
-      setHrTo(q.data.values.hr_review_to.join(", "));
-      setHrCc(q.data.values.hr_review_cc.join(", "));
-    }
+    if (q.data) load(q.data.values);
   }, [q.data]);
 
   const save = useMutation({
@@ -222,30 +272,41 @@ export function SettingsPage() {
 
   if (q.isLoading || !v) return <>{q.isError ? <ErrorState error={q.error} onRetry={() => q.refetch()} /> : <LoadingRows rows={8} />}</>;
   const d = q.data!;
+  const tab: TabKey = TAB_ORDER.find((k) => k === params.get("tab")) ?? "general";
+  const goTab = (k: string) => {
+    const next = new URLSearchParams(params);
+    if (k === "general") next.delete("tab");
+    else next.set("tab", k);
+    setParams(next, { replace: true });
+  };
   const set = <K extends keyof Values>(key: K, value: Values[K]) => setV((cur) => (cur ? { ...cur, [key]: value } : cur));
   const num = (key: keyof Values) => (e: React.ChangeEvent<HTMLInputElement>) => set(key, Number(e.target.value) as never);
+  const finish = (x: Values): Values => ({ ...x, device_tiers: x.device_tiers.filter((t) => t.name.trim()).map((t) => ({ ...t, name: t.name.trim() })) });
+  const payload: Values = {
+    ...finish(v),
+    asset_product_types: list(productTypes),
+    sdp_closed_statuses: list(closedStatuses),
+    sdp_cancelled_statuses: list(cancelledStatuses),
+    biostar_excluded_groups: list(excludedGroups),
+    hr_review_to: list(hrTo),
+    hr_review_cc: list(hrCc),
+  };
+  const saved = finish(d.values);
+  const dirtyTabs = TAB_ORDER.filter((k) => TAB_KEYS[k].some((key) => JSON.stringify(payload[key]) !== JSON.stringify(saved[key])));
+  const dirty = dirtyTabs.length > 0;
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    const list = (text: string) => text.split(",").map((s) => s.trim()).filter(Boolean);
-    save.mutate({
-      ...v,
-      asset_product_types: list(productTypes),
-      sdp_closed_statuses: list(closedStatuses),
-      sdp_cancelled_statuses: list(cancelledStatuses),
-      biostar_excluded_groups: list(excludedGroups),
-      hr_review_to: list(hrTo),
-      hr_review_cc: list(hrCc),
-      device_tiers: v.device_tiers.filter((t) => t.name.trim()).map((t) => ({ ...t, name: t.name.trim() })),
-    });
+    save.mutate(payload);
   };
   const profileOptions = (type: string) => d.profiles.filter((p) => p.system_type === type);
+  const profileSelect = (value: string | null, onChange: (id: string | null) => void, type: string) => (
+    <Select value={value ?? ""} onChange={(e) => onChange(e.target.value || null)}>
+      <option value="">Tự động</option>
+      {profileOptions(type).map((p) => <option key={p.id} value={p.id}>{p.name}{p.enabled ? "" : " (đang tắt)"}</option>)}
+    </Select>
+  );
   const msProfile = (label: string, key: "exchange_profile_id" | "ad_profile_id" | "graph_profile_id", type: string) => (
-    <Field label={label}>
-      <Select value={v[key] ?? ""} onChange={(e) => set(key, e.target.value || null)}>
-        <option value="">Tự động</option>
-        {profileOptions(type).map((p) => <option key={p.id} value={p.id}>{p.name}{p.enabled ? "" : " (đang tắt)"}</option>)}
-      </Select>
-    </Field>
+    <Field label={label}>{profileSelect(v[key], (id) => set(key, id), type)}</Field>
   );
   const ouRules = v.ad_ou_map;
   const setRule = (i: number, patch: Partial<OuRule>) => set("ad_ou_map", ouRules.map((r, j) => (j === i ? { ...r, ...patch } : r)));
@@ -256,72 +317,272 @@ export function SettingsPage() {
     set("naming_order", next);
   };
   const unusedTokens = Object.keys(NAMING_LABEL).filter((t) => !v.naming_order.includes(t));
+  const transferDeclared = Object.keys(d.field_titles).filter((k) => (v.transfer_new_labels[k]?.length ?? 0) + (v.transfer_old_labels[k]?.length ?? 0) > 0).length;
 
-  return (
-    <>
-      <PageHeader
-        title="Cấu hình module Vòng đời nhân sự"
-        description="Cách infra-ops đọc request RTR, nối tài sản với nhân viên và phát hiện lệch. Thay đổi được ghi vào Nhật ký kiểm tra."
-      />
-      <form onSubmit={submit} noValidate className="space-y-4">
-        <Panel title="Kết nối sử dụng" description="Để trống để dùng kết nối Production đang bật đầu tiên của từng hệ thống.">
+  const general = (
+    <div className="space-y-4">
+      <Panel title="Kết nối sử dụng" description="Để trống để dùng kết nối Production đang bật đầu tiên của từng hệ thống.">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="ServiceDesk Plus">{profileSelect(v.sdp_profile_id, (id) => set("sdp_profile_id", id), "sdp")}</Field>
+          <Field
+            label="BioStar"
+            hint={
+              !v.biostar_profile_id && profileOptions("biostar").length > 1
+                ? "Có nhiều kết nối BioStar: nên chọn đích danh hệ thống chính (Job onboard/offboard tạo và khoá user ở đây)."
+                : "Hệ thống chính: Job onboard/offboard tạo và khoá user ở đây."
+            }
+          >
+            {profileSelect(v.biostar_profile_id, (id) => set("biostar_profile_id", id), "biostar")}
+          </Field>
+        </div>
+      </Panel>
+      <Panel title="Ngưỡng đối soát và lưu trữ">
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Field label="Onboard: cho phép trễ (ngày)" hint="Sau ngày hiệu lực bao lâu thì báo thiếu BioStar/tài sản.">
+            <Input type="number" min={0} max={60} value={v.onboard_grace_days} onChange={num("onboard_grace_days")} className="w-28" />
+          </Field>
+          <Field label="Offboard: cho phép trễ (ngày)" hint="Sau ngày nghỉ việc bao lâu thì báo còn quyền/tài sản.">
+            <Input type="number" min={0} max={60} value={v.offboard_grace_days} onChange={num("offboard_grace_days")} className="w-28" />
+          </Field>
+          <Field label="Giữ kết quả đối soát (ngày)" hint="Dữ liệu thô của SDP/BioStar chỉ giữ cho vài lần đồng bộ gần nhất.">
+            <Input type="number" min={7} max={730} value={v.snapshot_retention_days} onChange={num("snapshot_retention_days")} className="w-28" />
+          </Field>
+        </div>
+      </Panel>
+      <Panel title="Job onboard / offboard" description="Các bước ghi dữ liệu dùng credential Write của từng kết nối.">
+        <div className="space-y-4">
+          <Switch label="Tự tạo Job nháp sau mỗi lần đồng bộ" description="Mỗi request Nhân viên mới / Nghỉ việc có một Job nháp. Job nháp không thay đổi gì trên SDP hay BioStar." checked={v.auto_create_jobs} onChange={(x) => set("auto_create_jobs", x)} />
+          <div className="flex items-center gap-1">
+            <Switch label="Cho phép chạy thử" description="Manager / Supervisor chạy thử Job trên dữ liệu thật mà không ghi gì ra hệ thống." checked={v.dry_run_enabled} onChange={(x) => set("dry_run_enabled", x)} />
+            <HelpTip title="Chạy thử">
+              <span className="block">Chỉ bật sau khi mọi máy chủ (api, worker) đã cập nhật phiên bản có chạy thử. Trước khi hạ phiên bản: tắt, rồi huỷ hết lần chạy thử.</span>
+            </HelpTip>
+          </div>
+        </div>
+      </Panel>
+    </div>
+  );
+
+  const sdp = (
+    <div className="space-y-4">
+      <Panel title="Request RTR trên ServiceDesk Plus">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Tên người yêu cầu (requester)" hint="Request do hệ thống RTR tạo có requester này.">
+            <Input value={v.rtr_requester_name} onChange={(e) => set("rtr_requester_name", e.target.value)} />
+          </Field>
+          <Field label="Đọc request trong (ngày)" hint="Từ 7 đến 1095 ngày gần nhất.">
+            <Input type="number" min={7} max={1095} value={v.rtr_lookback_days} onChange={num("rtr_lookback_days")} className="w-32" />
+          </Field>
+        </div>
+        <Sub title="Nhãn trong nội dung request" className="mt-5">
+          <p className="mb-3 text-sm text-muted">Nội dung request có dạng “Nhãn: giá trị”. Đổi nhãn khi mẫu RTR thay đổi, không cần sửa code.</p>
+          <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
+            {Object.entries(d.field_titles).map(([key, title]) => (
+              <Field key={key} label={title}>
+                <Input value={v.field_labels[key] ?? d.default_labels[key] ?? ""} onChange={(e) => set("field_labels", { ...v.field_labels, [key]: e.target.value })} />
+              </Field>
+            ))}
+          </div>
+        </Sub>
+        <Sub
+          title="Nhãn riêng cho request Thuyên chuyển"
+          helpTitle="Nhãn thuyên chuyển"
+          help={<span className="block">Request thuyên chuyển có thể ghi giá trị mới và cũ dưới các nhãn khác nhau (vd. “Phòng ban mới”, “Phòng ban cũ”). Mỗi ô nhận nhiều nhãn, phân cách bằng dấu phẩy; để trống = dùng nhãn thường.</span>}
+        >
+          <details className="rounded-sm border border-line">
+            <summary className="cursor-pointer px-3 py-2 text-sm font-medium">Nhãn riêng cho Thuyên chuyển ({transferDeclared} đã khai)</summary>
+            <div className="overflow-x-auto border-t border-line" tabIndex={0} role="region" aria-label="Bảng nhãn thuyên chuyển, cuộn ngang khi hẹp">
+              <table className="w-full text-left text-sm">
+                <caption className="sr-only">Nhãn riêng cho request Thuyên chuyển</caption>
+                <thead className="text-muted">
+                  <tr>
+                    <th scope="col" className="px-3 py-1.5 font-semibold">Trường</th>
+                    <th scope="col" className="px-2 py-1.5 font-semibold">Nhãn giá trị mới</th>
+                    <th scope="col" className="px-2 py-1.5 font-semibold">Nhãn giá trị cũ</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {Object.entries(d.field_titles).map(([key, title]) => (
+                    <tr key={key} className="border-t border-line align-top">
+                      <th scope="row" className="px-3 py-1.5 font-medium">{title}</th>
+                      <td className="min-w-48 px-2 py-1.5">
+                        <ListInput aria-label={`${title} – nhãn giá trị mới`} value={v.transfer_new_labels[key] ?? []} separator="," onCommit={(x) => set("transfer_new_labels", { ...v.transfer_new_labels, [key]: x })} />
+                      </td>
+                      <td className="min-w-48 px-2 py-1.5">
+                        <ListInput aria-label={`${title} – nhãn giá trị cũ`} value={v.transfer_old_labels[key] ?? []} separator="," onCommit={(x) => set("transfer_old_labels", { ...v.transfer_old_labels, [key]: x })} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </Sub>
+      </Panel>
+
+      <Panel title="Loại biến động" description="Gán mỗi giá trị “Loại biến động” xuất hiện trong request với cách infra-ops xử lý.">
+        {types.data && types.data.length > 0 ? (
+          <table className="w-full text-left">
+            <caption className="sr-only">Mapping loại biến động</caption>
+            <thead className="text-sm text-muted">
+              <tr>
+                <th scope="col" className="py-1.5 font-semibold">Giá trị trong request</th>
+                <th scope="col" className="py-1.5 text-right font-semibold">Số request</th>
+                <th scope="col" className="py-1.5 pl-6 font-semibold">Xử lý là</th>
+              </tr>
+            </thead>
+            <tbody>
+              {types.data.map((t) => {
+                const current = v.change_type_map[t.raw] ?? "";
+                return (
+                  <tr key={t.raw} className="border-t border-line">
+                    <td className="py-1.5">{t.raw}</td>
+                    <td className="py-1.5 text-right tabular">{t.count}</td>
+                    <td className="py-1.5 pl-6">
+                      <Select
+                        aria-label={`Xử lý “${t.raw}” là`}
+                        value={current}
+                        onChange={(e) => {
+                          const map = { ...v.change_type_map };
+                          if (e.target.value) map[t.raw] = e.target.value as Kind;
+                          else delete map[t.raw];
+                          set("change_type_map", map);
+                        }}
+                        className="max-w-72"
+                      >
+                        <option value="">{t.kind && !t.explicit ? `Tự nhận diện: ${KIND_LABEL[t.kind]}` : "Chưa gán"}</option>
+                        {Object.entries(KIND_LABEL).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+                      </Select>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        ) : (
+          <p className="text-sm text-muted">Chưa có giá trị nào. Danh sách xuất hiện sau lần đồng bộ đầu tiên.</p>
+        )}
+      </Panel>
+
+      <Panel title="User và tài sản trên ServiceDesk Plus">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Trường Mã NV của user SDP" hint="Tên trường trong API, ví dụ employee_id hoặc udf_fields.udf_char1.">
+            <Input value={v.sdp_user_employee_id_field} onChange={(e) => set("sdp_user_employee_id_field", e.target.value)} className="font-mono" />
+          </Field>
+          <Field label="Loại tài sản cần đối soát" hint="Tên product type trên SDP, cách nhau bằng dấu phẩy. Để trống để lấy tất cả.">
+            <Input value={productTypes} onChange={(e) => setProductTypes(e.target.value)} />
+          </Field>
+          <Field label="Trạng thái “đang sử dụng”">
+            <Input value={v.asset_state_in_use} onChange={(e) => set("asset_state_in_use", e.target.value)} />
+          </Field>
+          <Field label="Trạng thái “trong kho”">
+            <Input value={v.asset_state_in_store} onChange={(e) => set("asset_state_in_store", e.target.value)} />
+          </Field>
+          <Field label="Trạng thái “chờ thanh lý”" hint="Tên trạng thái trên SDP cho máy chờ thanh lý, thường là Expired.">
+            <Input value={v.asset_state_pending_disposal} onChange={(e) => set("asset_state_pending_disposal", e.target.value)} />
+          </Field>
+          <Field label="Trạng thái “đã thanh lý”" hint="Thường là Disposed trên SDP.">
+            <Input value={v.asset_state_disposed} onChange={(e) => set("asset_state_disposed", e.target.value)} />
+          </Field>
+          <Field label="Trạng thái “mới nhập – chưa kiểm”" hint="Thường là Inventory. Hiện ở Kho thiết bị nhưng không được gợi ý cấp cho tới khi chuyển về “trong kho”.">
+            <Input value={v.asset_state_inventory} onChange={(e) => set("asset_state_inventory", e.target.value)} />
+          </Field>
+          <Field label="Trạng thái “đang sửa / bảo hành”" hint="Thường là In Repair. Không được gợi ý cấp; đang gán người thì đối soát không báo lệch.">
+            <Input value={v.asset_state_in_repair} onChange={(e) => set("asset_state_in_repair", e.target.value)} />
+          </Field>
+          <Field label="Trạng thái “chờ trả lại”" hint="Thường là To Be Returned – nhân viên còn giữ nhưng phải trả; đối soát không báo lệch.">
+            <Input value={v.asset_state_to_be_returned} onChange={(e) => set("asset_state_to_be_returned", e.target.value)} />
+          </Field>
+          <Field label="Trường SDP chứa Mã TSCĐ" hint="Khoá của trường tuỳ chỉnh trên tài sản SDP (vd. udf_char1) – dùng khi Kiểm kê để khớp với sổ Kế toán. Để trống nếu chưa có.">
+            <Input value={v.asset_fa_code_field} onChange={(e) => set("asset_fa_code_field", e.target.value.trim())} className="font-mono" />
+          </Field>
+        </div>
+        <div className="mt-4">
+          <Switch
+            label="Nối tài sản theo họ tên khi user SDP chưa có Mã NV"
+            description="Chỉ dùng khi họ tên khớp duy nhất một user. Kết quả được ghi chú “nối theo họ tên”."
+            checked={v.match_assets_by_name}
+            onChange={(x) => set("match_assets_by_name", x)}
+          />
+        </div>
+      </Panel>
+
+      <Panel title="Đóng request khi xong Job" description="Trạng thái và ghi chú ghi lại trên request SDP khi Job hoàn tất.">
+        <div className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="ServiceDesk Plus">
-              <Select value={v.sdp_profile_id ?? ""} onChange={(e) => set("sdp_profile_id", e.target.value || null)}>
-                <option value="">Tự động</option>
-                {profileOptions("sdp").map((p) => <option key={p.id} value={p.id}>{p.name}{p.enabled ? "" : " (đang tắt)"}</option>)}
-              </Select>
+            <Field label="Trạng thái request khi đóng Job" hint="Tên trạng thái trên SDP, ví dụ Resolved hoặc Closed.">
+              <Input value={v.sdp_close_status} onChange={(e) => set("sdp_close_status", e.target.value)} />
             </Field>
-            <Field
-              label="BioStar"
-              hint={
-                !v.biostar_profile_id && profileOptions("biostar").length > 1
-                  ? "Có nhiều kết nối BioStar: nên chọn đích danh hệ thống chính (Job onboard/offboard tạo và khoá user ở đây)."
-                  : "Hệ thống chính: Job onboard/offboard tạo và khoá user ở đây."
-              }
-            >
-              <Select value={v.biostar_profile_id ?? ""} onChange={(e) => set("biostar_profile_id", e.target.value || null)}>
-                <option value="">Tự động</option>
-                {profileOptions("biostar").map((p) => <option key={p.id} value={p.id}>{p.name}{p.enabled ? "" : " (đang tắt)"}</option>)}
-              </Select>
+            <Field label="Trạng thái được coi là đã huỷ" hint="Request ở các trạng thái này không còn quyết định loại onboard/offboard khi đối soát. Bỏ một trạng thái nếu đội IT dùng nó để đóng việc đã xử lý.">
+              <Input value={cancelledStatuses} onChange={(e) => setCancelledStatuses(e.target.value)} />
             </Field>
           </div>
-          <h3 className="mt-5 mb-1 flex items-center gap-1 text-base font-semibold">
-            BioStar đọc thêm (chỉ để đối soát)
-            <HelpTip title="BioStar đọc thêm">
-              <span className="block">Hệ thống BioStar khác (vd. máy cũ ở văn phòng) được đọc mỗi lần đồng bộ và gộp với hệ thống chính theo Mã NV. Job không ghi vào các hệ thống này.</span>
-              <span className="block">Mã NV được so theo 5 số cuối trên mọi BioStar và SDP (vd. user 100008 → Mã NV 000008); Mã NV và họ tên lấy theo SDP.</span>
-              <span className="block">Một người có user ở cả hai hệ thống: user đang hoạt động được ưu tiên để không bỏ sót người đã nghỉ còn quyền ra vào.</span>
-            </HelpTip>
-          </h3>
-          <p className="mb-3 text-sm text-muted">Mã NV so theo 5 số cuối với SDP (vd. 100008 → 000008); Mã NV và họ tên lấy theo SDP.</p>
-          <ul className="space-y-3">
-            {v.biostar_sources.map((src, k) => {
-              const upd = (patch: Partial<BioStarSource>) => set("biostar_sources", v.biostar_sources.map((x, j) => (j === k ? { ...x, ...patch } : x)));
-              return (
-                <li key={k} className="grid items-end gap-3 rounded-sm border border-line p-3 sm:grid-cols-[1fr_auto]">
-                  <Field label="Kết nối BioStar">
-                    <Select value={src.profile_id} onChange={(e) => upd({ profile_id: e.target.value })}>
-                      {profileOptions("biostar").map((p) => <option key={p.id} value={p.id}>{p.name}{p.enabled ? "" : " (đang tắt)"}</option>)}
-                    </Select>
-                  </Field>
-                  <Button size="icon" variant="ghost" aria-label="Bỏ hệ thống BioStar này" onClick={() => set("biostar_sources", v.biostar_sources.filter((_, j) => j !== k))}>
-                    <Trash2 className="size-4" aria-hidden="true" />
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
-          <Button
-            className="mt-3"
-            disabled={profileOptions("biostar").length === 0 || v.biostar_sources.length >= 5}
-            onClick={() => {
-              const other = profileOptions("biostar").find((p) => p.id !== v.biostar_profile_id) ?? profileOptions("biostar")[0]!;
-              set("biostar_sources", [...v.biostar_sources, { profile_id: other.id }]);
-            }}
-          >
-            <Plus className="size-4" aria-hidden="true" />Thêm hệ thống BioStar
-          </Button>
+          <div>
+            <div className="mb-1 flex items-center gap-1 text-sm font-medium">
+              <label htmlFor="closed-statuses">Trạng thái được coi là đã đóng</label>
+              <HelpTip title="Trạng thái đã đóng">
+                <span className="block">Luôn được coi là đã đóng: Closed, Resolved, Completed, Đã đóng, Đã xử lý, Đã xong, Hoàn tất, Đã hoàn tất, Hoàn thành, Đã hoàn thành.</span>
+                <span className="block">Thêm tên khác đúng như SDP hiển thị, cách nhau dấu phẩy, không phân biệt hoa thường / dấu.</span>
+                <span className="block">Request ở các trạng thái này: không tạo Job nháp, Job nháp có sẵn tự huỷ khi đồng bộ, Job đang chạy dừng ở bước kiểm tra request.</span>
+              </HelpTip>
+            </div>
+            <Input id="closed-statuses" value={closedStatuses} onChange={(e) => setClosedStatuses(e.target.value)} />
+          </div>
+          <Switch label="Thêm ghi chú tóm tắt vào request khi đóng" checked={v.sdp_add_note} onChange={(x) => set("sdp_add_note", x)} />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Đường dẫn API đính kèm file" hint="{request_id} được thay bằng ID request. Kiểm tra với bản SDP đang dùng.">
+              <Input value={v.sdp_attach_path} onChange={(e) => set("sdp_attach_path", e.target.value)} className="font-mono" />
+            </Field>
+            <Field label="Tên field file">
+              <Input value={v.sdp_attach_field} onChange={(e) => set("sdp_attach_field", e.target.value)} className="font-mono" />
+            </Field>
+          </div>
+        </div>
+      </Panel>
+    </div>
+  );
+
+  const biostar = (
+    <div className="space-y-4">
+      <Panel title="BioStar đọc thêm (chỉ để đối soát)" description="Mã NV so theo 5 số cuối với SDP (vd. 100008 → 000008); Mã NV và họ tên lấy theo SDP.">
+        <div className="mb-3 flex items-center gap-1 text-sm text-muted">
+          Cách các hệ thống được gộp
+          <HelpTip title="BioStar đọc thêm">
+            <span className="block">Hệ thống BioStar khác (vd. máy cũ ở văn phòng) được đọc mỗi lần đồng bộ và gộp với hệ thống chính theo Mã NV. Job không ghi vào các hệ thống này.</span>
+            <span className="block">Một người có user ở cả hai hệ thống: user đang hoạt động được ưu tiên để không bỏ sót người đã nghỉ còn quyền ra vào.</span>
+          </HelpTip>
+        </div>
+        <ul className="space-y-3">
+          {v.biostar_sources.map((src, k) => {
+            const upd = (patch: Partial<BioStarSource>) => set("biostar_sources", v.biostar_sources.map((x, j) => (j === k ? { ...x, ...patch } : x)));
+            return (
+              <li key={k} className="grid items-end gap-3 rounded-sm border border-line p-3 sm:grid-cols-[1fr_auto]">
+                <Field label="Kết nối BioStar">
+                  <Select value={src.profile_id} onChange={(e) => upd({ profile_id: e.target.value })}>
+                    {profileOptions("biostar").map((p) => <option key={p.id} value={p.id}>{p.name}{p.enabled ? "" : " (đang tắt)"}</option>)}
+                  </Select>
+                </Field>
+                <Button size="icon" variant="ghost" aria-label="Bỏ hệ thống BioStar này" onClick={() => set("biostar_sources", v.biostar_sources.filter((_, j) => j !== k))}>
+                  <Trash2 className="size-4" aria-hidden="true" />
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+        <Button
+          className="mt-3"
+          disabled={profileOptions("biostar").length === 0 || v.biostar_sources.length >= 5}
+          onClick={() => {
+            const other = profileOptions("biostar").find((p) => p.id !== v.biostar_profile_id) ?? profileOptions("biostar")[0]!;
+            set("biostar_sources", [...v.biostar_sources, { profile_id: other.id }]);
+          }}
+        >
+          <Plus className="size-4" aria-hidden="true" />Thêm hệ thống BioStar
+        </Button>
+      </Panel>
+
+      <div className="grid items-start gap-4 xl:grid-cols-2">
+        <Panel title="Nhóm loại trừ khỏi đối soát">
           <GroupPicker
             id="excluded-groups"
             label="Nhóm loại trừ khỏi đối soát"
@@ -329,418 +590,311 @@ export function SettingsPage() {
             placeholder="0.NGHIVIEC"
             value={excludedGroups}
             onChange={setExcludedGroups}
-            className="mt-5"
           />
         </Panel>
+        {/* Saved on its own (separate settings key): Enter in its fields must not submit the page form. */}
+        <div onKeyDown={(e) => { if (e.key === "Enter" && e.target instanceof HTMLInputElement) e.preventDefault(); }}>
+          <AttendanceGroupsPanel smtpProfiles={profileOptions("smtp")} />
+        </div>
+      </div>
 
-        <Panel
-          title={
-            <span className="inline-flex items-center gap-1">
-              Tích hợp Microsoft (AD · Exchange · M365)
-              <HelpTip title="Tích hợp Microsoft">
-                <span className="block">Tắt: các bước AD/mailbox/license trong Job tự bỏ qua. Job nháp tạo trước khi bật vẫn chạy luồng cũ.</span>
-              </HelpTip>
-            </span>
-          }
-          description="Tài khoản AD, mailbox Exchange và license Microsoft 365 cho Job onboard / offboard. License và Office tools sửa theo từng cấp bậc trong ma trận bên dưới."
-        >
-          <Switch label="Bật tích hợp Microsoft" checked={v.microsoft_enabled} onChange={(x) => set("microsoft_enabled", x)} />
-          <div className="mt-4 flex items-center gap-1">
-            <Switch label="Cho phép chạy thử" description="Manager / Supervisor chạy thử Job trên dữ liệu thật mà không ghi gì ra hệ thống." checked={v.dry_run_enabled} onChange={(x) => set("dry_run_enabled", x)} />
-            <HelpTip title="Chạy thử">
-              <span className="block">Chỉ bật sau khi mọi máy chủ (api, worker) đã cập nhật phiên bản có chạy thử. Trước khi hạ phiên bản: tắt, rồi huỷ hết lần chạy thử.</span>
-            </HelpTip>
-          </div>
-          <div className="mt-4 grid gap-4 sm:grid-cols-3">
-            {msProfile("Kết nối Exchange", "exchange_profile_id", "exchange")}
-            {msProfile("Kết nối Active Directory", "ad_profile_id", "active_directory")}
-            {msProfile("Kết nối Microsoft Graph", "graph_profile_id", "msgraph")}
-          </div>
-          <div className="mt-4 grid gap-4 sm:grid-cols-2">
-            <Field label="Tên miền UPN" hint="Phần sau @ của email / UPN, vd. congty.com.vn.">
-              <Input value={v.upn_domain} onChange={(e) => set("upn_domain", e.target.value.trim())} placeholder="congty.com.vn" />
-            </Field>
-            <Field label="Tên miền remote routing" hint="Để trống: chính sách Exchange quyết định.">
-              <Input value={v.remote_routing_domain} onChange={(e) => set("remote_routing_domain", e.target.value.trim())} placeholder="congty.mail.onmicrosoft.com" />
-            </Field>
-            <Field label="Usage location" hint="Mã quốc gia 2 chữ cái, vd. VN. Bắt buộc để gán license.">
-              <Input value={v.usage_location} maxLength={2} onChange={(e) => set("usage_location", e.target.value.toUpperCase())} className="w-24" />
-            </Field>
-          </div>
-          <div className="mt-4 grid gap-4 sm:grid-cols-2">
-            <Field label="Chờ đồng bộ Entra (giờ)" hint="Từ 1 đến 72 giờ.">
-              <Input type="number" min={1} max={72} value={v.entra_wait_hours} onChange={num("entra_wait_hours")} className="w-28" />
-            </Field>
-            <Field label="Chờ mailbox (giờ)" hint="Từ 1 đến 72 giờ.">
-              <Input type="number" min={1} max={72} value={v.mailbox_wait_hours} onChange={num("mailbox_wait_hours")} className="w-28" />
-            </Field>
-          </div>
-
-          <h3 className="mt-5 mb-1 flex items-center gap-1 text-base font-semibold">
-            Thứ tự đặt tên đăng nhập
-            <HelpTip title="Thứ tự đặt tên">
-              <span className="block">Thử lần lượt từ trên xuống; tên đã có người dùng thì thử kiểu kế tiếp. Ví dụ cho “Nguyễn Thanh Bình”: binh.nt, binh.nt2, binh.nguyen, binh.nguyenthanh, binh.nt3.</span>
-            </HelpTip>
-          </h3>
-          <ol className="space-y-1.5" aria-label="Thứ tự đặt tên">
-            {v.naming_order.map((t, i) => (
-              <li key={t} className="flex items-center gap-2 rounded-sm border border-line px-3 py-1.5 text-sm">
-                <span className="tabular text-muted">{i + 1}.</span>
-                <span className="mr-auto">{NAMING_LABEL[t] ?? t}</span>
-                <Button size="icon" variant="ghost" aria-label={`Đưa “${NAMING_LABEL[t] ?? t}” lên`} disabled={i === 0} onClick={() => moveToken(i, i - 1)}><ArrowUp className="size-4" aria-hidden="true" /></Button>
-                <Button size="icon" variant="ghost" aria-label={`Đưa “${NAMING_LABEL[t] ?? t}” xuống`} disabled={i === v.naming_order.length - 1} onClick={() => moveToken(i, i + 1)}><ArrowDown className="size-4" aria-hidden="true" /></Button>
-                <Button size="icon" variant="ghost" aria-label={`Bỏ “${NAMING_LABEL[t] ?? t}”`} onClick={() => set("naming_order", v.naming_order.filter((x) => x !== t))}><Trash2 className="size-4" aria-hidden="true" /></Button>
-              </li>
-            ))}
-          </ol>
-          {unusedTokens.length > 0 && (
-            <div className="mt-2 flex flex-wrap gap-2">
-              {unusedTokens.map((t) => (
-                <Button key={t} size="sm" onClick={() => set("naming_order", [...v.naming_order, t])}><Plus className="size-4" aria-hidden="true" />{NAMING_LABEL[t]}</Button>
+      <Panel title="Mặc định cho Job" description="Dùng cho các bước BioStar của Job onboard / offboard.">
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <Button size="sm" onClick={() => setLoadGroups(true)} loading={groups.isFetching}>Tải danh sách nhóm từ BioStar</Button>
+          {groups.isError && <span className="text-sm text-failed">{(groups.error as Error).message}</span>}
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Nhóm người dùng cho nhân viên mới">
+            {groups.data ? (
+              <Select value={v.biostar_user_group_id} onChange={(e) => set("biostar_user_group_id", e.target.value)}>
+                {groups.data.user_groups.map((g) => <option key={g.id} value={g.id}>{g.name} (ID {g.id})</option>)}
+              </Select>
+            ) : (
+              <Input value={v.biostar_user_group_id} onChange={(e) => set("biostar_user_group_id", e.target.value)} className="font-mono" />
+            )}
+          </Field>
+          <Field label="Hiệu lực user tới ngày">
+            <DateInput value={v.biostar_expiry_date} onChange={(x) => x && set("biostar_expiry_date", x)} />
+          </Field>
+        </div>
+        <fieldset className="mt-4">
+          <legend className="mb-1 text-sm font-medium">Nhóm quyền ra vào mặc định</legend>
+          {groups.data ? (
+            <div className="grid gap-1 sm:grid-cols-2">
+              {groups.data.access_groups.map((g) => (
+                <label key={g.id} className="flex cursor-pointer items-center gap-2 text-sm">
+                  <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={v.biostar_access_group_ids.includes(g.id)}
+                    onChange={(e) => set("biostar_access_group_ids", e.target.checked ? [...v.biostar_access_group_ids, g.id] : v.biostar_access_group_ids.filter((x) => x !== g.id))} />
+                  {g.name} <span className="text-muted">(ID {g.id})</span>
+                </label>
               ))}
             </div>
-          )}
-
-          <h3 className="mt-5 mb-1 text-base font-semibold">Active Directory OU</h3>
-          <div className="grid gap-4 sm:grid-cols-3">
-            <Field label="Base OU" hint="User ngoài OU này không bao giờ bị đụng tới. Vd. OU=Users,DC=corp,DC=local.">
-              <Input value={v.ad_base_ou} onChange={(e) => set("ad_base_ou", e.target.value)} className="font-mono" />
-            </Field>
-            <Field label="OU mặc định" hint="Dùng khi không có dòng ánh xạ nào khớp.">
-              <Input value={v.ad_default_ou} onChange={(e) => set("ad_default_ou", e.target.value)} className="font-mono" />
-            </Field>
-            <Field label="OU Ban_Users" hint="Nơi chuyển user nghỉ việc.">
-              <Input value={v.ad_ban_ou} onChange={(e) => set("ad_ban_ou", e.target.value)} className="font-mono" />
-            </Field>
-          </div>
-          <h3 className="mt-5 mb-1 flex items-center gap-1 text-base font-semibold">
-            Giữ mailbox khi nghỉ việc
-            <HelpTip title="OU giữ mailbox">
-              <span className="block">OU này phải nằm trong phạm vi Entra Connect sync để giữ mailbox.</span>
-              <span className="block">Khi quản lý yêu cầu giữ mailbox, tài khoản được chuyển vào OU này; hết hạn giữ, một Job riêng chuyển tiếp vào Ban_Users (Entra xoá user, mailbox và license, khôi phục được trong 30 ngày).</span>
-            </HelpTip>
-          </h3>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="OU giữ mailbox" hint="Nằm trong Base OU, khác OU Ban_Users.">
-              <Input value={v.ad_retained_ou} onChange={(e) => set("ad_retained_ou", e.target.value)} className="font-mono" />
-            </Field>
-            <Field label="Số ngày giữ mailbox" hint="Từ 1 đến 3650 ngày.">
-              <Input type="number" min={1} max={3650} value={v.mailbox_retention_days} onChange={num("mailbox_retention_days")} className="w-28" />
-            </Field>
-          </div>
-          <h3 className="mt-5 mb-1 flex items-center gap-1 text-base font-semibold">
-            Ánh xạ OU theo tổ chức
-            <HelpTip title="Ánh xạ OU">
-              <span className="block">Dòng khớp cụ thể nhất (có nhiều ô khớp nhất) thắng. Ô để trống khớp mọi giá trị.</span>
-            </HelpTip>
-          </h3>
-          <ul className="space-y-3">
-            {ouRules.map((r, i) => (
-              <li key={i} className="grid items-start gap-2 rounded-sm border border-line p-3 sm:grid-cols-[1fr_1fr_1fr_2fr_auto]">
-                <Field label="Khối"><Input value={r.division} onChange={(e) => setRule(i, { division: e.target.value })} /></Field>
-                <Field label="Phòng"><Input value={r.department} onChange={(e) => setRule(i, { department: e.target.value })} /></Field>
-                <Field label="Bộ phận"><Input value={r.unit} onChange={(e) => setRule(i, { unit: e.target.value })} /></Field>
-                <Field label="OU DN" hint="Để trống nếu dòng chỉ khai nhóm."><Input value={r.ou} onChange={(e) => setRule(i, { ou: e.target.value })} className="font-mono" placeholder="OU=Kinh doanh,DC=corp,DC=local" /></Field>
-                <Button size="icon" variant="ghost" className="mt-6" aria-label={`Bỏ dòng ánh xạ OU ${i + 1}`} onClick={() => set("ad_ou_map", ouRules.filter((_, j) => j !== i))}>
-                  <Trash2 className="size-4" aria-hidden="true" />
-                </Button>
-                <div className="grid gap-2 sm:col-span-full sm:grid-cols-2">
-                  <Field label="Nhóm AD (mỗi DN một dòng)" hint="Thuyên chuyển thêm nhóm của phòng ban mới và gỡ nhóm của phòng ban cũ.">
-                    <ListInput value={r.groups} separator={"\n"} onCommit={(x) => setRule(i, { groups: x })} className="font-mono" />
-                  </Field>
-                  <Field label="Nhóm quyền ra vào BioStar (ID, phân cách bằng dấu phẩy)" hint="Áp dụng cho onboard và thuyên chuyển.">
-                    <ListInput value={r.biostar_access_group_ids} separator="," onCommit={(x) => setRule(i, { biostar_access_group_ids: x })} className="font-mono" />
-                  </Field>
-                </div>
-              </li>
-            ))}
-          </ul>
-          <Field label="OU chứa nhóm AD" hint="Nhóm khai trong quy tắc phải nằm trong OU này (để trống = không kiểm tra)." className="mt-3 max-w-xl">
-            <Input value={v.ad_group_base} onChange={(e) => set("ad_group_base", e.target.value)} className="font-mono" placeholder="OU=Groups,DC=corp,DC=local" />
-          </Field>
-          <Button className="mt-3" disabled={ouRules.length >= 200} onClick={() => set("ad_ou_map", [...ouRules, { division: "", department: "", unit: "", ou: "", groups: [], biostar_access_group_ids: [] }])}>
-            <Plus className="size-4" aria-hidden="true" />Thêm dòng ánh xạ
-          </Button>
-        </Panel>
-
-        <Panel title="Request RTR trên ServiceDesk Plus">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Tên người yêu cầu (requester)" hint="Request do hệ thống RTR tạo có requester này.">
-              <Input value={v.rtr_requester_name} onChange={(e) => set("rtr_requester_name", e.target.value)} />
-            </Field>
-            <Field label="Đọc request trong (ngày)" hint="Từ 7 đến 1095 ngày gần nhất.">
-              <Input type="number" min={7} max={1095} value={v.rtr_lookback_days} onChange={num("rtr_lookback_days")} className="w-32" />
-            </Field>
-          </div>
-          <h3 className="mt-5 mb-1 text-base font-semibold">Nhãn trong nội dung request</h3>
-          <p className="mb-3 text-sm text-muted">Nội dung request có dạng “Nhãn: giá trị”. Đổi nhãn khi mẫu RTR thay đổi, không cần sửa code.</p>
-          <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
-            {Object.entries(d.field_titles).map(([key, title]) => (
-              <Field key={key} label={title}>
-                <Input
-                  value={v.field_labels[key] ?? d.default_labels[key] ?? ""}
-                  onChange={(e) => set("field_labels", { ...v.field_labels, [key]: e.target.value })}
-                />
-              </Field>
-            ))}
-          </div>
-          <h3 className="mt-5 mb-1 flex items-center gap-1 text-base font-semibold">
-            Nhãn riêng cho request Thuyên chuyển
-            <HelpTip title="Nhãn thuyên chuyển">
-              <span className="block">Request thuyên chuyển có thể ghi giá trị mới và cũ dưới các nhãn khác nhau (vd. “Phòng ban mới”, “Phòng ban cũ”). Mỗi ô nhận nhiều nhãn, phân cách bằng dấu phẩy; để trống = dùng nhãn thường.</span>
-            </HelpTip>
-          </h3>
-          <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
-            {Object.entries(d.field_titles).map(([key, title]) => (
-              <div key={key} className="grid gap-2 rounded-sm border border-line p-2">
-                <Field label={`${title} – nhãn giá trị mới`}>
-                  <ListInput value={v.transfer_new_labels[key] ?? []} separator="," onCommit={(x) => set("transfer_new_labels", { ...v.transfer_new_labels, [key]: x })} />
-                </Field>
-                <Field label={`${title} – nhãn giá trị cũ`}>
-                  <ListInput value={v.transfer_old_labels[key] ?? []} separator="," onCommit={(x) => set("transfer_old_labels", { ...v.transfer_old_labels, [key]: x })} />
-                </Field>
-              </div>
-            ))}
-          </div>
-        </Panel>
-
-        <Panel title="Loại biến động" description="Gán mỗi giá trị “Loại biến động” xuất hiện trong request với cách infra-ops xử lý.">
-          {types.data && types.data.length > 0 ? (
-            <table className="w-full text-left">
-              <caption className="sr-only">Mapping loại biến động</caption>
-              <thead className="text-sm text-muted">
-                <tr>
-                  <th scope="col" className="py-1.5 font-semibold">Giá trị trong request</th>
-                  <th scope="col" className="py-1.5 text-right font-semibold">Số request</th>
-                  <th scope="col" className="py-1.5 pl-6 font-semibold">Xử lý là</th>
-                </tr>
-              </thead>
-              <tbody>
-                {types.data.map((t) => {
-                  const current = v.change_type_map[t.raw] ?? "";
-                  return (
-                    <tr key={t.raw} className="border-t border-line">
-                      <td className="py-1.5">{t.raw}</td>
-                      <td className="py-1.5 text-right tabular">{t.count}</td>
-                      <td className="py-1.5 pl-6">
-                        <Select
-                          aria-label={`Xử lý “${t.raw}” là`}
-                          value={current}
-                          onChange={(e) => {
-                            const map = { ...v.change_type_map };
-                            if (e.target.value) map[t.raw] = e.target.value as Kind;
-                            else delete map[t.raw];
-                            set("change_type_map", map);
-                          }}
-                          className="max-w-72"
-                        >
-                          <option value="">{t.kind && !t.explicit ? `Tự nhận diện: ${KIND_LABEL[t.kind]}` : "Chưa gán"}</option>
-                          {Object.entries(KIND_LABEL).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
-                        </Select>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
           ) : (
-            <p className="text-sm text-muted">Chưa có giá trị nào. Danh sách xuất hiện sau lần đồng bộ đầu tiên.</p>
+            <p className="text-sm text-muted">Đang chọn ID: {v.biostar_access_group_ids.join(", ") || "chưa có"}. Tải danh sách từ BioStar để chọn.</p>
           )}
-        </Panel>
+        </fieldset>
+        <Field label="Khi offboard" className="mt-4 max-w-sm">
+          <Select value={v.biostar_offboard_action} onChange={(e) => set("biostar_offboard_action", e.target.value as "disable" | "delete")}>
+            <option value="disable">Vô hiệu hoá user và gỡ nhóm quyền (giữ lịch sử)</option>
+            <option value="delete">Xoá user khỏi BioStar</option>
+          </Select>
+        </Field>
+      </Panel>
+    </div>
+  );
 
-        <Panel title="User và tài sản trên ServiceDesk Plus">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Trường Mã NV của user SDP" hint="Tên trường trong API, ví dụ employee_id hoặc udf_fields.udf_char1.">
-              <Input value={v.sdp_user_employee_id_field} onChange={(e) => set("sdp_user_employee_id_field", e.target.value)} className="font-mono" />
-            </Field>
-            <Field label="Loại tài sản cần đối soát" hint="Tên product type trên SDP, cách nhau bằng dấu phẩy. Để trống để lấy tất cả.">
-              <Input value={productTypes} onChange={(e) => setProductTypes(e.target.value)} />
-            </Field>
-            <Field label="Trạng thái “đang sử dụng”">
-              <Input value={v.asset_state_in_use} onChange={(e) => set("asset_state_in_use", e.target.value)} />
-            </Field>
-            <Field label="Trạng thái “trong kho”">
-              <Input value={v.asset_state_in_store} onChange={(e) => set("asset_state_in_store", e.target.value)} />
-            </Field>
-            <Field label="Trạng thái “chờ thanh lý”" hint="Tên trạng thái trên SDP cho máy chờ thanh lý, thường là Expired.">
-              <Input value={v.asset_state_pending_disposal} onChange={(e) => set("asset_state_pending_disposal", e.target.value)} />
-            </Field>
-            <Field label="Trạng thái “đã thanh lý”" hint="Thường là Disposed trên SDP.">
-              <Input value={v.asset_state_disposed} onChange={(e) => set("asset_state_disposed", e.target.value)} />
-            </Field>
-            <Field label="Trạng thái “mới nhập – chưa kiểm”" hint="Thường là Inventory. Hiện ở Kho thiết bị nhưng không được gợi ý cấp cho tới khi chuyển về “trong kho”.">
-              <Input value={v.asset_state_inventory} onChange={(e) => set("asset_state_inventory", e.target.value)} />
-            </Field>
-            <Field label="Trạng thái “đang sửa / bảo hành”" hint="Thường là In Repair. Không được gợi ý cấp; đang gán người thì đối soát không báo lệch.">
-              <Input value={v.asset_state_in_repair} onChange={(e) => set("asset_state_in_repair", e.target.value)} />
-            </Field>
-            <Field label="Trạng thái “chờ trả lại”" hint="Thường là To Be Returned – nhân viên còn giữ nhưng phải trả; đối soát không báo lệch.">
-              <Input value={v.asset_state_to_be_returned} onChange={(e) => set("asset_state_to_be_returned", e.target.value)} />
-            </Field>
-            <Field label="Trường SDP chứa Mã TSCĐ" hint="Khoá của trường tuỳ chỉnh trên tài sản SDP (vd. udf_char1) – dùng khi Kiểm kê để khớp với sổ Kế toán. Để trống nếu chưa có.">
-              <Input value={v.asset_fa_code_field} onChange={(e) => set("asset_fa_code_field", e.target.value.trim())} className="font-mono" />
-            </Field>
-          </div>
-          <div className="mt-4">
-            <Switch
-              label="Nối tài sản theo họ tên khi user SDP chưa có Mã NV"
-              description="Chỉ dùng khi họ tên khớp duy nhất một user. Kết quả được ghi chú “nối theo họ tên”."
-              checked={v.match_assets_by_name}
-              onChange={(x) => set("match_assets_by_name", x)}
-            />
-          </div>
-        </Panel>
-
-        <Panel title="Kho thiết bị theo site">
-          <StockSitesPicker value={v.stock_sites} onChange={(x) => set("stock_sites", x)} />
-        </Panel>
-
-        <Panel title="Ngưỡng đối soát và lưu trữ">
-          <div className="grid gap-4 sm:grid-cols-3">
-            <Field label="Onboard: cho phép trễ (ngày)" hint="Sau ngày hiệu lực bao lâu thì báo thiếu BioStar/tài sản.">
-              <Input type="number" min={0} max={60} value={v.onboard_grace_days} onChange={num("onboard_grace_days")} className="w-28" />
-            </Field>
-            <Field label="Offboard: cho phép trễ (ngày)" hint="Sau ngày nghỉ việc bao lâu thì báo còn quyền/tài sản.">
-              <Input type="number" min={0} max={60} value={v.offboard_grace_days} onChange={num("offboard_grace_days")} className="w-28" />
-            </Field>
-            <Field label="Giữ kết quả đối soát (ngày)" hint="Dữ liệu thô của SDP/BioStar chỉ giữ cho vài lần đồng bộ gần nhất.">
-              <Input type="number" min={7} max={730} value={v.snapshot_retention_days} onChange={num("snapshot_retention_days")} className="w-28" />
-            </Field>
-          </div>
-        </Panel>
-
-        <Panel title="Job onboard / offboard" description="Các bước ghi dữ liệu dùng credential Write của từng kết nối.">
-          <div className="space-y-4">
-            <Switch label="Tự tạo Job nháp sau mỗi lần đồng bộ" description="Mỗi request Nhân viên mới / Nghỉ việc có một Job nháp. Job nháp không thay đổi gì trên SDP hay BioStar." checked={v.auto_create_jobs} onChange={(x) => set("auto_create_jobs", x)} />
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Trạng thái request khi đóng Job" hint="Tên trạng thái trên SDP, ví dụ Resolved hoặc Closed.">
-                <Input value={v.sdp_close_status} onChange={(e) => set("sdp_close_status", e.target.value)} />
+  const microsoft = (
+    <div className="space-y-4">
+      <Panel
+        title={
+          <span className="inline-flex items-center gap-1">
+            Tích hợp Microsoft (AD · Exchange · M365)
+            <HelpTip title="Tích hợp Microsoft">
+              <span className="block">Tắt: các bước AD/mailbox/license trong Job tự bỏ qua. Job nháp tạo trước khi bật vẫn chạy luồng cũ.</span>
+            </HelpTip>
+          </span>
+        }
+        description="Tài khoản AD, mailbox Exchange và license Microsoft 365 cho Job onboard / offboard. License và Office tools sửa theo từng cấp bậc trong ma trận ở tab Thiết bị."
+      >
+        <Switch label="Bật tích hợp Microsoft" checked={v.microsoft_enabled} onChange={(x) => set("microsoft_enabled", x)} />
+        {!v.microsoft_enabled && (
+          <p className="mt-3 flex items-center gap-2 text-sm text-muted">
+            <PowerOff className="size-4 shrink-0" aria-hidden="true" />
+            Đang tắt: các bước AD/mailbox/license tự bỏ qua.
+          </p>
+        )}
+      </Panel>
+      {v.microsoft_enabled && (
+        <>
+          <Panel title="Kết nối và tên miền">
+            <div className="grid gap-4 sm:grid-cols-3">
+              {msProfile("Kết nối Exchange", "exchange_profile_id", "exchange")}
+              {msProfile("Kết nối Active Directory", "ad_profile_id", "active_directory")}
+              {msProfile("Kết nối Microsoft Graph", "graph_profile_id", "msgraph")}
+            </div>
+            <div className="mt-4 grid gap-4 sm:grid-cols-3">
+              <Field label="Tên miền UPN" hint="Phần sau @ của email / UPN, vd. congty.com.vn.">
+                <Input value={v.upn_domain} onChange={(e) => set("upn_domain", e.target.value.trim())} placeholder="congty.com.vn" />
               </Field>
-              <Field label="Trạng thái được coi là đã đóng" hint="Luôn được coi là đã đóng: Closed, Resolved, Completed, Đã đóng, Đã xử lý, Đã xong, Hoàn tất, Đã hoàn tất, Hoàn thành, Đã hoàn thành. Thêm tên khác đúng như SDP hiển thị, cách nhau dấu phẩy, không phân biệt hoa thường / dấu. Request ở các trạng thái này: không tạo Job nháp, Job nháp có sẵn tự huỷ khi đồng bộ, Job đang chạy dừng ở bước kiểm tra request.">
-                <Input value={closedStatuses} onChange={(e) => setClosedStatuses(e.target.value)} />
+              <Field label="Tên miền remote routing" hint="Để trống: chính sách Exchange quyết định.">
+                <Input value={v.remote_routing_domain} onChange={(e) => set("remote_routing_domain", e.target.value.trim())} placeholder="congty.mail.onmicrosoft.com" />
               </Field>
-              <Field label="Trạng thái được coi là đã huỷ" hint="Request ở các trạng thái này không còn quyết định loại onboard/offboard khi đối soát. Bỏ một trạng thái nếu đội IT dùng nó để đóng việc đã xử lý.">
-                <Input value={cancelledStatuses} onChange={(e) => setCancelledStatuses(e.target.value)} />
+              <Field label="Usage location" hint="Mã quốc gia 2 chữ cái, vd. VN. Bắt buộc để gán license.">
+                <Input value={v.usage_location} maxLength={2} onChange={(e) => set("usage_location", e.target.value.toUpperCase())} className="w-24" />
+              </Field>
+              <Field label="Chờ đồng bộ Entra (giờ)" hint="Từ 1 đến 72 giờ.">
+                <Input type="number" min={1} max={72} value={v.entra_wait_hours} onChange={num("entra_wait_hours")} className="w-28" />
+              </Field>
+              <Field label="Chờ mailbox (giờ)" hint="Từ 1 đến 72 giờ.">
+                <Input type="number" min={1} max={72} value={v.mailbox_wait_hours} onChange={num("mailbox_wait_hours")} className="w-28" />
               </Field>
             </div>
-            <Switch label="Thêm ghi chú tóm tắt vào request khi đóng" checked={v.sdp_add_note} onChange={(x) => set("sdp_add_note", x)} />
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Đường dẫn API đính kèm file" hint="{request_id} được thay bằng ID request. Kiểm tra với bản SDP đang dùng.">
-                <Input value={v.sdp_attach_path} onChange={(e) => set("sdp_attach_path", e.target.value)} className="font-mono" />
-              </Field>
-              <Field label="Tên field file">
-                <Input value={v.sdp_attach_field} onChange={(e) => set("sdp_attach_field", e.target.value)} className="font-mono" />
-              </Field>
-            </div>
-            <fieldset className="rounded-sm border border-line p-3">
-              <legend className="px-1 text-sm font-semibold">BioStar</legend>
-              <div className="mb-3 flex flex-wrap items-center gap-2">
-                <Button size="sm" onClick={() => setLoadGroups(true)} loading={groups.isFetching}>Tải danh sách nhóm từ BioStar</Button>
-                {groups.isError && <span className="text-sm text-failed">{(groups.error as Error).message}</span>}
+          </Panel>
+
+          <Panel title="Thứ tự đặt tên đăng nhập" description="Thử lần lượt từ trên xuống; tên đã có người dùng thì thử kiểu kế tiếp.">
+            <ol className="space-y-1.5" aria-label="Thứ tự đặt tên">
+              {v.naming_order.map((t, i) => (
+                <li key={t} className="flex items-center gap-2 rounded-sm border border-line px-3 py-1.5 text-sm">
+                  <span className="tabular text-muted">{i + 1}.</span>
+                  <span className="mr-auto">{NAMING_LABEL[t] ?? t}</span>
+                  <Button size="icon" variant="ghost" aria-label={`Đưa “${NAMING_LABEL[t] ?? t}” lên`} disabled={i === 0} onClick={() => moveToken(i, i - 1)}><ArrowUp className="size-4" aria-hidden="true" /></Button>
+                  <Button size="icon" variant="ghost" aria-label={`Đưa “${NAMING_LABEL[t] ?? t}” xuống`} disabled={i === v.naming_order.length - 1} onClick={() => moveToken(i, i + 1)}><ArrowDown className="size-4" aria-hidden="true" /></Button>
+                  <Button size="icon" variant="ghost" aria-label={`Bỏ “${NAMING_LABEL[t] ?? t}”`} onClick={() => set("naming_order", v.naming_order.filter((x) => x !== t))}><Trash2 className="size-4" aria-hidden="true" /></Button>
+                </li>
+              ))}
+            </ol>
+            {unusedTokens.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {unusedTokens.map((t) => (
+                  <Button key={t} size="sm" onClick={() => set("naming_order", [...v.naming_order, t])}><Plus className="size-4" aria-hidden="true" />{NAMING_LABEL[t]}</Button>
+                ))}
               </div>
+            )}
+          </Panel>
+
+          <Panel title="OU và giữ mailbox">
+            <Sub title="Active Directory OU">
+              <div className="grid gap-4 sm:grid-cols-3">
+                <Field label="Base OU" hint="User ngoài OU này không bao giờ bị đụng tới. Vd. OU=Users,DC=corp,DC=local.">
+                  <Input value={v.ad_base_ou} onChange={(e) => set("ad_base_ou", e.target.value)} className="font-mono" />
+                </Field>
+                <Field label="OU mặc định" hint="Dùng khi không có dòng ánh xạ nào khớp.">
+                  <Input value={v.ad_default_ou} onChange={(e) => set("ad_default_ou", e.target.value)} className="font-mono" />
+                </Field>
+                <Field label="OU Ban_Users" hint="Nơi chuyển user nghỉ việc.">
+                  <Input value={v.ad_ban_ou} onChange={(e) => set("ad_ban_ou", e.target.value)} className="font-mono" />
+                </Field>
+              </div>
+            </Sub>
+            <Sub
+              title="Giữ mailbox khi nghỉ việc"
+              helpTitle="OU giữ mailbox"
+              help={
+                <>
+                  <span className="block">OU này phải nằm trong phạm vi Entra Connect sync để giữ mailbox.</span>
+                  <span className="block">Khi quản lý yêu cầu giữ mailbox, tài khoản được chuyển vào OU này; hết hạn giữ, một Job riêng chuyển tiếp vào Ban_Users (Entra xoá user, mailbox và license, khôi phục được trong 30 ngày).</span>
+                </>
+              }
+            >
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Nhóm người dùng cho nhân viên mới">
-                  {groups.data ? (
-                    <Select value={v.biostar_user_group_id} onChange={(e) => set("biostar_user_group_id", e.target.value)}>
-                      {groups.data.user_groups.map((g) => <option key={g.id} value={g.id}>{g.name} (ID {g.id})</option>)}
-                    </Select>
-                  ) : (
-                    <Input value={v.biostar_user_group_id} onChange={(e) => set("biostar_user_group_id", e.target.value)} className="font-mono" />
-                  )}
+                <Field label="OU giữ mailbox" hint="Nằm trong Base OU, khác OU Ban_Users.">
+                  <Input value={v.ad_retained_ou} onChange={(e) => set("ad_retained_ou", e.target.value)} className="font-mono" />
                 </Field>
-                <Field label="Hiệu lực user tới ngày">
-                  <DateInput value={v.biostar_expiry_date} onChange={(x) => x && set("biostar_expiry_date", x)} />
+                <Field label="Số ngày giữ mailbox" hint="Từ 1 đến 3650 ngày.">
+                  <Input type="number" min={1} max={3650} value={v.mailbox_retention_days} onChange={num("mailbox_retention_days")} className="w-28" />
                 </Field>
               </div>
-              <fieldset className="mt-3">
-                <legend className="mb-1 text-sm font-medium">Nhóm quyền ra vào mặc định</legend>
-                {groups.data ? (
-                  <div className="grid gap-1 sm:grid-cols-2">
-                    {groups.data.access_groups.map((g) => (
-                      <label key={g.id} className="flex cursor-pointer items-center gap-2 text-sm">
-                        <input type="checkbox" className="size-4 accent-[var(--primary)]" checked={v.biostar_access_group_ids.includes(g.id)}
-                          onChange={(e) => set("biostar_access_group_ids", e.target.checked ? [...v.biostar_access_group_ids, g.id] : v.biostar_access_group_ids.filter((x) => x !== g.id))} />
-                        {g.name} <span className="text-muted">(ID {g.id})</span>
-                      </label>
-                    ))}
+            </Sub>
+          </Panel>
+
+          <Panel title="Ánh xạ OU theo tổ chức" description="Dòng khớp cụ thể nhất (có nhiều ô khớp nhất) thắng. Ô để trống khớp mọi giá trị.">
+            <ul className="space-y-3">
+              {ouRules.map((r, i) => (
+                <li key={i} className="grid items-start gap-2 rounded-sm border border-line p-3 sm:grid-cols-[1fr_1fr_1fr_2fr_auto]">
+                  <Field label="Khối"><Input value={r.division} onChange={(e) => setRule(i, { division: e.target.value })} /></Field>
+                  <Field label="Phòng"><Input value={r.department} onChange={(e) => setRule(i, { department: e.target.value })} /></Field>
+                  <Field label="Bộ phận"><Input value={r.unit} onChange={(e) => setRule(i, { unit: e.target.value })} /></Field>
+                  <Field label="OU DN" hint="Để trống nếu dòng chỉ khai nhóm."><Input value={r.ou} onChange={(e) => setRule(i, { ou: e.target.value })} className="font-mono" placeholder="OU=Kinh doanh,DC=corp,DC=local" /></Field>
+                  <Button size="icon" variant="ghost" className="mt-6" aria-label={`Bỏ dòng ánh xạ OU ${i + 1}`} onClick={() => set("ad_ou_map", ouRules.filter((_, j) => j !== i))}>
+                    <Trash2 className="size-4" aria-hidden="true" />
+                  </Button>
+                  <div className="grid gap-2 sm:col-span-full sm:grid-cols-2">
+                    <Field label="Nhóm AD (mỗi DN một dòng)" hint="Thuyên chuyển thêm nhóm của phòng ban mới và gỡ nhóm của phòng ban cũ.">
+                      <ListInput value={r.groups} separator={"\n"} onCommit={(x) => setRule(i, { groups: x })} className="font-mono" />
+                    </Field>
+                    <Field label="Nhóm quyền ra vào BioStar (ID, phân cách bằng dấu phẩy)" hint="Áp dụng cho onboard và thuyên chuyển. ID nhóm xem bằng nút “Tải danh sách nhóm từ BioStar” ở tab BioStar.">
+                      <ListInput value={r.biostar_access_group_ids} separator="," onCommit={(x) => setRule(i, { biostar_access_group_ids: x })} className="font-mono" />
+                    </Field>
                   </div>
-                ) : (
-                  <p className="text-sm text-muted">Đang chọn ID: {v.biostar_access_group_ids.join(", ") || "chưa có"}. Tải danh sách từ BioStar để chọn.</p>
+                </li>
+              ))}
+            </ul>
+            <Field label="OU chứa nhóm AD" hint="Nhóm khai trong quy tắc phải nằm trong OU này (để trống = không kiểm tra)." className="mt-3 max-w-xl">
+              <Input value={v.ad_group_base} onChange={(e) => set("ad_group_base", e.target.value)} className="font-mono" placeholder="OU=Groups,DC=corp,DC=local" />
+            </Field>
+            <Button className="mt-3" disabled={ouRules.length >= 200} onClick={() => set("ad_ou_map", [...ouRules, { division: "", department: "", unit: "", ou: "", groups: [], biostar_access_group_ids: [] }])}>
+              <Plus className="size-4" aria-hidden="true" />Thêm dòng ánh xạ
+            </Button>
+          </Panel>
+        </>
+      )}
+    </div>
+  );
+
+  const devices = (
+    <div className="space-y-4">
+      <Panel title="Kho thiết bị theo site">
+        <StockSitesPicker value={v.stock_sites} onChange={(x) => set("stock_sites", x)} />
+      </Panel>
+      <Panel
+        title={
+          <span className="inline-flex items-center gap-1">
+            Ma trận cấp phát thiết bị
+            <HelpTip title="Ma trận cấp phát">
+              <span className="block"><b>Hàng</b> là cấp bậc (nhóm band), <b>cột</b> là thiết bị. Tích ô để cấp thiết bị đó cho cấp bậc đó, chọn số lượng và cấu hình tham chiếu.</span>
+              <span className="block">Bấm tên hàng / cột để sửa: band đúng như HR ghi ở dòng “{v.field_labels.band || "Band"}” trong request RTR, loại tài sản SDP, tên trong bảng giá. Hàng để trống band nhận mọi band chưa có ở hàng khác; hàng giới hạn phòng ban thay cho hàng chung cùng band.</span>
+              <span className="block">Trang Kho thiết bị dùng ma trận để gợi ý lấy tài sản trong kho (hàng thu hồi trước) hoặc đề xuất mua; Playbook dùng để so “số lượng theo tiêu chuẩn band”.</span>
+            </HelpTip>
+          </span>
+        }
+        description="Tiêu chuẩn cho nhân viên mới (Onboarding). Thiết bị ngoài ô đã tích đi theo Adhoc / Exception và cần phê duyệt."
+      >
+        <AllocationMatrixEditor value={v.allocation_matrix} tiers={v.device_tiers} onChange={(m) => set("allocation_matrix", m)} />
+        <Field label="Bỏ qua onboard có ngày hiệu lực cũ hơn (ngày)" className="mt-4 w-64">
+          <Input type="number" min={0} max={365} value={v.allocation_past_days} onChange={num("allocation_past_days")} />
+        </Field>
+      </Panel>
+      <Panel
+        title="Cấu hình thiết bị tham chiếu"
+        description="Cấu hình tối thiểu cho từng loại máy; ô trong ma trận chọn theo tên ở đây. Đổi tên cấu hình thì ma trận đổi theo."
+      >
+        <TiersEditor
+          value={v.device_tiers}
+          used={new Set(v.allocation_matrix.cells.flat().filter((c) => c.on && c.tier).map((c) => c.tier))}
+          onChange={(next) => {
+            // A renamed tier keeps the matrix cells that use it.
+            const renamed = new Map(next.length !== v.device_tiers.length ? [] : v.device_tiers.map((t, i) => [t.name, next[i]?.name]).filter(([a, b]) => b !== undefined && a !== b) as [string, string][]);
+            setV((cur) =>
+              cur && {
+                ...cur,
+                device_tiers: next,
+                allocation_matrix: renamed.size
+                  ? { ...cur.allocation_matrix, cells: cur.allocation_matrix.cells.map((r) => r.map((c) => (renamed.has(c.tier) ? { ...c, tier: renamed.get(c.tier)! } : c))) }
+                  : cur.allocation_matrix,
+              },
+            );
+          }}
+        />
+      </Panel>
+    </div>
+  );
+
+  const documents = (
+    <div className="space-y-4">
+      <Panel title="Biên bản" description="Dùng khi lập Biên bản Bàn giao / Thu hồi.">
+        <Field label="Người kiểm tra (Nội dung B)" className="max-w-md">
+          <Input value={v.reviewer_name} onChange={(e) => set("reviewer_name", e.target.value)} placeholder="Họ tên trưởng nhóm IT" />
+        </Field>
+      </Panel>
+      <Panel title="Rà soát nghỉ việc hằng tháng (ISO 27001)" description="Người nhận email nháp gửi phòng Nhân sự. Nhiều địa chỉ cách nhau bằng dấu phẩy.">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Gửi đến (To)">
+            <Input type="text" inputMode="email" value={hrTo} onChange={(e) => setHrTo(e.target.value)} placeholder="hr@congty.com.vn" />
+          </Field>
+          <Field label="Đồng gửi (Cc)">
+            <Input type="text" inputMode="email" value={hrCc} onChange={(e) => setHrCc(e.target.value)} placeholder="it-manager@congty.com.vn" />
+          </Field>
+        </div>
+      </Panel>
+    </div>
+  );
+
+  const content: Record<TabKey, ReactNode> = { general, sdp, biostar, microsoft, devices, documents };
+
+  return (
+    <>
+      <PageHeader
+        title="Cấu hình module Vòng đời nhân sự"
+        description="Kết nối, đối soát, Job onboard / offboard, thiết bị và biên bản của module. Thay đổi được ghi vào Nhật ký kiểm tra."
+      />
+      <form onSubmit={submit} noValidate className="space-y-4">
+        <Tabs
+          label="Nhóm cấu hình"
+          value={tab}
+          onChange={goTab}
+          tabs={TAB_ORDER.map((k) => ({
+            key: k,
+            label: (
+              <span className="inline-flex items-center gap-1.5">
+                {TAB_LABEL[k]}
+                {dirtyTabs.includes(k) && (
+                  <>
+                    <span className="size-2 rounded-full bg-primary" aria-hidden="true" />
+                    <span className="sr-only">(có thay đổi chưa lưu)</span>
+                  </>
                 )}
-              </fieldset>
-              <Field label="Khi offboard" className="mt-3 max-w-sm">
-                <Select value={v.biostar_offboard_action} onChange={(e) => set("biostar_offboard_action", e.target.value as "disable" | "delete")}>
-                  <option value="disable">Vô hiệu hoá user và gỡ nhóm quyền (giữ lịch sử)</option>
-                  <option value="delete">Xoá user khỏi BioStar</option>
-                </Select>
-              </Field>
-            </fieldset>
-          </div>
-        </Panel>
+              </span>
+            ),
+          }))}
+        >
+          {content[tab]}
+        </Tabs>
 
-        <Panel
-          title={
-            <span className="inline-flex items-center gap-1">
-              Ma trận cấp phát thiết bị
-              <HelpTip title="Ma trận cấp phát">
-                <span className="block"><b>Hàng</b> là cấp bậc (nhóm band), <b>cột</b> là thiết bị. Tích ô để cấp thiết bị đó cho cấp bậc đó, chọn số lượng và cấu hình tham chiếu.</span>
-                <span className="block">Bấm tên hàng / cột để sửa: band đúng như HR ghi ở dòng “{v.field_labels.band || "Band"}” trong request RTR, loại tài sản SDP, tên trong bảng giá. Hàng để trống band nhận mọi band chưa có ở hàng khác; hàng giới hạn phòng ban thay cho hàng chung cùng band.</span>
-                <span className="block">Trang Kho thiết bị dùng ma trận để gợi ý lấy tài sản trong kho (hàng thu hồi trước) hoặc đề xuất mua; Playbook dùng để so “số lượng theo tiêu chuẩn band”.</span>
-              </HelpTip>
+        {serverError && (
+          <p role="alert" className="rounded-sm bg-failed-soft px-3 py-2 text-sm text-failed">
+            {serverError}
+            {dirty && ` Các tab đã sửa: ${dirtyTabs.map((k) => TAB_LABEL[k]).join(", ")}.`}
+          </p>
+        )}
+        <div className="sticky bottom-[calc(var(--tabbar-h)+env(safe-area-inset-bottom))] z-20 -mx-4 flex flex-wrap items-center justify-end gap-2 border-t border-line bg-paper/95 px-5 py-3 backdrop-blur sm:-mx-5 sm:bottom-0">
+          {dirty && (
+            <span role="status" className="mr-auto flex items-center gap-1.5 text-sm text-waiting">
+              <CircleAlert className="size-4 shrink-0" aria-hidden="true" />
+              Có thay đổi chưa lưu ({dirtyTabs.map((k) => TAB_LABEL[k]).join(", ")})
             </span>
-          }
-          description="Tiêu chuẩn cho nhân viên mới (Onboarding). Thiết bị ngoài ô đã tích đi theo Adhoc / Exception và cần phê duyệt."
-        >
-          <AllocationMatrixEditor value={v.allocation_matrix} tiers={v.device_tiers} onChange={(m) => set("allocation_matrix", m)} />
-          <Field label="Bỏ qua onboard có ngày hiệu lực cũ hơn (ngày)" className="mt-4 w-64">
-            <Input type="number" min={0} max={365} value={v.allocation_past_days} onChange={num("allocation_past_days")} />
-          </Field>
-        </Panel>
-
-        <Panel
-          title="Cấu hình thiết bị tham chiếu"
-          description="Cấu hình tối thiểu cho từng loại máy; ô trong ma trận chọn theo tên ở đây. Đổi tên cấu hình thì ma trận đổi theo."
-        >
-          <TiersEditor
-            value={v.device_tiers}
-            used={new Set(v.allocation_matrix.cells.flat().filter((c) => c.on && c.tier).map((c) => c.tier))}
-            onChange={(next) => {
-              // A renamed tier keeps the matrix cells that use it.
-              const renamed = new Map(next.length !== v.device_tiers.length ? [] : v.device_tiers.map((t, i) => [t.name, next[i]?.name]).filter(([a, b]) => b !== undefined && a !== b) as [string, string][]);
-              setV((cur) =>
-                cur && {
-                  ...cur,
-                  device_tiers: next,
-                  allocation_matrix: renamed.size
-                    ? { ...cur.allocation_matrix, cells: cur.allocation_matrix.cells.map((r) => r.map((c) => (renamed.has(c.tier) ? { ...c, tier: renamed.get(c.tier)! } : c))) }
-                    : cur.allocation_matrix,
-                },
-              );
-            }}
-          />
-        </Panel>
-
-        <Panel title="Biên bản" description="Dùng khi lập Biên bản Bàn giao / Thu hồi.">
-          <Field label="Người kiểm tra (Nội dung B)" className="max-w-md">
-            <Input value={v.reviewer_name} onChange={(e) => set("reviewer_name", e.target.value)} placeholder="Họ tên trưởng nhóm IT" />
-          </Field>
-        </Panel>
-
-        <Panel title="Rà soát nghỉ việc hằng tháng (ISO 27001)" description="Người nhận email nháp gửi phòng Nhân sự. Nhiều địa chỉ cách nhau bằng dấu phẩy.">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Gửi đến (To)">
-              <Input type="text" inputMode="email" value={hrTo} onChange={(e) => setHrTo(e.target.value)} placeholder="hr@congty.com.vn" />
-            </Field>
-            <Field label="Đồng gửi (Cc)">
-              <Input type="text" inputMode="email" value={hrCc} onChange={(e) => setHrCc(e.target.value)} placeholder="it-manager@congty.com.vn" />
-            </Field>
-          </div>
-        </Panel>
-
-        {serverError && <p role="alert" className="rounded-sm bg-failed-soft px-3 py-2 text-sm text-failed">{serverError}</p>}
-        <div className="sticky bottom-0 -mx-4 sm:-mx-5 flex justify-end gap-2 border-t border-line bg-paper/95 px-5 py-3 backdrop-blur">
-          <Button onClick={() => { setV(d.values); setProductTypes(d.values.asset_product_types.join(", ")); setClosedStatuses(d.values.sdp_closed_statuses.join(", ")); setCancelledStatuses(d.values.sdp_cancelled_statuses.join(", ")); setExcludedGroups(d.values.biostar_excluded_groups.join(", ")); setHrTo(d.values.hr_review_to.join(", ")); setHrCc(d.values.hr_review_cc.join(", ")); }}>Hoàn tác thay đổi</Button>
-          <Button type="submit" variant="primary" loading={save.isPending}>Lưu cấu hình</Button>
+          )}
+          <Button disabled={!dirty} onClick={() => load(d.values)}>Hoàn tác thay đổi</Button>
+          <Button type="submit" variant="primary" loading={save.isPending} disabled={!dirty}>Lưu cấu hình</Button>
         </div>
       </form>
     </>
@@ -774,7 +928,7 @@ function GroupPicker({ id, label, hint, placeholder, value, onChange, className 
   };
   const available = (groups.data?.items ?? []).filter((g) => !known.has(g.name.toLowerCase()));
   return (
-    <fieldset className={`max-w-3xl ${className ?? ""}`}>
+    <fieldset className={className}>
       <legend className="mb-1.5 text-sm font-medium">{label}</legend>
       <p className="mb-2 text-sm text-muted">{hint}</p>
       {chosen.length > 0 ? (

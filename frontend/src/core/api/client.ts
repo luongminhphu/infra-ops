@@ -72,6 +72,19 @@ export function errorDetails(error: unknown): string {
   return errorMessage(error);
 }
 
+/** File name of a Content-Disposition header: RFC 5987 `filename*=UTF-8''…` first, then the plain `filename="…"`. */
+export function filenameFromDisposition(header: string | null): string | undefined {
+  const star = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header ?? "")?.[1];
+  if (star) {
+    try {
+      return decodeURIComponent(star.trim());
+    } catch {
+      /* malformed escape: fall back to the plain name */
+    }
+  }
+  return /filename="([^"]+)"/.exec(header ?? "")?.[1];
+}
+
 /** POST JSON and save the file the server returns (Content-Disposition name). Returns the response headers. */
 export async function downloadFile(path: string, json: unknown, fallbackName: string): Promise<Headers> {
   const h = new Headers({ "Content-Type": "application/json" });
@@ -88,7 +101,7 @@ export async function downloadFile(path: string, json: unknown, fallbackName: st
   }
   const a = document.createElement("a");
   a.href = URL.createObjectURL(await res.blob());
-  a.download = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? fallbackName;
+  a.download = filenameFromDisposition(res.headers.get("Content-Disposition")) ?? fallbackName;
   a.click();
   URL.revokeObjectURL(a.href);
   return res.headers;

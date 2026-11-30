@@ -23,7 +23,7 @@ from app.core.modules.manifest import (
     Permission,
     ScheduledTask,
 )
-from app.modules.lifecycle import next_actions
+from app.modules.lifecycle import attendance_drafts, next_actions
 from app.modules.lifecycle.api import router
 from app.modules.lifecycle.assignment import REASSIGN_JOB
 from app.modules.lifecycle.attendance_api import router as attendance_router
@@ -48,6 +48,14 @@ async def _sync(session: AsyncSession) -> dict[str, Any]:
     from app.modules.lifecycle.sync import scheduled_sync
 
     return await scheduled_sync(session)
+
+
+async def _attendance_auto_draft(session: AsyncSession) -> dict[str, Any]:
+    from datetime import datetime
+
+    from app.core.timeutil import TZ
+
+    return await attendance_drafts.auto_compose(session, datetime.now(TZ))
 
 
 async def _jobs(session: AsyncSession) -> dict[str, Any]:
@@ -130,6 +138,11 @@ manifest = ModuleManifest(
             "lifecycle.attendance.export",
             "Xuất báo cáo chấm công (log ra vào BioStar) theo Mã NV",
             ("manager", "supervisor", "operator"),
+        ),
+        Permission(
+            "lifecycle.attendance.send",
+            "Soạn và gửi email báo cáo chấm công theo nhóm",
+            ("manager", "supervisor"),
         ),
         Permission(
             "lifecycle.offboard_review.export",
@@ -241,6 +254,13 @@ manifest = ModuleManifest(
             interval_seconds=4 * 3600,  # every 4 hours; "Đồng bộ ngay" for anything sooner
             timeout_seconds=1800,
         ),
+        ScheduledTask(
+            "lifecycle.attendance_auto_draft",
+            "Soạn sẵn email chấm công theo nhóm sau 08:00 ngày 26 (chạy bù nếu lỡ)",
+            _attendance_auto_draft,
+            interval_seconds=3600,
+            timeout_seconds=1800,  # < the scheduler lease (3600)
+        ),
     ],
     next_actions=[
         NextActionSource("lifecycle.jobs", "lifecycle.job.view", next_actions.load, next_actions.summary),
@@ -248,6 +268,9 @@ manifest = ModuleManifest(
             "lifecycle.offboard_review", "lifecycle.offboard_review.export", offboard_review_action
         ),
         NextActionSource("lifecycle.stocktake", "lifecycle.stocktake.count", stocktake_action),
+        NextActionSource(
+            "lifecycle.attendance_drafts", "lifecycle.attendance.send", attendance_drafts.next_action
+        ),
     ],
     dashboard_widgets=[
         # The team's RTR queue on the main page: technicians take requests themselves (no automatic split);

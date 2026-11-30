@@ -12,7 +12,7 @@ import httpx
 import respx
 from openpyxl import load_workbook
 
-from app.modules.lifecycle import attendance_api
+from app.modules.lifecycle import attendance, attendance_api
 from app.modules.lifecycle.attendance import (
     Report,
     add_events,
@@ -174,6 +174,7 @@ async def test_parse_endpoint_reads_xlsx_and_pasted_text(admin) -> None:  # type
 async def test_status_and_unreadable_biostar_explain_the_problem(admin, client, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     # A BioStar profile that does not exist (other tests may have configured a real one in this database).
     monkeypatch.setattr(attendance_api, "main_biostar", lambda _s: {"profile_id": uuid.uuid4()})
+    monkeypatch.setattr(attendance, "main_biostar", lambda _s: {"profile_id": uuid.uuid4()})
     status = (await admin.get("/api/lifecycle/attendance/status")).json()
     assert status["ready"] is False and "biostar" in status["message"]
     body = {"employee_ids": "003551", "date_from": "2026-11-02", "date_to": "2026-11-03"}

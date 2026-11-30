@@ -8,11 +8,13 @@ interface Props {
   onConfirm: () => void;
   title: string;
   confirmLabel: string;
+  /** "primary" for confirmations that are not destructive (e.g. sending an e-mail). */
+  confirmVariant?: "danger" | "primary";
   children: ReactNode;
 }
 
 /** Plain confirmation for destructive but low-stakes actions (no identifier retyping – see ConfirmDangerDialog). */
-export function ConfirmDialog({ open, onClose, onConfirm, title, confirmLabel, children }: Props) {
+export function ConfirmDialog({ open, onClose, onConfirm, title, confirmLabel, confirmVariant = "danger", children }: Props) {
   return (
     <Dialog
       open={open}
@@ -22,7 +24,7 @@ export function ConfirmDialog({ open, onClose, onConfirm, title, confirmLabel, c
       footer={
         <>
           <Button onClick={onClose}>Huỷ</Button>
-          <Button variant="danger" onClick={onConfirm} data-autofocus>
+          <Button variant={confirmVariant} onClick={onConfirm} data-autofocus>
             {confirmLabel}
           </Button>
         </>

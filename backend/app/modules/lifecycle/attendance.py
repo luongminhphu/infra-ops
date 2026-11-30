@@ -10,13 +10,25 @@ from typing import Any
 
 from openpyxl import Workbook
 from openpyxl.worksheet.worksheet import Worksheet
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.branding.service import xlsx_logo
+from app.core.connections.service import open_connection
+from app.core.connectors.base import Purpose
+from app.core.connectors.biostar import BioStarClient
+from app.core.errors import AppError
+from app.core.logging import get_logger
 from app.core.timeutil import TZ
 from app.core.xlsx import header, safe
 from app.modules.lifecycle.attendance_input import extract, rows_from_text
 from app.modules.lifecycle.normalize import id_key
+from app.modules.lifecycle.parsing import name_key
+from app.modules.lifecycle.settings import load as load_settings
+from app.modules.lifecycle.settings import main_biostar
 
+log = get_logger(__name__)
+# Default `max_rows` of BioStarClient.search_events: reaching it means the log was cut short.
+SEARCH_MAX_ROWS = 200_000
 MAX_DAYS = 62
 MAX_EMPLOYEES = 500
 WEEKDAY = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ nhật"]
@@ -62,16 +74,44 @@ class Report:
     scans: list[Scan] = field(default_factory=list)
     not_found: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    # Last-5-digit clashes (not merged, no scans counted) and the IDs left unresolved by them.
+    collisions: list[str] = field(default_factory=list)
+    unresolved: set[str] = field(default_factory=set)
+    read_ok: int = 0
+    sources: list[str] = field(default_factory=list)  # per system: matched IDs and scans read
+    notes: list[str] = field(default_factory=list)  # extra lines for the Ghi chú sheet
 
 
-def match_users(employee_ids: list[str], users: list[dict[str, Any]]) -> dict[str, str]:
-    """BioStar user_id -> requested employee ID, on the last 5 digits (as reconciliation does)."""
-    wanted = {id_key(e): e for e in employee_ids}
-    return {
-        str(u["user_id"]): wanted[id_key(str(u["user_id"]))]
-        for u in users
-        if u.get("user_id") and id_key(str(u["user_id"])) in wanted
-    }
+def match_users(
+    employee_ids: list[str], users: list[dict[str, Any]], report: Report | None = None, source: str = ""
+) -> dict[str, str]:
+    """BioStar user_id -> requested employee ID, on the last 5 digits (as reconciliation does).
+
+    A key shared by two requested IDs, or by two BioStar users, is ambiguous: nobody is matched on it and the
+    clash is recorded on ``report`` (collisions + unresolved)."""
+    wanted: dict[str, list[str]] = {}
+    for e in dict.fromkeys(employee_ids):
+        wanted.setdefault(id_key(e), []).append(e)
+    cands: dict[str, list[str]] = {}
+    for u in users:
+        if u.get("user_id") and id_key(str(u["user_id"])) in wanted:
+            cands.setdefault(id_key(str(u["user_id"])), []).append(str(u["user_id"]))
+    out: dict[str, str] = {}
+    for key, uids in cands.items():
+        uids = list(dict.fromkeys(uids))
+        emps = wanted[key]
+        if len(emps) == 1 and len(uids) > 1 and emps[0] in uids:
+            uids = [emps[0]]  # two accounts in one system: the one whose ID is exactly the Mã NV wins
+        if len(emps) > 1 or len(uids) > 1:
+            if report is not None:
+                report.collisions.append(
+                    f"{source + ': ' if source else ''}Mã NV {', '.join(emps)} trùng 5 số cuối với "
+                    f"BioStar {', '.join(uids)} – không gộp, cần đối chiếu thủ công."
+                )
+                report.unresolved.update(emps)
+            continue
+        out[uids[0]] = emps[0]
+    return out
 
 
 def add_events(report: Report, events: list[dict[str, Any]], by_user: dict[str, str], source: str) -> None:
@@ -93,7 +133,7 @@ def daily_rows(report: Report) -> list[list[Any]]:
         by_day.setdefault((s.employee_id, s.at.date()), []).append(s.at)
     rows: list[list[Any]] = []
     for emp in report.employee_ids:
-        if emp in report.not_found:
+        if emp in report.not_found or emp in report.unresolved:
             continue
         day = report.date_from
         while day <= report.date_to:
@@ -160,12 +200,110 @@ def to_xlsx(report: Report, logo: bytes | None = None) -> bytes:
     for line in [
         f"Khoảng thời gian: {report.date_from:%d/%m/%Y} – {report.date_to:%d/%m/%Y} (giờ Việt Nam).",
         f"Số nhân viên yêu cầu: {len(report.employee_ids)}; tìm thấy trên BioStar: "
-        f"{len(report.employee_ids) - len(report.not_found)}.",
+        f"{len(report.employee_ids) - len(report.not_found) - len(report.unresolved)}.",
         "Giờ vào / Giờ ra = lần quẹt thành công đầu tiên / cuối cùng trong ngày (chưa tính ca qua đêm).",
         *(f"Không tìm thấy trên BioStar: {e}" for e in report.not_found),
+        *(f"Trùng 5 số cuối, không tính lượt quẹt: {c}" for c in report.collisions),
+        *report.notes,
         *(f"Không đọc được: {e}" for e in report.errors),
     ]:
         notes.append([line])
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def read_error(source: str, exc: Exception) -> str:
+    """A reader-facing reason why one BioStar could not be read (never a raw exception text)."""
+    if isinstance(exc, AppError):
+        return f"{source}: {exc.message}"
+    log.warning("attendance_biostar_read_failed", source=source, error=repr(exc))
+    return f"{source}: không kết nối được (mạng, địa chỉ hoặc tài khoản BioStar)"
+
+
+async def build_report(
+    session: AsyncSession,
+    ids: list[str],
+    date_from: date,
+    date_to: date,
+    *,
+    users_cache: dict[str, list[dict[str, Any]]] | None = None,
+) -> Report:
+    """Read every BioStar (shared READ credential) for these employees. A system that fails is listed in
+    ``errors``; all failing raises. ``users_cache`` (key per system) lets a run of many groups list each
+    system's users once."""
+    settings = await load_settings(session)
+    report = Report(ids, date_from, date_to)
+    start, end = period(date_from, date_to)
+    found: set[str] = set()
+    reads = [main_biostar(settings)] + [{"profile_id": s.profile_id} for s in settings.biostar_sources]
+    for i, which in enumerate(reads):
+        source = "BioStar chính" if i == 0 else f"BioStar phụ {i}"
+        try:
+            profile, ctx = await open_connection(session, "biostar", Purpose.READ, **which)
+            source = profile.name
+            async with BioStarClient(ctx) as client:
+                key = str(sorted((k, str(v)) for k, v in which.items()))
+                if users_cache is not None and key in users_cache:
+                    users = users_cache[key]
+                else:
+                    users = await client.list_users()
+                    if users_cache is not None:
+                        users_cache[key] = users
+                by_user = match_users(ids, users, report, profile.name)
+                names = {str(u.get("user_id")): u.get("name") or "" for u in users}
+                for uid, emp in list(by_user.items()):
+                    seen = report.names.get(emp)
+                    if seen and names[uid] and name_key(seen) != name_key(names[uid]):
+                        # same last 5 digits, different person than an earlier system's: do not merge this one
+                        del by_user[uid]
+                        report.collisions.append(
+                            f"{profile.name}: Mã NV {emp} khớp BioStar {uid} ({names[uid]}) nhưng tên khác "
+                            f"“{seen}” ở hệ thống trước – không gộp nguồn này."
+                        )
+                for u in users:
+                    if emp := by_user.get(str(u.get("user_id"))):
+                        found.add(emp)
+                        report.names.setdefault(emp, u.get("name") or "")
+                before = len(report.scans)
+                if by_user:
+                    events = await client.search_events(sorted(by_user), start, end, max_rows=SEARCH_MAX_ROWS)
+                    if len(events) >= SEARCH_MAX_ROWS:
+                        report.errors.append(
+                            f"BioStar {profile.name}: dữ liệu bị cắt ở {SEARCH_MAX_ROWS} lượt quẹt – "
+                            "chia nhỏ khoảng thời gian"
+                        )
+                    add_events(report, events, by_user, profile.name)
+                sample = ", ".join(
+                    f"{e}↔{u}" for u, e in sorted(by_user.items(), key=lambda x: x[1])[:3] if u != e
+                )
+                report.sources.append(
+                    f"{profile.name}: {len(set(by_user.values()))}/{len(ids)} Mã NV khớp theo 5 số cuối"
+                    + (f" (vd. {sample})" if sample else "")
+                    + f", {len(report.scans) - before} lượt quẹt"
+                )
+            report.read_ok += 1
+        except Exception as exc:
+            report.errors.append(read_error(source, exc))
+    if report.read_ok == 0:
+        raise AppError("Không đọc được BioStar: " + "; ".join(report.errors), code="biostar_unreadable")
+    report.unresolved -= found
+    report.not_found = [e for e in ids if e not in found and e not in report.unresolved]
+    return report
+
+
+def period_for_label(year: int, month: int) -> tuple[date, date]:
+    """The pay period ending on the 25th of ``month``: 26th of the previous month .. 25th."""
+    prev = date(year - 1, 12, 26) if month == 1 else date(year, month - 1, 26)
+    return prev, date(year, month, 25)
+
+
+def latest_closed_period(today: date) -> tuple[date, date]:
+    """The most recent period already ended: this month's when today is the 26th or later, else last month's."""
+    if today.day >= 26:
+        return period_for_label(today.year, today.month)
+    return period_for_label(*((today.year - 1, 12) if today.month == 1 else (today.year, today.month - 1)))
+
+
+def period_label(end: date) -> str:
+    return f"{end.month:02d}/{end.year}"

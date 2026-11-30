@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Download, FileSpreadsheet, ScanSearch } from "lucide-react";
+import { Download, FileSpreadsheet, ScanSearch, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { fold, formatDateTime } from "@/core/lib/format";
 import { useDebounced } from "@/core/lib/useDebounced";
@@ -10,6 +10,8 @@ import { useAuth } from "@/core/auth/AuthProvider";
 import { Button } from "@/core/ui/button";
 import { DateInput } from "@/core/ui/date-input";
 import { Mono, PageHeader, Panel } from "@/core/ui/feedback";
+import { Tabs } from "@/core/ui/tabs";
+import { AttendanceGroupsTab } from "./AttendanceGroupsTab";
 import { Field, Textarea } from "@/core/ui/field";
 import { HelpTip } from "@/core/ui/help-tip";
 import { StatusBadge, type Status } from "@/core/ui/status";
@@ -120,6 +122,8 @@ interface Result {
   requested: number;
   notFound: number;
   notFoundIds: string[];
+  collisions: number;
+  collisionIds: string[];
   readOk: number;
   readErrors: string[];
   sources: string[]; // per BioStar: IDs matched on the last 5 digits and scans read
@@ -127,6 +131,36 @@ interface Result {
 }
 
 export function AttendancePage() {
+  const [params, setParams] = useSearchParams();
+  const tab = params.get("tab") === "groups" ? "groups" : "ids";
+  const onChange = (k: string) => {
+    const next = new URLSearchParams(params);
+    if (k === "groups") next.set("tab", k);
+    else next.delete("tab");
+    setParams(next, { replace: true });
+  };
+  return (
+    <>
+      <PageHeader
+        title="Báo cáo chấm công"
+        description="Đọc log quẹt thẻ / vân tay / khuôn mặt trên mọi hệ thống BioStar theo Mã NV và kỳ HR yêu cầu, rồi xuất file Excel."
+      />
+      <Tabs
+        label="Báo cáo chấm công"
+        value={tab}
+        onChange={onChange}
+        tabs={[
+          { key: "ids", label: "Theo danh sách Mã NV" },
+          { key: "groups", label: "Theo nhóm" },
+        ]}
+      >
+        {tab === "groups" ? <AttendanceGroupsTab /> : <AttendanceByIds />}
+      </Tabs>
+    </>
+  );
+}
+
+function AttendanceByIds() {
   const { can } = useAuth();
   const [ids, setIds] = useState("");
   // The exact IDs in the box when they came from recognising a table or file (null once the person edits the box).
@@ -220,6 +254,8 @@ export function AttendancePage() {
         requested: Number(h.get("X-Requested") ?? count ?? 0),
         notFound: Number(h.get("X-Not-Found") ?? 0),
         notFoundIds: (h.get("X-Not-Found-Ids") ?? "").split(",").filter(Boolean),
+        collisions: Number(h.get("X-Collisions") ?? 0),
+        collisionIds: (h.get("X-Collision-Ids") ?? "").split(",").filter(Boolean),
         readOk: Number(h.get("X-Read-Ok") ?? 0),
         readErrors: detail ? detail.split("\n") : [],
         sources: decodeURIComponent(h.get("X-Source-Detail") ?? "").split("\n").filter(Boolean),
@@ -229,7 +265,7 @@ export function AttendancePage() {
       else toast.success("Đã xuất báo cáo chấm công.");
     } catch (e) {
       toast.error(errorMessage(e));
-      setResult({ file: "", from, to, requested: count ?? 0, notFound: 0, notFoundIds: [], readOk: 0, readErrors: [], sources: [], error: errorMessage(e) });
+      setResult({ file: "", from, to, requested: count ?? 0, notFound: 0, notFoundIds: [], collisions: 0, collisionIds: [], readOk: 0, readErrors: [], sources: [], error: errorMessage(e) });
     } finally {
       setBusy(false);
     }
@@ -245,10 +281,6 @@ export function AttendancePage() {
 
   return (
     <>
-      <PageHeader
-        title="Báo cáo chấm công"
-        description="Đọc log quẹt thẻ / vân tay / khuôn mặt trên mọi hệ thống BioStar theo Mã NV và kỳ HR yêu cầu, rồi xuất file Excel."
-      />
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,44rem)_minmax(0,1fr)]">
         <div className="grid gap-4">
           {notReady && (
@@ -466,6 +498,17 @@ function ResultPanel({ result, busy, onAgain }: { result: Result | null; busy: b
             <ul className="mt-1 list-disc pl-5">
               {result.readErrors.map((e) => <li key={e}>{e}</li>)}
             </ul>
+          </div>
+        )}
+        {result.collisions > 0 && (
+          <div role="alert" className="rounded-md border border-waiting bg-waiting-soft px-3 py-2">
+            <p className="flex items-center gap-1 font-medium">
+              <TriangleAlert className="size-4" aria-hidden="true" />Trùng 5 số cuối – không tính lượt quẹt, xem sheet Ghi chú
+            </p>
+            <p className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+              {result.collisionIds.map((id) => <Mono key={id}>{id}</Mono>)}
+              {result.collisions > result.collisionIds.length && <span className="text-muted">và {result.collisions - result.collisionIds.length} mã khác</span>}
+            </p>
           </div>
         )}
         {result.notFound > 0 && (

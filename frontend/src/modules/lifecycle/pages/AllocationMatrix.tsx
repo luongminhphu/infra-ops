@@ -469,10 +469,10 @@ export function TiersEditor({ value, onChange, used }: { value: DeviceTier[]; on
             {value.map((t, i) => (
               <tr key={i} className="border-b border-line last:border-b-0 align-top">
                 <td className="min-w-52 px-2 py-1.5"><Input aria-label={`Tên cấu hình ${i + 1}`} value={t.name} maxLength={100} onChange={(e) => upd(i, { name: e.target.value })} className="font-medium" /></td>
-                <td className="min-w-96 px-2 py-1.5"><Input aria-label={`CPU của ${t.name}`} value={t.cpu} maxLength={200} onChange={(e) => upd(i, { cpu: e.target.value })} /></td>
+                <td className="min-w-56 px-2 py-1.5"><Input aria-label={`CPU của ${t.name}`} value={t.cpu} maxLength={200} onChange={(e) => upd(i, { cpu: e.target.value })} /></td>
                 <td className="w-24 min-w-24 px-2 py-1.5"><Input aria-label={`RAM của ${t.name}`} value={t.ram} maxLength={50} onChange={(e) => upd(i, { ram: e.target.value })} /></td>
                 <td className="w-32 min-w-32 px-2 py-1.5"><Input aria-label={`Ổ cứng của ${t.name}`} value={t.storage} maxLength={50} onChange={(e) => upd(i, { storage: e.target.value })} /></td>
-                <td className="min-w-80 px-2 py-1.5"><Input aria-label={`Mục đích của ${t.name}`} value={t.description} maxLength={300} onChange={(e) => upd(i, { description: e.target.value })} /></td>
+                <td className="min-w-48 px-2 py-1.5"><Input aria-label={`Mục đích của ${t.name}`} value={t.description} maxLength={300} onChange={(e) => upd(i, { description: e.target.value })} /></td>
                 <td className="min-w-48 px-2 py-1.5"><Input aria-label={`Tên trong bảng giá của ${t.name}`} value={t.catalog_name} maxLength={300} onChange={(e) => upd(i, { catalog_name: e.target.value })} /></td>
                 <td className="px-2 py-1.5">
                   <Button
