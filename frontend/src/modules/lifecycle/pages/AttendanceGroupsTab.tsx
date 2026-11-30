@@ -157,7 +157,7 @@ export function AttendanceGroupsTab() {
 
   const columns = useMemo<ColumnDef<AttendanceDraft, unknown>[]>(
     () => [
-      { accessorKey: "group_name", header: "Nhóm", cell: (c) => <span className="font-medium">{c.row.original.group_name}</span> },
+      { accessorKey: "group_name", header: "Nhóm", cell: (c) => <span className="block min-w-40 max-w-64 font-medium text-pretty break-words">{c.row.original.group_name}</span> },
       { accessorKey: "employee_count", header: "Nhân sự", cell: (c) => <span className="tabular">{c.row.original.employee_count}</span> },
       { accessorKey: "missing_count", header: "Thiếu dữ liệu", cell: (c) => <span className="tabular">{c.row.original.missing_count}</span> },
       {
@@ -215,7 +215,7 @@ export function AttendanceGroupsTab() {
           const d = c.row.original;
           const locked = d.status === "sent" || d.status === "sending";
           return (
-            <span className="flex flex-wrap justify-end gap-1.5">
+            <span className="flex min-w-44 flex-wrap items-center justify-end gap-2">
               {d.id && d.has_file && (
                 <a className={linkBtn} href={`${BASE}/drafts/${d.id}/file`} download aria-label={`Tải Excel nhóm ${d.group_name}`}>
                   <Download className="size-4" aria-hidden="true" />Tải Excel

@@ -103,6 +103,7 @@ export function AttendanceGroupsPanel({ smtpProfiles }: { smtpProfiles: { id: st
 
   return (
     <Panel
+      className="h-full"
       title={
         <span className="inline-flex items-center gap-1.5">
           Nhóm chấm công
