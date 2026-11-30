@@ -78,6 +78,7 @@ has a legend, hover/focus values per period and a "Xem dạng bảng" table view
 | Field, Input, Select, Textarea, Switch | `ui/field.tsx` | Errors shown and linked only after interaction (`showError`) |
 | Dialog | `ui/dialog.tsx` | Native `<dialog>` + `showModal()`; no custom focus trap |
 | ConfirmDangerDialog | `ui/confirm-danger-dialog.tsx` | States consequences; retype identifier (employee ID / name) to enable |
+| ConfirmDialog | `ui/confirm-dialog.tsx` | Simple confirm; `confirmVariant="primary"` for non-destructive confirms (e.g. send an e-mail), default `danger` |
 | StatusBadge, StatusIcon | `ui/status.tsx` | Unified status vocabulary |
 | SystemRail | `ui/system-rail.tsx` | Signature element |
 | DataTable | `ui/data-table.tsx` | Sticky header, sortable `<button>` in `<th>`, `aria-sort` on sorted column only |
