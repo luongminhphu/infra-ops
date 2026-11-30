@@ -453,7 +453,7 @@ async def get_module_settings(
             select(ConnectionProfile)
             .where(
                 ConnectionProfile.system_type.in_(
-                    ["sdp", "biostar", "exchange", "active_directory", "msgraph"]
+                    ["sdp", "biostar", "exchange", "active_directory", "msgraph", "smtp"]
                 )
             )
             .order_by(ConnectionProfile.name)

@@ -13,6 +13,7 @@ import { DateInput } from "@/core/ui/date-input";
 import { announce } from "@/core/ui/live-region";
 import type { Kind } from "../api";
 import { KIND_LABEL } from "../labels";
+import { AttendanceGroupsPanel } from "./AttendanceGroupsPanel";
 import { AllocationMatrixEditor, TiersEditor, type DeviceTier, type Matrix } from "./AllocationMatrix";
 
 interface Values {
@@ -591,6 +592,7 @@ export function SettingsPage() {
             onChange={setExcludedGroups}
           />
         </Panel>
+        <AttendanceGroupsPanel smtpProfiles={profileOptions("smtp")} />
       </div>
 
       <Panel title="Mặc định cho Job" description="Dùng cho các bước BioStar của Job onboard / offboard.">

@@ -1,0 +1,95 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/core/auth/AuthProvider", () => ({ useAuth: () => ({ can: () => true, me: { nav: [] } }) }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+
+import { AttendanceGroupsPanel } from "./AttendanceGroupsPanel";
+import { SettingsPage } from "./SettingsPage";
+
+HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+
+const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+const att = {
+  groups: [{ id: "g1", name: "Khối VP", biostar_groups: ["VP"], to: ["a@x.vn"], cc: [] }],
+  smtp_profile_id: null, mail_subject: "Chấm công {{ nhom }}", mail_body: "Nội dung mẫu dài", auto_draft: false,
+};
+const info = { synced_at: "2026-11-26T01:00:00Z", error: null, groups: [{ id: "g1", name: "Khối VP", too_large: false, members: [1, 2], collisions: [] }], unassigned: { count: 3, groups: { KHO: 3 } } };
+const bio = { items: [{ name: "VP", users: 2 }, { name: "KHO", users: 3 }], errors: [] };
+
+function stub(extra?: (url: string) => Response | undefined) {
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => extra?.(url) ?? (
+    url.includes("attendance/settings") ? json(att) : url.includes("attendance/groups") ? json(info) : url.includes("user-groups") ? json(bio) : json({}))));
+}
+const wrap = (ui: React.ReactNode) => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter>{ui}</MemoryRouter></QueryClientProvider>);
+const puts = () => vi.mocked(fetch).mock.calls.filter((c) => (c[1] as RequestInit | undefined)?.method === "PUT");
+afterEach(() => vi.unstubAllGlobals());
+
+describe("AttendanceGroupsPanel", () => {
+  it("shows summary, unassigned warning and sync time", async () => {
+    stub();
+    wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+    expect(await screen.findByText("1 nhóm BioStar · 2 người")).toBeTruthy();
+    expect(screen.getByText(/3 người thuộc nhóm BioStar chưa nằm trong nhóm chấm công nào/)).toBeTruthy();
+    expect(screen.getByText(/Thành viên theo đồng bộ BioStar lúc 26\/11\/2026 08:00/)).toBeTruthy();
+  });
+
+  it("creates a group with the right PUT payload and disables BioStar groups used elsewhere", async () => {
+    stub();
+    wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+    await screen.findByText("1 nhóm BioStar · 2 người");
+    await userEvent.click(screen.getByRole("button", { name: "Tạo nhóm" }));
+    const dlg = await screen.findByRole("dialog");
+    const vp = await within(dlg).findByRole("button", { name: /VP.*đã thuộc Khối VP/ });
+    expect((vp as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.type(within(dlg).getByLabelText(/Tên nhóm/), "Kho");
+    await userEvent.click(within(dlg).getByRole("button", { name: /KHO/ }));
+    await userEvent.type(within(dlg).getByLabelText(/Gửi tới/), "b@x.vn");
+    await userEvent.click(within(dlg).getByRole("button", { name: "Lưu nhóm chấm công" }));
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    const body = JSON.parse((puts()[0]![1] as RequestInit).body as string);
+    expect(body.groups).toHaveLength(2);
+    expect(body.groups[1]).toEqual({ name: "Kho", biostar_groups: ["KHO"], to: ["b@x.vn"], cc: [] });
+    expect(body.mail_subject).toBe(att.mail_subject);
+  });
+
+  it("shows an invalid email error only after blur and blocks saving", async () => {
+    stub();
+    wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+    await userEvent.click(await screen.findByRole("button", { name: /^Sửa/ }));
+    const dlg = await screen.findByRole("dialog");
+    const to = within(dlg).getByLabelText(/Gửi tới/);
+    await userEvent.type(to, "{Control>}a{/Control}sai-email");
+    expect(screen.getByText(/Địa chỉ email không hợp lệ/).getAttribute("data-visible")).toBe("false");
+    await userEvent.tab();
+    await waitFor(() => expect(screen.getByText(/Địa chỉ email không hợp lệ: sai-email/).getAttribute("data-visible")).toBe("true"));
+    await userEvent.click(within(dlg).getByRole("button", { name: "Lưu nhóm chấm công" }));
+    expect(puts()).toHaveLength(0);
+  });
+
+  it("asks for confirmation before deleting", async () => {
+    stub();
+    wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+    await userEvent.click(await screen.findByRole("button", { name: /^Xoá/ }));
+    expect(puts()).toHaveLength(0);
+    await userEvent.click(await screen.findByRole("button", { name: "Xoá nhóm" }));
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(JSON.parse((puts()[0]![1] as RequestInit).body as string).groups).toEqual([]);
+  });
+
+  it("saving here does not mark the settings page dirty", async () => {
+    stub((url) => (url.includes("/lifecycle/settings") ? json({
+      values: { rtr_requester_name: "RTR", allocation_matrix: { cells: [], levels: [], devices: [] }, change_type_map: {}, field_labels: {}, transfer_new_labels: {}, transfer_old_labels: {}, ...Object.fromEntries(["asset_product_types", "sdp_closed_statuses", "sdp_cancelled_statuses", "biostar_excluded_groups", "hr_review_to", "hr_review_cc", "device_tiers", "allocation_standard", "ad_ou_map", "naming_order", "stock_sites", "biostar_access_group_ids", "biostar_sources"].map((k) => [k, []])) },
+      profiles: [], field_titles: {}, default_labels: {},
+    }) : undefined));
+    render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={["/?tab=biostar"]}><SettingsPage /></MemoryRouter></QueryClientProvider>);
+    await userEvent.click(await screen.findByRole("button", { name: /^Xoá/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "Xoá nhóm" }));
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(screen.queryByText(/Có thay đổi chưa lưu/)).toBeNull();
+  });
+});
