@@ -16,7 +16,7 @@ from app.core.audit.service import Actor, record
 from app.core.branding.service import logo_bytes
 from app.core.errors import AppError, Conflict
 from app.core.logging import get_logger
-from app.core.storage.service import save_file
+from app.core.storage.service import delete_blobs, delete_file, save_file
 from app.core.text import fold
 from app.core.timeutil import TZ, today_vn
 from app.modules.lifecycle import attendance_groups as ag
@@ -114,7 +114,6 @@ async def _compose_one(
         body = ag.render(settings.mail_body, ctx)
     except TemplateError as exc:
         raise AppError(f"Mẫu email không dùng được: {exc}", code="bad_mail_template") from exc
-    # shortcut: a re-compose leaves the previous file orphaned, core.storage has no delete yet
     stored = await save_file(
         session, to_xlsx(report, await logo_bytes(session)), file_name(group.name, date_to), XLSX, actor.upn
     )
@@ -204,6 +203,8 @@ async def compose(
             continue
         if auto:
             draft.attempts += 1
+        # The previous file goes with the re-compose, unless it was downloaded (it may have been sent by hand).
+        old = draft.file_id if draft.downloaded_at is None else None
         try:
             await _compose_one(session, actor, draft, g, settings, by_id.get(g.id), data, users_cache, auto)
         except AppError as exc:
@@ -215,6 +216,7 @@ async def compose(
                 "Không soạn được bản nháp (lỗi hệ thống, xem nhật ký).",
             )
         await session.flush()
+        old_key = await delete_file(session, old) if old and old != draft.file_id else None
         await record(
             session,
             actor=actor,
@@ -228,6 +230,8 @@ async def compose(
             + (f" – {draft.status_detail}" if draft.status_detail else f", {draft.employee_count} Mã NV"),
         )
         await session.commit()
+        if old_key:
+            await delete_blobs([old_key])
         out.append(draft)
     return out
 

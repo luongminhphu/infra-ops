@@ -28,7 +28,7 @@ from app.core.connections.service import select_profile
 from app.core.db import get_session
 from app.core.errors import AppError, Conflict, NotFound
 from app.core.storage.models import StoredFile
-from app.core.storage.service import check_size, get_storage, read_file, safe_filename, save_file, sniff
+from app.core.storage.service import check_size, delete_blobs, read_file, safe_filename, save_file, sniff
 from app.core.workflow.engine import create_job, start_job
 from app.core.workflow.models import Job
 from app.core.xlsx import header, safe
@@ -343,8 +343,11 @@ async def create_purchase(
     await _catalog(session, body.catalog_item_id)
     ref = body.source_ref or None
     if body.source == "onboard" and not body.ticket_id and ref:
-        # shortcut: check-then-insert, two clicks in the same instant can still both pass; add a partial
-        # unique index if that is ever seen.
+        # Serialise double clicks on the same line: the second waits, then sees the first's proposal.
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext('workload.purchase.onboard'), hashtext(:ref))"),
+            {"ref": ref},
+        )
         same = [
             x
             for x in (await session.scalars(_onboard_open(ref))).all()
@@ -906,10 +909,7 @@ async def cleanup_quote_files(session: AsyncSession) -> dict[str, Any]:
     )
     await session.commit()
     # Bytes go only once the rows are gone for good.
-    # shortcut: uses the storage's private path helper; switch to a core delete helper once there is one.
-    storage = get_storage()
-    for key in keys:
-        await asyncio.to_thread(storage._path(key).unlink, missing_ok=True)
+    await delete_blobs(keys)
     return {"deleted": len(rows)}
 
 
