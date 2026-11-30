@@ -1,0 +1,133 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+let perms = new Set(["lifecycle.attendance.export", "lifecycle.attendance.send"]);
+vi.mock("@/core/auth/AuthProvider", () => ({ useAuth: () => ({ can: (p: string) => perms.has(p), me: { nav: [] } }) }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
+
+import { AttendanceGroupsTab, periodOptions, type AttendanceDraft } from "./AttendanceGroupsTab";
+import { AttendanceMailPage } from "./AttendanceMailPage";
+
+HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+
+const draft = (o: Partial<AttendanceDraft> = {}): AttendanceDraft => ({
+  id: "d1", group_id: "g1", group_name: "Khối VP", period: "11/2026", status: "draft", status_detail: null, employee_count: 12, missing_count: 1,
+  warnings: ["Va chạm Mã NV 00123"], to: ["a@x.vn", "b@x.vn"], cc: ["c@x.vn"], subject: "Chấm công Khối VP", body: "Nội dung", synced_at: "2026-11-26T01:00:00Z",
+  created_at: "2026-11-26T02:00:00Z", downloaded_at: null, sent_at: null, sent_via: null, rejected: [], has_file: true, ...o,
+});
+const none = draft({ id: null, group_id: "g2", group_name: "Kho", status: "none", has_file: false, to: [], cc: [], warnings: [], employee_count: 3, missing_count: 0 });
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+function stub(list: AttendanceDraft[], extra?: (url: string, init?: RequestInit) => Response | undefined) {
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => extra?.(url, init) ?? json(list)));
+}
+const calls = (method: string) => vi.mocked(fetch).mock.calls.filter((c) => ((c[1] as RequestInit | undefined)?.method ?? "GET") === method && !String(c[0]).includes("drafts?"));
+const wrap = (ui: React.ReactNode, url = "/") => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter initialEntries={[url]}>{ui}</MemoryRouter></QueryClientProvider>);
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); perms = new Set(["lifecycle.attendance.export", "lifecycle.attendance.send"]); });
+
+describe("periodOptions", () => {
+  it("defaults to this month from the 26th, last month before", () => {
+    expect(periodOptions("2026-11-26")[0]).toEqual({ value: "11/2026", label: "11/2026 (26/10 – 25/11)" });
+    expect(periodOptions("2026-11-25")[0]!.value).toBe("10/2026");
+    expect(periodOptions("2026-01-10")[0]!.value).toBe("12/2025");
+    expect(periodOptions("2026-11-26")).toHaveLength(12);
+  });
+});
+
+describe("AttendanceGroupsTab", () => {
+  it("lists groups with status and warnings, and asks the API for the default period", async () => {
+    stub([draft({ status: "sent", sent_at: "2026-11-27T03:00:00Z", sent_via: "eml" }), none]);
+    wrap(<AttendanceGroupsTab />);
+    expect(await screen.findByText(/Đã gửi 27\/11\/2026 \(qua Outlook\)/)).toBeTruthy();
+    expect(screen.getByText("Chưa soạn")).toBeTruthy();
+    expect(screen.getByText("Chưa có người nhận")).toBeTruthy();
+    expect(screen.getByText(/Dữ liệu BioStar đồng bộ thành công lần cuối 26\/11\/2026 08:00/)).toBeTruthy();
+    expect(screen.getByText("Va chạm Mã NV 00123")).toBeTruthy();
+    // A sent draft cannot be composed again; the unsent group can.
+    expect(screen.queryByRole("button", { name: "Soạn lại nhóm Khối VP" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Soạn nhóm Kho" })).toBeTruthy();
+    expect(String(vi.mocked(fetch).mock.calls[0]![0])).toContain("/drafts?period=");
+  });
+
+  it("composes all groups with the selected period", async () => {
+    stub([draft(), none], (_url, init) => (init?.method === "POST" ? json([draft(), { ...none, status: "draft" }]) : undefined));
+    wrap(<AttendanceGroupsTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Soạn tất cả" }));
+    await waitFor(() => expect(calls("POST")).toHaveLength(1));
+    const [url, init] = calls("POST")[0]!;
+    expect(String(url)).toBe("/api/lifecycle/attendance/drafts/compose");
+    const body = JSON.parse((init as RequestInit).body as string);
+    expect(body.period).toMatch(/^\d\d\/\d{4}$/);
+    expect(body.group_ids).toBeUndefined();
+  });
+
+  it("hides compose and email actions without the send permission", async () => {
+    perms = new Set(["lifecycle.attendance.export"]);
+    stub([draft(), none]);
+    wrap(<AttendanceGroupsTab />);
+    await screen.findByText("Khối VP");
+    expect(screen.queryByRole("button", { name: "Soạn tất cả" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Soạn/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Mở email/ })).toBeNull();
+    expect(screen.getByRole("link", { name: "Tải Excel nhóm Khối VP" })).toBeTruthy();
+  });
+});
+
+describe("AttendanceMailPage", () => {
+  const page = () => wrap(<AttendanceMailPage />, "/mail?period=11%2F2026&group=g1");
+
+  it("shows To/CC read only and saves subject/body with PATCH", async () => {
+    stub([draft()], (_url, init) => (init?.method === "PATCH" ? json(draft({ body: "Mới" })) : undefined));
+    page();
+    const to = (await screen.findByLabelText("Gửi tới")) as HTMLInputElement;
+    expect(to.readOnly).toBe(true);
+    expect(to.value).toBe("a@x.vn, b@x.vn");
+    expect((screen.getByLabelText("CC") as HTMLInputElement).readOnly).toBe(true);
+    const save = screen.getByRole("button", { name: /Lưu nháp/ }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    const body = screen.getByLabelText("Nội dung");
+    await userEvent.clear(body);
+    await userEvent.type(body, "Mới");
+    // Unsaved changes block sending.
+    expect((screen.getByRole("button", { name: "Gửi qua SMTP" }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: /Lưu nháp/ }));
+    await waitFor(() => expect(calls("PATCH")).toHaveLength(1));
+    const [url, init] = calls("PATCH")[0]!;
+    expect(String(url)).toBe("/api/lifecycle/attendance/drafts/d1");
+    expect(JSON.parse((init as RequestInit).body as string)).toEqual({ subject: "Chấm công Khối VP", body: "Mới" });
+  });
+
+  it("sends through the confirm dialog and shows partial rejection", async () => {
+    stub([draft()], (url, init) =>
+      init?.method === "POST" && url.endsWith("/send") ? json(draft({ status: "sent", sent_at: "2026-11-27T03:00:00Z", sent_via: "smtp", sent_by: "An", rejected: ["c@x.vn"] })) : undefined);
+    page();
+    await userEvent.click(await screen.findByRole("button", { name: "Gửi qua SMTP" }));
+    const dlg = await screen.findByRole("dialog");
+    expect(within(dlg).getByText(/Gửi tới 2 người nhận \(CC 1\), kèm file cham-cong-Khối VP-11-2026\.xlsx/)).toBeTruthy();
+    expect(calls("POST")).toHaveLength(0);
+    await userEvent.click(within(dlg).getByRole("button", { name: "Gửi" }));
+    await waitFor(() => expect(calls("POST")).toHaveLength(1));
+    expect(String(calls("POST")[0]![0])).toBe("/api/lifecycle/attendance/drafts/d1/send");
+    expect(await screen.findByText(/Gửi được 2\/3 người nhận/)).toBeTruthy();
+    expect(screen.getByText("c@x.vn")).toBeTruthy();
+    // Sent: form is read only and the sent line is shown.
+    expect(screen.getByText(/Đã gửi 27\/11\/2026 10:00 bởi An qua SMTP/)).toBeTruthy();
+    expect((screen.getByLabelText("Nội dung") as HTMLTextAreaElement).readOnly).toBe(true);
+    expect(screen.queryByRole("button", { name: "Gửi qua SMTP" })).toBeNull();
+  });
+
+  it("offers mark-sent for an unknown result and calls mark-sent", async () => {
+    stub([draft({ status: "unknown" })], (url, init) =>
+      init?.method === "POST" && url.endsWith("/mark-sent") ? json(draft({ status: "sent", sent_at: "2026-11-27T03:00:00Z", sent_via: "manual" })) : undefined);
+    page();
+    expect(await screen.findByText(/Kiểm tra Hộp thư đã gửi/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Gửi qua SMTP" }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "Đánh dấu đã gửi" }));
+    await waitFor(() => expect(calls("POST")).toHaveLength(1));
+    expect(String(calls("POST")[0]![0])).toBe("/api/lifecycle/attendance/drafts/d1/mark-sent");
+  });
+});

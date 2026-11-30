@@ -1,6 +1,7 @@
 import { Navigate } from "react-router-dom";
 import { RequirePermission } from "@/core/auth/guards";
 import type { FrontendModule } from "@/core/modules";
+import { AttendanceMailPage } from "./pages/AttendanceMailPage";
 import { AttendancePage } from "./pages/AttendancePage";
 import { DocumentPage } from "./pages/DocumentPage";
 import { DocumentsPage } from "./pages/DocumentsPage";
@@ -41,6 +42,7 @@ export const lifecycleModule: FrontendModule = {
     { path: "lifecycle/documents/new", element: <RequirePermission permission="lifecycle.documents.create"><DocumentPage /></RequirePermission> },
     { path: "lifecycle/documents/:id", element: <RequirePermission permission="lifecycle.documents.view"><DocumentPage key="doc" /></RequirePermission> },
     { path: "lifecycle/attendance", element: <RequirePermission permission="lifecycle.attendance.export"><AttendancePage /></RequirePermission> },
+    { path: "lifecycle/attendance/mail", element: <RequirePermission permission="lifecycle.attendance.send"><AttendanceMailPage /></RequirePermission> },
     { path: "lifecycle/stocktake", element: <RequirePermission permission="lifecycle.stocktake.view"><StocktakesPage /></RequirePermission> },
     { path: "lifecycle/stocktake/:id", element: <RequirePermission permission="lifecycle.stocktake.view"><StocktakePage /></RequirePermission> },
     { path: "lifecycle/offboard-review", element: <RequirePermission permission="lifecycle.offboard_review.export"><OffboardReviewPage /></RequirePermission> },

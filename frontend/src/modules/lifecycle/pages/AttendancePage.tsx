@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Download, FileSpreadsheet, ScanSearch } from "lucide-react";
 import { toast } from "sonner";
@@ -10,6 +10,8 @@ import { useAuth } from "@/core/auth/AuthProvider";
 import { Button } from "@/core/ui/button";
 import { DateInput } from "@/core/ui/date-input";
 import { Mono, PageHeader, Panel } from "@/core/ui/feedback";
+import { Tabs } from "@/core/ui/tabs";
+import { AttendanceGroupsTab } from "./AttendanceGroupsTab";
 import { Field, Textarea } from "@/core/ui/field";
 import { HelpTip } from "@/core/ui/help-tip";
 import { StatusBadge, type Status } from "@/core/ui/status";
@@ -127,6 +129,36 @@ interface Result {
 }
 
 export function AttendancePage() {
+  const [params, setParams] = useSearchParams();
+  const tab = params.get("tab") === "groups" ? "groups" : "ids";
+  const onChange = (k: string) => {
+    const next = new URLSearchParams(params);
+    if (k === "groups") next.set("tab", k);
+    else next.delete("tab");
+    setParams(next, { replace: true });
+  };
+  return (
+    <>
+      <PageHeader
+        title="Báo cáo chấm công"
+        description="Đọc log quẹt thẻ / vân tay / khuôn mặt trên mọi hệ thống BioStar theo Mã NV và kỳ HR yêu cầu, rồi xuất file Excel."
+      />
+      <Tabs
+        label="Báo cáo chấm công"
+        value={tab}
+        onChange={onChange}
+        tabs={[
+          { key: "ids", label: "Theo danh sách Mã NV" },
+          { key: "groups", label: "Theo nhóm" },
+        ]}
+      >
+        {tab === "groups" ? <AttendanceGroupsTab /> : <AttendanceByIds />}
+      </Tabs>
+    </>
+  );
+}
+
+function AttendanceByIds() {
   const { can } = useAuth();
   const [ids, setIds] = useState("");
   // The exact IDs in the box when they came from recognising a table or file (null once the person edits the box).
@@ -245,10 +277,6 @@ export function AttendancePage() {
 
   return (
     <>
-      <PageHeader
-        title="Báo cáo chấm công"
-        description="Đọc log quẹt thẻ / vân tay / khuôn mặt trên mọi hệ thống BioStar theo Mã NV và kỳ HR yêu cầu, rồi xuất file Excel."
-      />
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,44rem)_minmax(0,1fr)]">
         <div className="grid gap-4">
           {notReady && (
