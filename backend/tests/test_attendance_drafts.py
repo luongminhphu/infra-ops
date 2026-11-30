@@ -132,4 +132,4 @@ async def test_preview_reports_collision(admin, clean) -> None:  # type: ignore[
     r = await admin.post("/api/lifecycle/attendance/preview", json={"employee_ids": "100008\n00008\n003551"})
     assert r.status_code == 200, r.text
     st = {i["employee_id"]: i["status"] for i in r.json()["items"]}
-    assert st["100008"] == st["00008"] == "collision" and st["003551"] != "collision"
+    assert st["100008"] == st["000008"] == "collision" and st["003551"] != "collision"
