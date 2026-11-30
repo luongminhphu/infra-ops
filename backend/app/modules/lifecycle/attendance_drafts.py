@@ -55,7 +55,11 @@ async def _compose_one(
     users_cache: dict[str, list[dict[str, Any]]] | None,
 ) -> None:
     date_from, date_to = period_for_label(draft.period_end.year, draft.period_end.month)
-    draft.group_name, draft.to, draft.cc = group.name, list(group.to), list(group.cc)  # recipients: group config only
+    draft.group_name, draft.to, draft.cc = (
+        group.name,
+        list(group.to),
+        list(group.cc),
+    )  # recipients: group config only
     draft.file_id, draft.filename, draft.warnings = None, "", []
     draft.employee_count = draft.missing_count = 0
     draft.synced_at = data["synced_at"]
@@ -68,7 +72,9 @@ async def _compose_one(
         )
     ids = list(dict.fromkeys(m["employee_id"] for m in members["members"]))
     if members["too_large"]:
-        raise AppError(f"Nhóm có hơn {MAX_EMPLOYEES} nhân sự – tách nhóm trước khi soạn.", code="group_too_large")
+        raise AppError(
+            f"Nhóm có hơn {MAX_EMPLOYEES} nhân sự – tách nhóm trước khi soạn.", code="group_too_large"
+        )
     if not ids:
         raise AppError("Nhóm chưa có nhân sự nào theo dữ liệu đồng bộ BioStar.", code="group_empty")
     report = await build_report(session, ids, date_from, date_to, users_cache=users_cache)
@@ -145,7 +151,10 @@ async def compose(
             draft.status, draft.status_detail = "error", exc.message[:500]
         except Exception:
             log.exception("attendance_draft_compose_failed", group=g.name)
-            draft.status, draft.status_detail = "error", "Không soạn được bản nháp (lỗi hệ thống, xem nhật ký)."
+            draft.status, draft.status_detail = (
+                "error",
+                "Không soạn được bản nháp (lỗi hệ thống, xem nhật ký).",
+            )
         await session.flush()
         await record(
             session,

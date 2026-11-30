@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-import re
+import io
+import uuid
+import zipfile
 from datetime import date
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,24 +21,26 @@ from app.core.branding.service import logo_bytes
 from app.core.connections.service import open_connection
 from app.core.connectors.base import Purpose
 from app.core.db import get_session
-from app.core.errors import AppError, NotFound, PermissionDenied
+from app.core.errors import AppError, Conflict, NotFound, PermissionDenied
 from app.core.logging import get_logger
 from app.core.settings.service import save_settings
-from app.core.text import fold
+from app.core.storage.service import read_file
 from app.core.timeutil import TZ, today_vn
-from app.modules.lifecycle import attendance_groups
+from app.modules.lifecycle import attendance_drafts, attendance_groups
 from app.modules.lifecycle.attendance import (
     MAX_DAYS,
     MAX_EMPLOYEES,
+    Report,
     build_report,
     match_users,
     parse_ids,
     period_for_label,
+    period_label,
     to_xlsx,
 )
 from app.modules.lifecycle.attendance_input import MAX_FILE_BYTES, extract, rows_from_file, rows_from_text
 from app.modules.lifecycle.id_suggest import failed_sources
-from app.modules.lifecycle.models import Snapshot
+from app.modules.lifecycle.models import AttendanceDraft, Snapshot
 from app.modules.lifecycle.normalize import id_key
 from app.modules.lifecycle.parsing import name_key
 from app.modules.lifecycle.queries import latest_run
@@ -127,7 +131,8 @@ async def preview_employees(
         if s_.system == "sdp_user" and s_.data.get("employee_id"):
             sdp_by_key.setdefault(id_key(s_.data["employee_id"]), []).append(s_.data.get("name") or "")
     bs_users = [s_.data for s_ in snaps if s_.system == "biostar_user"]
-    by_user = match_users(ids, bs_users)  # one pass over all users
+    clash = Report(ids, today_vn(), today_vn())
+    by_user = match_users(ids, bs_users, clash)  # one pass over all users
     users_by_id = {str(u.get("user_id")): u for u in bs_users}
     bs_by_emp: dict[str, list[dict[str, Any]]] = {}
     for uid, emp in by_user.items():
@@ -146,7 +151,9 @@ async def preview_employees(
         sdp_names = sdp_by_key.get(id_key(emp))
         sdp_name = sdp_names[0] if sdp_names else None
         bs = bs_by_emp.get(emp, [])
-        if bs and sdp_names:
+        if emp in clash.unresolved:  # last 5 digits shared with another ID / BioStar user: nobody is matched
+            status = "collision"
+        elif bs and sdp_names:
             keys = {name_key(n) for n in sdp_names}
             status = "ok" if any(name_key(b["name"]) in keys for b in bs) else "name_differs"
         elif bs:
@@ -221,6 +228,7 @@ async def put_attendance_settings(
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     """Saved under its own key (audited by the core settings service); nothing is re-parsed."""
+    before = {g.id for g in (await attendance_groups.load(session)).groups}
     saved = await save_settings(
         session,
         user.actor,
@@ -229,6 +237,7 @@ async def put_attendance_settings(
         attendance_groups.AttendanceSettings,
         body,
     )
+    await attendance_drafts.cancel_unsent(session, user.actor, before - {g.id for g in saved.groups})
     await session.commit()
     return saved.model_dump(mode="json")
 
@@ -288,8 +297,7 @@ async def export_group_attendance(
         message=f"Nhóm {group.name}, kỳ {body.period}: {len(ids)} Mã NV, {len(report.scans)} lượt quẹt",
     )
     await session.commit()
-    slug = re.sub(r"[^a-z0-9]+", "-", fold(group.name)).strip("-") or "nhom"
-    name = f"ChamCong_{slug}_{date_to:%Y-%m}.xlsx"
+    name = attendance_drafts.file_name(group.name, date_to)
     return Response(
         to_xlsx(report, await logo_bytes(session)),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -301,3 +309,183 @@ async def export_group_attendance(
             "X-Read-Error-Detail": quote("\n".join(report.errors)[:1500]),
         },
     )
+
+
+# ---------------------------------------------------------------- mail drafts
+send_perm = require("lifecycle.attendance.send")
+PeriodQ = Query(pattern=r"^(0[1-9]|1[0-2])/\d{4}$")  # MM/yyyy = the period ending on the 25th
+
+
+def draft_json(
+    d: AttendanceDraft | None, group: attendance_groups.AttendanceGroup, label: str, can_send: bool
+) -> dict[str, Any]:
+    if d is None:
+        return {"id": None, "group_id": group.id, "group_name": group.name, "period": label, "status": "none",
+                "to": group.to, "cc": group.cc, "has_file": False, "warnings": [], "rejected": [],
+                "employee_count": 0, "missing_count": 0}  # fmt: skip
+    return {
+        "id": str(d.id), "group_id": d.group_id, "group_name": group.name, "period": label, "status": d.status,
+        "status_detail": d.status_detail, "employee_count": d.employee_count, "missing_count": d.missing_count,
+        "warnings": d.warnings, "to": d.to, "cc": d.cc, "subject": d.subject,
+        "body": d.body if can_send else None, "synced_at": d.synced_at, "created_at": d.created_at,
+        "downloaded_at": d.downloaded_at, "sent_at": d.sent_at, "sent_via": d.sent_via,
+        "rejected": d.rejected, "has_file": d.file_id is not None,
+    }  # fmt: skip
+
+
+async def drafts_for(session: AsyncSession, user: CurrentUser, label: str) -> list[dict[str, Any]]:
+    """Every configured group with its draft for the period (or status ``none``)."""
+    end = attendance_drafts.period_end_of(label)
+    groups = (await attendance_groups.load(session)).groups
+    rows = {
+        d.group_id: d
+        for d in await session.scalars(select(AttendanceDraft).where(AttendanceDraft.period_end == end))
+    }
+    can_send = user.has("lifecycle.attendance.send")
+    return [draft_json(rows.get(g.id), g, label, can_send) for g in groups]
+
+
+@router.get("/attendance/drafts")
+async def list_drafts(
+    period: str = PeriodQ,
+    user: CurrentUser = Depends(export_perm),
+    session: AsyncSession = Depends(get_session),
+) -> list[dict[str, Any]]:
+    return await drafts_for(session, user, period)
+
+
+class ComposeIn(BaseModel):
+    period: str = Field(pattern=r"^(0[1-9]|1[0-2])/\d{4}$")
+    group_ids: list[str] | None = Field(default=None, max_length=30)
+
+
+@router.post("/attendance/drafts/compose")
+async def compose_drafts(
+    body: ComposeIn, user: CurrentUser = Depends(send_perm), session: AsyncSession = Depends(get_session)
+) -> list[dict[str, Any]]:
+    await attendance_drafts.compose(
+        session, user.actor, attendance_drafts.period_end_of(body.period), body.group_ids,
+        users_cache={}, commit_each=True,
+    )  # fmt: skip
+    await session.commit()
+    return await drafts_for(session, user, body.period)
+
+
+async def _editable(session: AsyncSession, draft_id: uuid.UUID) -> AttendanceDraft:
+    d = await session.get(AttendanceDraft, draft_id, with_for_update=True)
+    if d is None:
+        raise NotFound("Không tìm thấy bản nháp.")
+    if d.status not in attendance_drafts.EDITABLE:
+        raise Conflict("Bản nháp đã gửi, đang gửi hoặc đã huỷ – không sửa được.", code="draft_not_editable")
+    return d
+
+
+class DraftPatch(BaseModel):
+    model_config = {"extra": "forbid"}  # To / CC come from the group configuration only
+
+    subject: str | None = Field(default=None, min_length=1, max_length=300, pattern=r"^[^\r\n]+$")
+    body: str | None = Field(default=None, min_length=1, max_length=20000)
+
+
+@router.patch("/attendance/drafts/{draft_id}")
+async def patch_draft(
+    draft_id: uuid.UUID,
+    body: DraftPatch,
+    user: CurrentUser = Depends(send_perm),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    d = await _editable(session, draft_id)
+    before = {"subject": d.subject, "body": d.body}
+    if body.subject is not None:
+        d.subject = body.subject
+    if body.body is not None:
+        d.body = body.body
+    await record(
+        session, actor=user.actor, module_id=MODULE_ID, action="lifecycle.attendance_draft_edited",
+        target_type="attendance_draft", target_id=str(d.id), target_label=d.group_name,
+        before=before, after={"subject": d.subject, "body": d.body},
+    )  # fmt: skip
+    await session.commit()
+    group = next((g for g in (await attendance_groups.load(session)).groups if g.id == d.group_id), None)
+    return draft_json(d, group, period_label(d.period_end), True) if group else {"id": str(d.id)}
+
+
+@router.post("/attendance/drafts/{draft_id}/cancel")
+async def cancel_draft(
+    draft_id: uuid.UUID, user: CurrentUser = Depends(send_perm), session: AsyncSession = Depends(get_session)
+) -> dict[str, Any]:
+    d = await _editable(session, draft_id)
+    d.status, d.status_detail = "cancelled", "Đã huỷ bởi người dùng."
+    await record(
+        session, actor=user.actor, module_id=MODULE_ID, action="lifecycle.attendance_draft_cancelled",
+        target_type="attendance_draft", target_id=str(d.id), target_label=d.group_name,
+        message=f"Nhóm {d.group_name}, kỳ {period_label(d.period_end)}",
+    )  # fmt: skip
+    await session.commit()
+    return {"id": str(d.id), "status": d.status}
+
+
+def _xlsx_response(data: bytes, name: str, synced: Any) -> Response:
+    return Response(
+        data,
+        media_type=attendance_drafts.XLSX,
+        headers={
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "X-Data-At": synced.isoformat() if synced else "",
+        },
+    )
+
+
+@router.get("/attendance/drafts/files.zip")
+async def drafts_zip(
+    period: str = PeriodQ,
+    user: CurrentUser = Depends(export_perm),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    """The Excel files of the period's drafts (what the mails carry), not a fresh export."""
+    end = attendance_drafts.period_end_of(period)
+    rows = (
+        await session.scalars(
+            select(AttendanceDraft)
+            .where(
+                AttendanceDraft.period_end == end,
+                AttendanceDraft.file_id.is_not(None),
+                AttendanceDraft.status != "cancelled",
+            )
+            .order_by(AttendanceDraft.group_name)
+        )
+    ).all()
+    if not rows:
+        raise NotFound("Kỳ này chưa có bản nháp nào có file Excel.")
+    buf = io.BytesIO()
+    used: set[str] = set()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for d in rows:
+            assert d.file_id is not None
+            _, data = await read_file(session, d.file_id)
+            name = d.filename
+            while name in used:  # two group names can share a slug
+                name = f"{len(used)}_{d.filename}"
+            used.add(name)
+            zf.writestr(name, data)
+    await record(
+        session, actor=user.actor, module_id=MODULE_ID, action="lifecycle.attendance_drafts_zipped",
+        message=f"Kỳ {period}: {len(rows)} file",
+    )  # fmt: skip
+    await session.commit()
+    return Response(
+        buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="ChamCong_{end:%Y-%m}.zip"'},
+    )
+
+
+@router.get("/attendance/drafts/{draft_id}/file")
+async def draft_file(
+    draft_id: uuid.UUID, _: CurrentUser = Depends(export_perm), session: AsyncSession = Depends(get_session)
+) -> Response:
+    d = await session.get(AttendanceDraft, draft_id)
+    if d is None or d.file_id is None:
+        raise NotFound("Bản nháp chưa có file Excel.")
+    _, data = await read_file(session, d.file_id)
+    return _xlsx_response(data, d.filename, d.synced_at)
