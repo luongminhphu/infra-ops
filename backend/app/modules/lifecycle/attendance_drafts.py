@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from jinja2 import TemplateError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,6 +23,7 @@ from app.modules.lifecycle import attendance_groups as ag
 from app.modules.lifecycle.attendance import (
     MAX_EMPLOYEES,
     build_report,
+    latest_closed_period,
     period_for_label,
     period_label,
     to_xlsx,
@@ -33,6 +34,7 @@ from app.modules.lifecycle.settings import MODULE_ID
 log = get_logger(__name__)
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 KEEP = {"sent", "sending", "unknown"}  # never overwritten by a re-compose
+MAX_AUTO_ATTEMPTS = 3
 EDITABLE = {"draft", "failed", "error"}  # subject/body may change, the draft may be cancelled
 
 
@@ -150,11 +152,14 @@ async def compose(
     *,
     users_cache: dict[str, list[dict[str, Any]]] | None = None,
     force: bool = False,
+    auto: bool = False,
 ) -> list[AttendanceDraft]:
     """Create or refresh the draft of each group, committing after every group. Drafts already sent / being
     sent / unknown are returned untouched; one already downloaded needs ``force`` (409 ``draft_downloaded``).
     A group that cannot be composed gets status ``error`` and never blocks the others; with no complete
-    BioStar snapshot at all nothing is composed and the call raises (a general error, not a group's)."""
+    BioStar snapshot at all nothing is composed and the call raises (a general error, not a group's).
+    ``auto`` (worker): only a missing draft or one in ``error`` is composed (never revives ``cancelled``),
+    and every automatic try counts in ``attempts``."""
     settings = await ag.load(session)
     groups = [g for g in settings.groups if group_ids is None or g.id in group_ids]
     if not groups:
@@ -182,10 +187,19 @@ async def compose(
     out: list[AttendanceDraft] = []
     for g in groups:
         draft = await _lock_draft(session, actor, period_end, g)
-        if draft.status in KEEP or (draft.downloaded_at and not force):  # decided on the locked row
+        fresh = (
+            draft.status == "draft" and draft.file_id is None
+        )  # just inserted (a composed draft has a file)
+        if (
+            draft.status in KEEP
+            or (draft.downloaded_at and not force)
+            or (auto and not (fresh or (draft.status == "error" and draft.attempts < MAX_AUTO_ATTEMPTS)))
+        ):  # decided on the locked row
             await session.commit()
             out.append(draft)
             continue
+        if auto:
+            draft.attempts += 1
         try:
             await _compose_one(session, actor, draft, g, settings, by_id.get(g.id), data, users_cache)
         except AppError as exc:
@@ -238,3 +252,79 @@ async def cancel_unsent(session: AsyncSession, actor: Actor, group_ids: set[str]
             message=f"Nhóm {d.group_name}, kỳ {period_label(d.period_end)}: nhóm bị xoá khỏi cấu hình",
         )
     return len(rows)
+
+
+def auto_period_end(now: datetime) -> date:
+    """Period (its 25th) the worker composes: this month's from 08:00 on the 26th (VN), else last month's,
+    so a worker that was off still catches up."""
+    now = now.astimezone(TZ)
+    return latest_closed_period((now - timedelta(hours=8)).date())[1]
+
+
+async def auto_compose(session: AsyncSession, now: datetime) -> dict[str, Any]:
+    """Hourly task: compose the drafts of the latest closed period that are missing (or in ``error`` with
+    fewer than 3 automatic tries). Sent / cancelled / any existing draft is never touched."""
+    settings = await ag.load(session)
+    if not settings.auto_draft or not settings.groups:
+        return {"skipped": "off"}
+    end = auto_period_end(now)
+    taken = {
+        gid
+        for gid, st, n in (
+            await session.execute(
+                select(AttendanceDraft.group_id, AttendanceDraft.status, AttendanceDraft.attempts).where(
+                    AttendanceDraft.period_end == end
+                )
+            )
+        ).all()
+        if st != "error" or n >= MAX_AUTO_ATTEMPTS
+    }
+    todo = [g.id for g in settings.groups if g.id not in taken]
+    if not todo:
+        return {"period": period_label(end), "composed": 0}
+    try:
+        drafts = await compose(session, Actor(None, "worker"), end, todo, users_cache={}, auto=True)
+    except AppError as exc:  # no complete BioStar snapshot: general, no attempt burned
+        log.warning("attendance_auto_draft_skipped", code=exc.code)
+        return {"period": period_label(end), "error": exc.code}
+    return {
+        "period": period_label(end),
+        "composed": sum(d.status == "draft" for d in drafts),
+        "errors": sum(d.status == "error" for d in drafts),
+    }
+
+
+async def next_action(session: AsyncSession, user: Any) -> list[dict[str, Any]]:
+    """One item per pay period that still has drafts to send (not downloaded, not finished)."""
+    is_error = AttendanceDraft.status == "error"
+    rows = (
+        await session.execute(
+            select(
+                AttendanceDraft.period_end,
+                func.count().filter(~is_error),
+                func.count().filter(is_error),
+            )
+            .where(
+                AttendanceDraft.status.in_(("draft", "failed", "unknown", "error")),
+                AttendanceDraft.downloaded_at.is_(None),
+            )
+            .group_by(AttendanceDraft.period_end)
+        )
+    ).all()
+    return [
+        {
+            "key": f"lifecycle.attendance_drafts.{end:%Y-%m}",
+            "kind": "attendance_drafts",
+            "priority": 2,
+            # A group whose draft could not be composed (error) needs a person too.
+            "title": f"Email chấm công kỳ {period_label(end)}: "
+            + ", ".join(
+                part for part in (f"{n} nhóm chờ gửi" if n else "", f"{e} nhóm lỗi soạn" if e else "") if part
+            ),
+            "detail": "",
+            "due": None,
+            "href": f"/lifecycle/attendance?tab=groups&period={period_label(end)}",
+            "action": "Xem và gửi",
+        }
+        for end, n, e in rows
+    ]

@@ -26,7 +26,7 @@ from app.core.logging import get_logger
 from app.core.settings.service import save_settings
 from app.core.storage.service import read_file
 from app.core.timeutil import TZ, today_vn
-from app.modules.lifecycle import attendance_drafts, attendance_groups
+from app.modules.lifecycle import attendance_drafts, attendance_groups, attendance_mail
 from app.modules.lifecycle.attendance import (
     MAX_DAYS,
     MAX_EMPLOYEES,
@@ -328,7 +328,11 @@ PeriodQ = Query(pattern=r"^(0[1-9]|1[0-2])/\d{4}$")  # MM/yyyy = the period endi
 
 
 def draft_json(
-    d: AttendanceDraft | None, group: attendance_groups.AttendanceGroup, label: str, can_send: bool
+    d: AttendanceDraft | None,
+    group: attendance_groups.AttendanceGroup,
+    label: str,
+    can_send: bool,
+    names: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     if d is None:
         return {"id": None, "group_id": group.id, "group_name": group.name, "period": label, "status": "none",
@@ -340,7 +344,8 @@ def draft_json(
         "warnings": d.warnings, "to": d.to, "cc": d.cc, "subject": d.subject,
         "body": d.body if can_send else None, "synced_at": d.synced_at, "created_at": d.created_at,
         "downloaded_at": d.downloaded_at, "sent_at": d.sent_at, "sent_via": d.sent_via,
-        "rejected": d.rejected, "has_file": d.file_id is not None,
+        "rejected": d.rejected, "has_file": d.file_id is not None, "filename": d.filename,
+        "sent_by_name": (names or {}).get(d.sent_by or "") if can_send else None,
     }  # fmt: skip
 
 
@@ -353,7 +358,8 @@ async def drafts_for(session: AsyncSession, user: CurrentUser, label: str) -> li
         for d in await session.scalars(select(AttendanceDraft).where(AttendanceDraft.period_end == end))
     }
     can_send = user.has("lifecycle.attendance.send")
-    return [draft_json(rows.get(g.id), g, label, can_send) for g in groups]
+    names = await attendance_mail.names_by_upn(session, {d.sent_by for d in rows.values() if d.sent_by})
+    return [draft_json(rows.get(g.id), g, label, can_send, names) for g in groups]
 
 
 @router.get("/attendance/drafts")
@@ -510,3 +516,34 @@ async def draft_file(
     )  # fmt: skip
     await session.commit()
     return _xlsx_response(data, d.filename, d.synced_at)
+
+
+async def _item(session: AsyncSession, user: CurrentUser, d: AttendanceDraft) -> dict[str, Any]:
+    items = await drafts_for(session, user, period_label(d.period_end))
+    return next((i for i in items if i["group_id"] == d.group_id), {"id": str(d.id), "status": d.status})
+
+
+@router.post("/attendance/drafts/{draft_id}/send")
+async def send_draft(
+    draft_id: uuid.UUID, user: CurrentUser = Depends(send_perm), session: AsyncSession = Depends(get_session)
+) -> dict[str, Any]:
+    return await _item(session, user, await attendance_mail.send(session, user, draft_id))
+
+
+@router.post("/attendance/drafts/{draft_id}/eml")
+async def draft_eml(
+    draft_id: uuid.UUID, user: CurrentUser = Depends(send_perm), session: AsyncSession = Depends(get_session)
+) -> Response:
+    name, data = await attendance_mail.download_eml(session, user, draft_id)
+    return Response(
+        data,
+        media_type="message/rfc822",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"},
+    )
+
+
+@router.post("/attendance/drafts/{draft_id}/mark-sent")
+async def mark_draft_sent(
+    draft_id: uuid.UUID, user: CurrentUser = Depends(send_perm), session: AsyncSession = Depends(get_session)
+) -> dict[str, Any]:
+    return await _item(session, user, await attendance_mail.mark_sent(session, user, draft_id))
