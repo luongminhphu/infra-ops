@@ -344,19 +344,26 @@ def draft_json(
     can_send: bool,
     names: dict[str, str] | None = None,
 ) -> dict[str, Any]:
+    recipients: dict[str, Any]
+    if d is None:
+        recipients = {"to": group.to, "cc": group.cc, "rejected": []}
+    else:
+        unsent = d.status not in ("sent", "sending", "cancelled")  # a resend re-reads the configuration
+        to, cc = (group.to, group.cc) if unsent else (d.to, d.cc)
+        recipients = {"to": to, "cc": cc, "subject": d.subject, "rejected": d.rejected}
+    if not can_send:  # least privilege: addresses and subject only for whoever may send
+        recipients = {"to_count": len(recipients["to"]), "cc_count": len(recipients["cc"])}
     if d is None:
         return {"id": None, "group_id": group.id, "group_name": group.name, "period": label, "status": "none",
-                "to": group.to, "cc": group.cc, "has_file": False, "warnings": [], "rejected": [],
-                "employee_count": 0, "missing_count": 0}  # fmt: skip
-    unsent = d.status not in ("sent", "sending", "unknown", "cancelled")  # shows what would be sent now
-    to, cc = (group.to, group.cc) if unsent else (d.to, d.cc)
+                "has_file": False, "warnings": [], "employee_count": 0, "missing_count": 0, **recipients}  # fmt: skip
     return {
         "id": str(d.id), "group_id": d.group_id, "group_name": group.name, "period": label, "status": d.status,
         "status_detail": d.status_detail, "employee_count": d.employee_count, "missing_count": d.missing_count,
-        "warnings": d.warnings, "to": to, "cc": cc, "subject": d.subject,
+        "warnings": d.warnings, **recipients,
         "body": d.body if can_send else None, "synced_at": d.synced_at, "created_at": d.created_at,
+        "updated_at": d.updated_at,
         "downloaded_at": d.downloaded_at, "sent_at": d.sent_at, "sent_via": d.sent_via,
-        "rejected": d.rejected, "has_file": d.file_id is not None, "filename": d.filename,
+        "has_file": d.file_id is not None, "filename": d.filename,
         "sent_by_name": (names or {}).get(d.sent_by or "") if can_send else None,
     }  # fmt: skip
 
