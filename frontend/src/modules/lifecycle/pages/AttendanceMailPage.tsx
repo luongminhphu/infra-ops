@@ -51,7 +51,7 @@ export function AttendanceMailPage() {
       ) : items.length === 0 ? (
         <EmptyState icon={Mail} title="Chưa có nhóm chấm công">Tạo nhóm ở Cấu hình module › BioStar › Nhóm chấm công.</EmptyState>
       ) : (
-        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)] [&>*]:min-w-0">
           <nav aria-label="Nhóm của kỳ" className="rounded-md border border-line bg-surface shadow-card">
             <ul className="divide-y divide-line">
               {items.map((d) => (
@@ -255,7 +255,7 @@ function DraftForm({ draft: d, period }: { draft: AttendanceDraft; period: strin
           <Button onClick={() => void copy()}><Copy className="size-4" aria-hidden="true" />Sao chép nội dung</Button>
           {d.status !== "sent" && d.status !== "cancelled" && (
             <Button onClick={() => eml.mutate()} loading={eml.isPending} disabled={d.status === "sending" || dirty}>
-              {!eml.isPending && <Download className="size-4" aria-hidden="true" />}Tải bản nháp .eml (mở bằng Outlook trên Windows)
+              {!eml.isPending && <Download className="size-4" aria-hidden="true" />}Tải bản nháp .eml
             </Button>
           )}
           {d.status !== "sent" && d.status !== "cancelled" && (
@@ -270,6 +270,9 @@ function DraftForm({ draft: d, period }: { draft: AttendanceDraft; period: strin
             <Button variant="ghost" onClick={() => setConfirmCancel(true)}>Huỷ bản nháp</Button>
           )}
         </div>
+        {d.status !== "sent" && d.status !== "cancelled" && (
+          <p className="text-xs text-muted">File .eml mở dạng bản nháp trong Outlook trên Windows; bạn bấm Gửi trong Outlook.</p>
+        )}
         {d.downloaded_at && d.status !== "sent" && <p className="text-sm text-muted">Đã tải .eml lúc {formatDateTime(d.downloaded_at)}. Sau khi gửi bằng Outlook, bấm “Đánh dấu đã gửi”.</p>}
       </form>
       <ConfirmDialog open={confirm} onClose={() => setConfirm(false)} onConfirm={() => send.mutate()} title={resend ? "Gửi lại email qua SMTP?" : "Gửi email qua SMTP?"} confirmLabel={resend ? "Gửi lại" : "Gửi"} confirmVariant="primary">

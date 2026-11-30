@@ -248,11 +248,13 @@ function GroupDialog({ group, others, bioGroups, userCount, serverErrors, saving
               return (
                 <li key={g.name}>
                   <button type="button" disabled={!!taken} onClick={() => { setChosen([...chosen, g.name]); touch("biostar_groups"); }}
-                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-line-strong bg-surface px-2.5 text-sm hover:bg-surface-2 disabled:cursor-not-allowed disabled:bg-surface-2 disabled:text-muted">
+                    className="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-2xl py-0.5 text-left border border-line-strong bg-surface px-2.5 text-sm hover:bg-surface-2 disabled:cursor-not-allowed disabled:bg-surface-2 disabled:text-muted">
                     <Plus className="size-3.5" aria-hidden="true" />
-                    {g.name}
-                    {g.users != null && <span className="tabular text-muted">({userCount.get(g.name)})</span>}
-                    {taken && <span> – đã thuộc {taken}</span>}
+                    <span>
+                      {g.name}
+                      {g.users != null && <span className="tabular text-muted"> ({userCount.get(g.name)})</span>}
+                      {taken && <span> – đã thuộc {taken}</span>}
+                    </span>
                   </button>
                 </li>
               );
