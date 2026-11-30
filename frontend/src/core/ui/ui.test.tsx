@@ -85,6 +85,14 @@ describe("ConfirmDangerDialog", () => {
     await userEvent.click(button);
     expect(onConfirm).toHaveBeenCalledOnce();
   });
+
+  it("uses the primary style when confirmVariant is primary", () => {
+    const a = render(<ConfirmDialog open onClose={() => {}} onConfirm={() => {}} title="A" confirmLabel="Danger">x</ConfirmDialog>);
+    const danger = screen.getByRole("button", { name: "Danger" }).className;
+    a.unmount();
+    render(<ConfirmDialog open onClose={() => {}} onConfirm={() => {}} title="B" confirmLabel="Prim" confirmVariant="primary">x</ConfirmDialog>);
+    expect(screen.getByRole("button", { name: "Prim" }).className).not.toBe(danger);
+  });
 });
 
 describe("fold (diacritic-insensitive search)", () => {

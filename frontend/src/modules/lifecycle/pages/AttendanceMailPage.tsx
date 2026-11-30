@@ -3,7 +3,8 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, CircleCheck, Copy, Download, FileSpreadsheet, Mail, PenLine, Save, Send, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
-import { api, downloadFile, errorMessage } from "@/core/api/client";
+import { ApiError, api, downloadFile, errorMessage } from "@/core/api/client";
+import { useAuth } from "@/core/auth/AuthProvider";
 import { formatDateTime, isoDateVn } from "@/core/lib/format";
 import { Button, buttonVariants } from "@/core/ui/button";
 import { ConfirmDialog } from "@/core/ui/confirm-dialog";
@@ -15,6 +16,15 @@ import { DraftStatusBadge, draftsKey, lastSync, periodOptions, useDrafts, type A
 
 const BASE = "/api/lifecycle/attendance/drafts";
 const VIA: Record<string, string> = { smtp: "SMTP", eml: "Outlook", manual: "đánh dấu tay" };
+const CONFIG_CODES = ["no_smtp_profile", "no_recipients"];
+const ACTION_ERRORS: Record<string, string> = {
+  no_recipients: "Nhóm này chưa có người nhận nên chưa gửi được. Thêm người nhận ở Cấu hình module › BioStar › Nhóm chấm công.",
+  no_smtp_profile: "Chưa cấu hình tài khoản gửi email (SMTP) nên chưa gửi qua SMTP được. Có thể tải bản nháp .eml và gửi bằng Outlook.",
+  already_sending: "Email đang được gửi. Chờ vài giây rồi tải lại trang để xem kết quả; đừng bấm gửi lần nữa.",
+  draft_not_sendable: "Bản nháp này không còn ở trạng thái gửi được (đã gửi, đã huỷ hoặc đã được soạn lại). Tải lại trang để xem trạng thái mới.",
+  group_deleted: "Nhóm chấm công này đã bị xoá nên không gửi được.",
+  draft_not_markable: "Bản nháp này không thể đánh dấu đã gửi ở trạng thái hiện tại. Tải lại trang để xem trạng thái mới.",
+};
 
 export function AttendanceMailPage() {
   const [params, setParams] = useSearchParams();
@@ -67,6 +77,8 @@ export function AttendanceMailPage() {
 
 function DraftForm({ draft: d, period }: { draft: AttendanceDraft; period: string }) {
   const qc = useQueryClient();
+  const { can } = useAuth();
+  const [actionError, setActionError] = useState<{ code: string; message: string } | null>(null);
   const [subject, setSubject] = useState(d.subject);
   const [body, setBody] = useState(d.body ?? "");
   const [touched, setTouched] = useState(false);
@@ -74,13 +86,18 @@ function DraftForm({ draft: d, period }: { draft: AttendanceDraft; period: strin
   const [confirmCancel, setConfirmCancel] = useState(false);
   const done = (item: AttendanceDraft) => qc.setQueryData<AttendanceDraft[]>(draftsKey(period), (old) => old?.map((x) => (x.group_id === item.group_id ? item : x)));
   const fail = (e: unknown) => toast.error(errorMessage(e));
+  const failAction = (e: unknown) => {
+    const code = e instanceof ApiError ? e.code : "";
+    if (ACTION_ERRORS[code]) setActionError({ code, message: ACTION_ERRORS[code]! });
+    else fail(e);
+  };
 
   const readOnly = d.status === "sent" || d.status === "sending" || d.status === "cancelled" || !d.id;
   const dirty = subject !== d.subject || body !== (d.body ?? "");
   const subjectError = subject.trim() ? "" : "Nhập tiêu đề email.";
   const recipients = d.to.length + d.cc.length;
   const sendable = !!d.id && d.has_file && d.to.length > 0 && !dirty && ["draft", "failed"].includes(d.status);
-  const fileName = `cham-cong-${d.group_name}-${period.replace("/", "-")}.xlsx`;
+  const fileName = d.filename ?? "";
 
   const save = useMutation({
     mutationFn: () => api<AttendanceDraft>(`${BASE}/${d.id}`, { method: "PATCH", json: { subject, body } }),
@@ -89,19 +106,21 @@ function DraftForm({ draft: d, period }: { draft: AttendanceDraft; period: strin
   });
   const send = useMutation({
     mutationFn: () => api<AttendanceDraft>(`${BASE}/${d.id}/send`, { method: "POST" }),
+    onMutate: () => setActionError(null),
     onSuccess: (r) => {
       done(r);
       if (r.status === "sent" && !r.rejected.length) toast.success("Đã gửi email.");
       else if (r.status === "failed") toast.error("Gửi không thành công – xem kết quả bên dưới.");
       else toast.warning("Cần kiểm tra kết quả gửi bên dưới.");
     },
-    onError: fail,
+    onError: failAction,
     onSettled: () => setConfirm(false),
   });
   const mark = useMutation({
     mutationFn: () => api<AttendanceDraft>(`${BASE}/${d.id}/mark-sent`, { method: "POST" }),
+    onMutate: () => setActionError(null),
     onSuccess: (r) => { done(r); toast.success("Đã đánh dấu đã gửi."); },
-    onError: fail,
+    onError: failAction,
   });
   const cancel = useMutation({
     mutationFn: () => api<unknown>(`${BASE}/${d.id}/cancel`, { method: "POST" }),
@@ -158,7 +177,7 @@ function DraftForm({ draft: d, period }: { draft: AttendanceDraft; period: strin
         {d.status === "sent" && (
           <p role="status" className="flex items-center gap-2 rounded-md border border-line bg-done-soft px-3 py-2 text-sm">
             <CircleCheck className="size-4 shrink-0 text-done" aria-hidden="true" />
-            Đã gửi {sentAt}{d.sent_by ? ` bởi ${d.sent_by}` : ""}{d.sent_via ? ` qua ${VIA[d.sent_via] ?? d.sent_via}` : ""}.
+            Đã gửi {sentAt}{d.sent_by_name ?? d.sent_by ? ` bởi ${d.sent_by_name ?? d.sent_by}` : ""}{d.sent_via ? ` qua ${VIA[d.sent_via] ?? d.sent_via}` : ""}.
           </p>
         )}
         {d.status === "unknown" && (
@@ -176,6 +195,17 @@ function DraftForm({ draft: d, period }: { draft: AttendanceDraft; period: strin
           <div role="alert" className="rounded-md border border-waiting bg-waiting-soft px-3 py-2 text-sm">
             <p className="font-medium">Gửi được {Math.max(0, total - d.rejected.length)}/{total} người nhận. Máy chủ từ chối:</p>
             <ul className="list-disc pl-5">{d.rejected.map((r) => <li key={r}>{r}</li>)}</ul>
+          </div>
+        )}
+        {actionError && (
+          <div role="alert" className="flex items-start gap-2 rounded-md border border-failed bg-failed-soft px-3 py-2 text-sm">
+            <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <p className="text-pretty">
+              {actionError.message}
+              {CONFIG_CODES.includes(actionError.code) && can("lifecycle.settings.manage") && (
+                <> <Link to="/lifecycle/settings?tab=biostar" className="font-medium text-primary underline">Cấu hình</Link></>
+              )}
+            </p>
           </div>
         )}
         {d.warnings.length > 0 && (
@@ -240,8 +270,8 @@ function DraftForm({ draft: d, period }: { draft: AttendanceDraft; period: strin
         </div>
         {d.downloaded_at && d.status !== "sent" && <p className="text-sm text-muted">Đã tải .eml lúc {formatDateTime(d.downloaded_at)}. Sau khi gửi bằng Outlook, bấm “Đánh dấu đã gửi”.</p>}
       </form>
-      <ConfirmDialog open={confirm} onClose={() => setConfirm(false)} onConfirm={() => send.mutate()} title="Gửi email qua SMTP?" confirmLabel="Gửi">
-        Gửi tới {d.to.length} người nhận{d.cc.length ? ` (CC ${d.cc.length})` : ""}, kèm file {fileName}. Email đã gửi không thu hồi được.
+      <ConfirmDialog open={confirm} onClose={() => setConfirm(false)} onConfirm={() => send.mutate()} title="Gửi email qua SMTP?" confirmLabel="Gửi" confirmVariant="primary">
+        Gửi tới {d.to.length} người nhận{d.cc.length ? ` (CC ${d.cc.length})` : ""}{fileName ? `, kèm file ${fileName}` : ""}. Email đã gửi không thu hồi được.
       </ConfirmDialog>
       <ConfirmDialog open={confirmCancel} onClose={() => setConfirmCancel(false)} onConfirm={() => cancel.mutate()} title="Huỷ bản nháp?" confirmLabel="Huỷ bản nháp">
         Bản nháp của nhóm {d.group_name} sẽ bị huỷ; bạn có thể soạn lại sau.

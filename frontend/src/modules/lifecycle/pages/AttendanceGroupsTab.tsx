@@ -1,14 +1,15 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Download, FileArchive, Mail, PenLine, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
-import { api, errorMessage } from "@/core/api/client";
+import { ApiError, api, errorMessage } from "@/core/api/client";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { formatDate, formatDateTime, isoDateVn } from "@/core/lib/format";
 import { Button, buttonVariants } from "@/core/ui/button";
 import { DataTable } from "@/core/ui/data-table";
+import { ConfirmDialog } from "@/core/ui/confirm-dialog";
 import { EmptyState, ErrorState, LoadingRows, Panel } from "@/core/ui/feedback";
 import { Field, Select } from "@/core/ui/field";
 import { HelpTip } from "@/core/ui/help-tip";
@@ -35,6 +36,8 @@ export interface AttendanceDraft {
   downloaded_at: string | null;
   sent_at: string | null;
   sent_by?: string | null;
+  sent_by_name?: string | null;
+  filename?: string | null;
   sent_via: "smtp" | "eml" | "manual" | null;
   rejected: string[];
   has_file: boolean;
@@ -99,16 +102,52 @@ export function AttendanceGroupsTab() {
   const items = q.data ?? [];
   const pending = items.some((d) => d.status === "sending");
 
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [forceGroup, setForceGroup] = useState<AttendanceDraft | null>(null);
+  const mergeDrafts = (r: AttendanceDraft[]) =>
+    qc.setQueryData<AttendanceDraft[]>(draftsKey(period), (old) => old?.map((x) => r.find((n) => n.group_id === x.group_id) ?? x));
+  const composeOne = (group_id: string, force = false) =>
+    api<AttendanceDraft[]>(`${BASE}/drafts/compose`, { method: "POST", json: { period, group_ids: [group_id], ...(force ? { force: true } : {}) } });
+
   const compose = useMutation({
-    mutationFn: (group_ids?: string[]) => api<AttendanceDraft[]>(`${BASE}/drafts/compose`, { method: "POST", json: { period, group_ids } }),
-    onSuccess: (r) => {
-      qc.setQueryData(draftsKey(period), r);
-      const bad = r.filter((d) => d.status === "error").length;
-      if (bad) toast.warning(`Đã soạn ${r.length - bad}/${r.length} nhóm; ${bad} nhóm lỗi – xem cột Tình trạng.`);
-      else toast.success(`Đã soạn ${r.length} bản nháp email.`);
+    mutationFn: ({ group, force }: { group: AttendanceDraft; force?: boolean }) => composeOne(group.group_id, force),
+    onSuccess: (r) => { mergeDrafts(r); setForceGroup(null); toast.success("Đã soạn nháp."); },
+    onError: (e, { group, force }) => {
+      // The .eml was already downloaded for Outlook: ask before replacing it.
+      if (!force && e instanceof ApiError && e.code === "draft_downloaded") setForceGroup(group);
+      else { setForceGroup(null); toast.error(errorMessage(e)); }
     },
-    onError: (e) => toast.error(errorMessage(e)),
   });
+
+  // One request per group (each stays well under the proxy timeout); a failed group does not stop the rest.
+  const composeAll = async () => {
+    const todo = items.filter((d) => d.status !== "sent" && d.status !== "sending");
+    let ok = 0;
+    let kept = 0;
+    const failed: string[] = [];
+    for (const [i, g] of todo.entries()) {
+      setProgress({ done: i, total: todo.length });
+      try {
+        mergeDrafts(await composeOne(g.group_id));
+        ok++;
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "no_member_snapshot") {
+          toast.error(errorMessage(e));
+          setProgress(null);
+          void qc.invalidateQueries({ queryKey: draftsKey(period) });
+          return;
+        }
+        if (e instanceof ApiError && e.code === "draft_downloaded") kept++;
+        else failed.push(g.group_name);
+      }
+    }
+    setProgress(null);
+    void qc.invalidateQueries({ queryKey: draftsKey(period) });
+    const notes = [kept ? `${kept} nhóm đã tải .eml được giữ nguyên (dùng “Soạn lại” từng nhóm nếu cần)` : "", failed.length ? `lỗi: ${failed.join(", ")}` : ""].filter(Boolean);
+    if (notes.length) toast.warning(`Đã soạn ${ok}/${todo.length} nhóm; ${notes.join("; ")}.`);
+    else toast.success(`Đã soạn ${ok} bản nháp email.`);
+  };
+  const busy = progress !== null || compose.isPending;
 
   const columns = useMemo<ColumnDef<AttendanceDraft, unknown>[]>(
     () => [
@@ -177,7 +216,7 @@ export function AttendanceGroupsTab() {
                 </a>
               )}
               {canSend && !locked && (
-                <Button size="sm" onClick={() => compose.mutate([d.group_id])} disabled={compose.isPending || pending} aria-label={`${d.status === "none" ? "Soạn" : "Soạn lại"} nhóm ${d.group_name}`}>
+                <Button size="sm" onClick={() => compose.mutate({ group: d })} disabled={busy || pending} aria-label={`${d.status === "none" ? "Soạn" : "Soạn lại"} nhóm ${d.group_name}`}>
                   <PenLine className="size-4" aria-hidden="true" />{d.status === "none" ? "Soạn" : "Soạn lại"}
                 </Button>
               )}
@@ -192,7 +231,7 @@ export function AttendanceGroupsTab() {
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [can, canSend, compose.isPending, pending, period],
+    [can, canSend, busy, pending, period],
   );
 
   const synced = lastSync(items);
@@ -211,8 +250,8 @@ export function AttendanceGroupsTab() {
             </a>
           )}
           {canSend && (
-            <Button size="sm" variant="primary" onClick={() => compose.mutate(undefined)} loading={compose.isPending} disabled={pending || items.length === 0}>
-              {!compose.isPending && <PenLine className="size-4" aria-hidden="true" />}Soạn tất cả
+            <Button size="sm" variant="primary" onClick={() => void composeAll()} loading={progress !== null} disabled={busy || pending || items.length === 0}>
+              {progress === null && <PenLine className="size-4" aria-hidden="true" />}Soạn tất cả
             </Button>
           )}
         </>
@@ -224,6 +263,9 @@ export function AttendanceGroupsTab() {
             {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
           </Select>
         </Field>
+        <p role="status" aria-live="polite" className={progress ? "text-sm" : "sr-only"}>
+          {progress ? `Đang soạn ${Math.min(progress.done + 1, progress.total)}/${progress.total}…` : ""}
+        </p>
         {synced && <p className="text-sm text-muted">Dữ liệu BioStar đồng bộ thành công lần cuối {formatDateTime(synced)}.</p>}
         {q.isLoading ? (
           <LoadingRows rows={4} />
@@ -239,6 +281,16 @@ export function AttendanceGroupsTab() {
           />
         )}
       </div>
+      <ConfirmDialog
+        open={!!forceGroup}
+        onClose={() => setForceGroup(null)}
+        onConfirm={() => forceGroup && compose.mutate({ group: forceGroup, force: true })}
+        title="Soạn lại bản nháp đã tải về?"
+        confirmLabel="Soạn lại"
+        confirmVariant="primary"
+      >
+        Bản nháp của nhóm {forceGroup?.group_name} đã được tải về để gửi bằng Outlook. Soạn lại sẽ thay file và nội dung bản nháp; file .eml đã tải trước đó sẽ không còn khớp.
+      </ConfirmDialog>
     </Panel>
   );
 }

@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Download, FileSpreadsheet, ScanSearch } from "lucide-react";
+import { Download, FileSpreadsheet, ScanSearch, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { fold, formatDateTime } from "@/core/lib/format";
 import { useDebounced } from "@/core/lib/useDebounced";
@@ -122,6 +122,8 @@ interface Result {
   requested: number;
   notFound: number;
   notFoundIds: string[];
+  collisions: number;
+  collisionIds: string[];
   readOk: number;
   readErrors: string[];
   sources: string[]; // per BioStar: IDs matched on the last 5 digits and scans read
@@ -252,6 +254,8 @@ function AttendanceByIds() {
         requested: Number(h.get("X-Requested") ?? count ?? 0),
         notFound: Number(h.get("X-Not-Found") ?? 0),
         notFoundIds: (h.get("X-Not-Found-Ids") ?? "").split(",").filter(Boolean),
+        collisions: Number(h.get("X-Collisions") ?? 0),
+        collisionIds: (h.get("X-Collision-Ids") ?? "").split(",").filter(Boolean),
         readOk: Number(h.get("X-Read-Ok") ?? 0),
         readErrors: detail ? detail.split("\n") : [],
         sources: decodeURIComponent(h.get("X-Source-Detail") ?? "").split("\n").filter(Boolean),
@@ -261,7 +265,7 @@ function AttendanceByIds() {
       else toast.success("Đã xuất báo cáo chấm công.");
     } catch (e) {
       toast.error(errorMessage(e));
-      setResult({ file: "", from, to, requested: count ?? 0, notFound: 0, notFoundIds: [], readOk: 0, readErrors: [], sources: [], error: errorMessage(e) });
+      setResult({ file: "", from, to, requested: count ?? 0, notFound: 0, notFoundIds: [], collisions: 0, collisionIds: [], readOk: 0, readErrors: [], sources: [], error: errorMessage(e) });
     } finally {
       setBusy(false);
     }
@@ -494,6 +498,17 @@ function ResultPanel({ result, busy, onAgain }: { result: Result | null; busy: b
             <ul className="mt-1 list-disc pl-5">
               {result.readErrors.map((e) => <li key={e}>{e}</li>)}
             </ul>
+          </div>
+        )}
+        {result.collisions > 0 && (
+          <div role="alert" className="rounded-md border border-waiting bg-waiting-soft px-3 py-2">
+            <p className="flex items-center gap-1 font-medium">
+              <TriangleAlert className="size-4" aria-hidden="true" />Trùng 5 số cuối – không tính lượt quẹt, xem sheet Ghi chú
+            </p>
+            <p className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+              {result.collisionIds.map((id) => <Mono key={id}>{id}</Mono>)}
+              {result.collisions > result.collisionIds.length && <span className="text-muted">và {result.collisions - result.collisionIds.length} mã khác</span>}
+            </p>
           </div>
         )}
         {result.notFound > 0 && (
