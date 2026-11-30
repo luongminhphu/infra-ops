@@ -118,6 +118,32 @@ describe("AttendanceGroupsTab", () => {
   });
 });
 
+describe("AttendanceGroupsTab (more)", () => {
+  it("shows a partial send as a warning badge", async () => {
+    stub([draft({ status: "sent", sent_at: "2026-11-27T03:00:00Z", sent_via: "smtp", rejected: ["c@x.vn"] })]);
+    wrap(<AttendanceGroupsTab />);
+    expect(await screen.findByText(/Đã gửi một phần/)).toBeTruthy();
+  });
+
+  it("shows recipient counts for someone without the send permission", async () => {
+    perms = new Set(["lifecycle.attendance.export"]);
+    const { to: _t, cc: _c, subject: _s, rejected: _r, ...rest } = draft();
+    stub([{ ...rest, to_count: 2, cc_count: 1 } as AttendanceDraft]);
+    wrap(<AttendanceGroupsTab />);
+    expect(await screen.findByText("Khối VP")).toBeTruthy();
+    expect(screen.queryByText("Chưa có người nhận")).toBeNull();
+  });
+
+  it("compose all skips sent, unknown and cancelled drafts", async () => {
+    const others = (["sent", "unknown", "cancelled"] as const).map((status, i) => draft({ id: `x${i}`, group_id: `x${i}`, status }));
+    stub([...others, none], (_url, init) => (init?.method === "POST" ? json([{ ...none, status: "draft" }]) : undefined));
+    wrap(<AttendanceGroupsTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Soạn tất cả" }));
+    await waitFor(() => expect(calls("POST")).toHaveLength(1));
+    expect(JSON.parse((calls("POST")[0]![1] as RequestInit).body as string).group_ids).toEqual(["g2"]);
+  });
+});
+
 describe("AttendanceMailPage", () => {
   const page = () => wrap(<AttendanceMailPage />, "/mail?period=11%2F2026&group=g1");
 
@@ -144,18 +170,19 @@ describe("AttendanceMailPage", () => {
 
   it("sends through the confirm dialog and shows partial rejection", async () => {
     stub([draft()], (url, init) =>
-      init?.method === "POST" && url.endsWith("/send") ? json(draft({ status: "sent", sent_at: "2026-11-27T03:00:00Z", sent_via: "smtp", sent_by: "an", sent_by_name: "Nguyễn An", rejected: ["c@x.vn"] })) : undefined);
+      init?.method === "POST" && url.endsWith("/send") ? json(draft({ status: "sent", sent_at: "2026-11-27T03:00:00Z", sent_via: "smtp", sent_by: "an", sent_by_name: "Nguyễn An", rejected: ["c@x.vn"], status_detail: "Gửi được 2/3 địa chỉ." })) : undefined);
     page();
     await userEvent.click(await screen.findByRole("button", { name: "Gửi qua SMTP" }));
     const dlg = await screen.findByRole("dialog");
     // Sending is not destructive: the confirm button is not the danger style.
     expect(within(dlg).getByRole("button", { name: "Gửi" }).className).not.toMatch(/danger|failed/);
+    expect(within(dlg).getByText(/Bạn cũng được CC một bản/)).toBeTruthy();
     expect(within(dlg).getByText(/Gửi tới 2 người nhận \(CC 1\), kèm file cham-cong-Khối VP-11-2026\.xlsx/)).toBeTruthy();
     expect(calls("POST")).toHaveLength(0);
     await userEvent.click(within(dlg).getByRole("button", { name: "Gửi" }));
     await waitFor(() => expect(calls("POST")).toHaveLength(1));
     expect(String(calls("POST")[0]![0])).toBe("/api/lifecycle/attendance/drafts/d1/send");
-    expect(await screen.findByText(/Gửi được 2\/3 người nhận/)).toBeTruthy();
+    expect(await screen.findByText(/Gửi được 2\/3 địa chỉ\. Máy chủ từ chối/)).toBeTruthy();
     expect(screen.getByText("c@x.vn")).toBeTruthy();
     // Sent: form is read only and the sent line is shown.
     expect(screen.getByText(/Đã gửi 27\/11\/2026 10:00 bởi Nguyễn An qua SMTP/)).toBeTruthy();
@@ -180,6 +207,8 @@ describe("AttendanceMailPage", () => {
     page();
     expect(await screen.findByText(/Kiểm bản CC trong Hộp thư đến/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Đánh dấu đã gửi" }));
+    expect(calls("POST")).toHaveLength(0); // asks first
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Đánh dấu đã gửi" }));
     await waitFor(() => expect(calls("POST")).toHaveLength(1));
     expect(String(calls("POST")[0]![0])).toBe("/api/lifecycle/attendance/drafts/d1/mark-sent");
   });
@@ -204,5 +233,34 @@ describe("AttendanceMailPage", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Gửi qua SMTP" }));
     await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Gửi" }));
     expect(await screen.findByText(/chưa có địa chỉ email hợp lệ/)).toBeTruthy();
+  });
+  it("blocks saving an empty body and shows the field error", async () => {
+    stub([draft()]);
+    page();
+    const body = await screen.findByLabelText("Nội dung");
+    await userEvent.clear(body);
+    await userEvent.tab();
+    expect(await screen.findByText("Nhập nội dung email.")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /Lưu nháp/ }));
+    expect(calls("PATCH")).toHaveLength(0);
+  });
+
+  it("does not offer mark-sent while sending", async () => {
+    stub([draft({ status: "sending", downloaded_at: "2026-11-26T03:00:00Z" })]);
+    page();
+    await screen.findAllByText("Đang gửi");
+    expect(screen.queryByRole("button", { name: "Đánh dấu đã gửi" })).toBeNull();
+  });
+
+  it("refetches before the send confirmation and after a refused send", async () => {
+    stub([draft()], (url, init) =>
+      init?.method === "POST" && url.endsWith("/send") ? json({ error: { code: "draft_not_sendable", message: "x" } }, 409) : undefined);
+    page();
+    const listCalls = () => vi.mocked(fetch).mock.calls.filter((c) => String(c[0]).includes("drafts?")).length;
+    await userEvent.click(await screen.findByRole("button", { name: "Gửi qua SMTP" }));
+    await screen.findByRole("dialog");
+    expect(listCalls()).toBe(2);
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Gửi" }));
+    await waitFor(() => expect(listCalls()).toBe(3));
   });
 });

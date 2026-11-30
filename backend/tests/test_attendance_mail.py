@@ -312,3 +312,57 @@ async def test_resend_unknown_needs_confirmation(admin, env) -> None:  # type: i
             )
         )
     assert row is not None and row.after == {"resend": True}
+
+
+async def test_all_to_rejected_is_failed_and_resendable(admin, env) -> None:  # type: ignore[no-untyped-def]
+    await _group(admin, env)
+    did = await _draft()
+    Fake.result = {"hr@x.vn": (550, b"no")}  # To refused, Cc accepted
+    j = (await admin.post(f"{D}/{did}/send")).json()
+    assert (
+        j["status"] == "failed"
+        and j["rejected"] == ["hr@x.vn"]
+        and "mọi người nhận chính" in j["status_detail"]
+    )
+    Fake.result = {}
+    assert (await admin.post(f"{D}/{did}/send")).json()["status"] == "sent"
+
+
+async def test_settings_put_known_group_ids(admin, env) -> None:  # type: ignore[no-untyped-def]
+    await _group(admin, env)
+    other = {"id": "b" * 32, "name": "Beta", "biostar_groups": ["Beta"], "to": ["b@x.vn"], "cc": []}
+    mine = {"id": G1, "name": "Alpha", "biostar_groups": ["Alpha"], "to": ["hr@x.vn"], "cc": []}
+    assert (await admin.put(S, json={"groups": [mine, other]})).status_code == 200  # someone else added Beta
+    r = await admin.put(S, json={"groups": [mine], "known_group_ids": [G1]})  # stale client
+    assert r.status_code == 409 and r.json()["error"]["code"] == "settings_changed"
+    ids = {g["id"] for g in (await admin.get(S)).json()["groups"]}
+    assert ids == {G1, "b" * 32}
+    ok = await admin.put(S, json={"groups": [mine], "known_group_ids": [G1, "b" * 32]})  # deliberate removal
+    assert ok.status_code == 200 and [g["id"] for g in ok.json()["groups"]] == [G1]
+
+
+async def test_export_only_user_sees_counts_not_addresses(admin, client, env) -> None:  # type: ignore[no-untyped-def]
+    await _group(admin, env)
+    await _draft(rejected=["x@x.vn"])
+    roles = {x["code"]: x["id"] for x in (await admin.get("/api/core/roles")).json()}
+    upn = "att-mail-op@test.local"
+    if upn not in {u["upn"] for u in (await admin.get("/api/core/users")).json()}:
+        r = await admin.post(
+            "/api/core/users", json={"upn": upn, "display_name": upn, "role_ids": [roles["operator"]]}
+        )
+        assert r.status_code == 201, r.text
+    await client.login(upn)
+    r = await client.get(D, params={"period": "11/2026"})
+    assert r.status_code == 200, r.text
+    j = r.json()[0]
+    assert j["to_count"] == 1 and j["cc_count"] == 1 and j["body"] is None
+    assert not {"to", "cc", "subject", "rejected"} & j.keys()
+    assert {"to", "cc", "subject", "rejected"} <= (await admin.get(D, params={"period": "11/2026"})).json()[
+        0
+    ].keys()
+
+
+async def test_unknown_draft_shows_current_recipients(admin, env) -> None:  # type: ignore[no-untyped-def]
+    await _group(admin, env, to=["new@x.vn"], cc=[])
+    await _draft(status="unknown")
+    assert (await admin.get(D, params={"period": "11/2026"})).json()[0]["to"] == ["new@x.vn"]

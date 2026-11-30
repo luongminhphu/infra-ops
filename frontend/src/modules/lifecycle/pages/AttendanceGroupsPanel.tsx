@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { CircleAlert, Pencil, Plus, Trash2, X } from "lucide-react";
@@ -26,6 +26,8 @@ const emailError = (text: string) => {
   const bad = lines(text).filter((x) => !EMAIL.test(x) || x.length > 254);
   return bad.length ? `Địa chỉ email không hợp lệ: ${bad.slice(0, 3).join(", ")}` : "";
 };
+
+const mailOf = (s: AttendanceSettings) => ({ smtp_profile_id: s.smtp_profile_id, mail_subject: s.mail_subject, mail_body: s.mail_body, auto_draft: s.auto_draft });
 
 /** Server validation details as { field: message } for a group; the rest goes to `general`. */
 function serverFields(error: unknown): Record<string, string> {
@@ -57,12 +59,26 @@ export function AttendanceGroupsPanel({ smtpProfiles }: { smtpProfiles: { id: st
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [mail, setMail] = useState<Pick<AttendanceSettings, "smtp_profile_id" | "mail_subject" | "mail_body" | "auto_draft"> | null>(null);
   const saved = settings.data;
+  // The e-mail fields being edited survive a group save / delete: only an untouched form follows the server.
+  const baseline = useRef<string | null>(null);
   useEffect(() => {
-    if (saved) setMail({ smtp_profile_id: saved.smtp_profile_id, mail_subject: saved.mail_subject, mail_body: saved.mail_body, auto_draft: saved.auto_draft });
+    if (!saved) return;
+    const fresh = mailOf(saved);
+    setMail((m) => (m === null || JSON.stringify(m) === baseline.current ? fresh : m));
+    baseline.current = JSON.stringify(fresh);
   }, [saved]);
+  const mailDirty = !!mail && !!saved && JSON.stringify(mail) !== JSON.stringify(mailOf(saved));
 
+  // Build the payload from the settings as they are on the server right now (not the cached copy), changing only
+  // what this panel edits; `known_group_ids` lets the server refuse if a group appeared in between (409).
   const put = useMutation({
-    mutationFn: (body: AttendanceSettings) => api<AttendanceSettings>("/api/lifecycle/attendance/settings", { method: "PUT", json: body }),
+    mutationFn: async (change: (fresh: AttendanceSettings) => AttendanceSettings) => {
+      const fresh = await api<AttendanceSettings>("/api/lifecycle/attendance/settings");
+      return api<AttendanceSettings>("/api/lifecycle/attendance/settings", {
+        method: "PUT",
+        json: { ...change(fresh), known_group_ids: fresh.groups.map((g) => g.id) },
+      });
+    },
     onSuccess: async () => {
       toast.success("Đã lưu cấu hình nhóm chấm công.");
       setEditing(null);
@@ -82,7 +98,7 @@ export function AttendanceGroupsPanel({ smtpProfiles }: { smtpProfiles: { id: st
   const counts = new Map((info.data?.groups ?? []).map((g) => [g.id, g]));
   const userCount = new Map((bio.data?.items ?? []).map((g) => [g.name, g.users]));
   const groups = saved?.groups ?? [];
-  const saveGroups = (next: Group[]) => put.mutate({ ...saved!, groups: next });
+  const saveGroups = (change: (fresh: Group[]) => Group[]) => put.mutate((f) => ({ ...f, groups: change(f.groups) }));
   const unassigned = info.data?.unassigned;
 
   return (
@@ -162,7 +178,7 @@ export function AttendanceGroupsPanel({ smtpProfiles }: { smtpProfiles: { id: st
               </HelpTip>
             </div>
             {fieldErrors.general && !editing && <p role="alert" className="text-sm text-failed">{fieldErrors.general}</p>}
-            <div><Button variant="primary" loading={put.isPending} onClick={() => put.mutate({ ...saved!, ...mail })}>Lưu email báo cáo</Button></div>
+            <div><Button variant="primary" loading={put.isPending} onClick={() => put.mutate((f) => ({ ...f, ...mail }))}>Lưu email báo cáo{mailDirty && <><span aria-hidden="true"> •</span><span className="sr-only"> (có thay đổi chưa lưu)</span></>}</Button></div>
           </div>
         </details>
       )}
@@ -177,10 +193,10 @@ export function AttendanceGroupsPanel({ smtpProfiles }: { smtpProfiles: { id: st
           serverErrors={fieldErrors}
           saving={put.isPending}
           onClose={() => setEditing(null)}
-          onSave={(g) => saveGroups(editing === "new" ? [...groups, g] : groups.map((x) => (x.id === g.id ? g : x)))}
+          onSave={(g) => saveGroups((all) => (editing === "new" ? [...all, g] : all.map((x) => (x.id === g.id ? g : x))))}
         />
       )}
-      <ConfirmDialog open={!!deleting} onClose={() => setDeleting(null)} onConfirm={() => saveGroups(groups.filter((g) => g.id !== deleting?.id))} title="Xoá nhóm chấm công" confirmLabel="Xoá nhóm">
+      <ConfirmDialog open={!!deleting} onClose={() => setDeleting(null)} onConfirm={() => saveGroups((all) => all.filter((g) => g.id !== deleting?.id))} title="Xoá nhóm chấm công" confirmLabel="Xoá nhóm">
         Xoá nhóm “{deleting?.name}”? Bản nháp email chưa gửi của nhóm này sẽ bị huỷ. Các nhóm BioStar trong nhóm sẽ trở thành chưa phân nhóm.
       </ConfirmDialog>
     </Panel>

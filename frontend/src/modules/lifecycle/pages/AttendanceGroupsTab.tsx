@@ -27,19 +27,23 @@ export interface AttendanceDraft {
   employee_count: number;
   missing_count: number;
   warnings: string[];
-  to: string[];
-  cc: string[];
-  subject: string;
+  // Addresses and subject only for people who may send; the others get the counts (to_count / cc_count).
+  to?: string[];
+  cc?: string[];
+  to_count?: number;
+  cc_count?: number;
+  subject?: string;
   body: string | null;
   synced_at: string | null;
   created_at: string | null;
+  updated_at?: string | null;
   downloaded_at: string | null;
   sent_at: string | null;
   sent_by?: string | null;
   sent_by_name?: string | null;
   filename?: string | null;
   sent_via: "smtp" | "eml" | "manual" | null;
-  rejected: string[];
+  rejected?: string[];
   has_file: boolean;
 }
 
@@ -58,8 +62,10 @@ const BADGE: Record<DraftStatus, [Status, string]> = {
 };
 const VIA: Record<string, string> = { smtp: "SMTP", eml: "Outlook", manual: "đánh dấu tay" };
 
+export const toCount = (d: AttendanceDraft) => d.to?.length ?? d.to_count ?? 0;
+
 export function DraftStatusBadge({ d }: { d: AttendanceDraft }) {
-  const [status, label] = BADGE[d.status];
+  const [status, label] = d.status === "sent" && d.rejected?.length ? (["warning", "Đã gửi một phần"] as [Status, string]) : BADGE[d.status];
   const sent = d.status === "sent" ? ` ${formatDate(d.sent_at)}${d.sent_via ? ` (qua ${VIA[d.sent_via] ?? d.sent_via})` : ""}` : "";
   return <StatusBadge status={status} label={label + sent} />;
 }
@@ -121,7 +127,7 @@ export function AttendanceGroupsTab() {
 
   // One request per group (each stays well under the proxy timeout); a failed group does not stop the rest.
   const composeAll = async () => {
-    const todo = items.filter((d) => d.status !== "sent" && d.status !== "sending");
+    const todo = items.filter((d) => ["none", "draft", "failed", "error"].includes(d.status));
     let ok = 0;
     let kept = 0;
     const failed: string[] = [];
@@ -157,10 +163,10 @@ export function AttendanceGroupsTab() {
       {
         id: "to",
         header: "Người nhận",
-        accessorFn: (d) => d.to.length,
+        accessorFn: (d) => toCount(d),
         cell: (c) => {
           const d = c.row.original;
-          if (d.to.length) return <span className="tabular">{d.to.length}</span>;
+          if (toCount(d)) return <span className="tabular">{toCount(d)}</span>;
           return (
             <span className="block">
               <StatusBadge status="warning" label="Chưa có người nhận" />

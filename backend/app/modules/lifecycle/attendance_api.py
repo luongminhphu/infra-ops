@@ -247,7 +247,13 @@ async def put_attendance_settings(
             raise AppError(
                 "Kết nối SMTP đã chọn không tồn tại hoặc không phải SMTP.", code="bad_smtp_profile"
             )
+    known = body.pop("known_group_ids", None)  # ids the client saw: a group added meanwhile must not vanish
     before = {g.id for g in (await attendance_groups.load(session)).groups}
+    sent_ids = {g.get("id") for g in body.get("groups") or [] if isinstance(g, dict)}
+    if known is not None and before - set(known) - sent_ids:
+        raise Conflict(
+            "Cấu hình nhóm vừa được người khác thay đổi – tải lại trang rồi thử lại.", code="settings_changed"
+        )
     saved = await save_settings(
         session,
         user.actor,
@@ -445,6 +451,7 @@ async def patch_draft(
         before=before, after={"subject": d.subject, "body": d.body},
     )  # fmt: skip
     await session.commit()
+    await session.refresh(d)  # server-side updated_at
     group = next((g for g in (await attendance_groups.load(session)).groups if g.id == d.group_id), None)
     return draft_json(d, group, period_label(d.period_end), True) if group else {"id": str(d.id)}
 
@@ -546,6 +553,7 @@ async def _item(session: AsyncSession, user: CurrentUser, d: AttendanceDraft) ->
     ghost = attendance_groups.AttendanceGroup(
         id=d.group_id, name=d.group_name, biostar_groups=["-"], to=d.to, cc=d.cc
     )
+    await session.refresh(d)  # server-side updated_at
     names = await attendance_mail.names_by_upn(session, {d.sent_by} if d.sent_by else set())
     return draft_json(d, ghost, period_label(d.period_end), user.has("lifecycle.attendance.send"), names)
 

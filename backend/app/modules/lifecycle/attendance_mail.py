@@ -133,7 +133,10 @@ async def send(
         )
         status, detail = "sent", ""
         total = len({a.lower() for a in [*to, *cc]})
-        if rejected:
+        if {a.lower() for a in to} <= {str(r).lower() for r in rejected}:
+            status, error = "failed", "to_rejected"
+            detail = "Máy chủ từ chối mọi người nhận chính (To) – kiểm tra địa chỉ rồi gửi lại."
+        elif rejected:
             detail = f"Gửi được {max(total - len(rejected), 0)}/{total} địa chỉ."
     except smtp.SmtpError as exc:
         error = exc.code
@@ -142,7 +145,7 @@ async def send(
     except Exception:  # outcome unknown once sending started
         log.exception("attendance_mail_send_failed")
         error = "smtp_unknown"
-    if error and error != "smtp_unknown":
+    if error and error not in ("smtp_unknown", "to_rejected"):
         status, detail = "failed", f"Gửi không thành công ({error}). Có thể gửi lại."
     rejected = [str(r) for r in rejected]
 

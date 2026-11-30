@@ -137,3 +137,22 @@ async def test_incomplete_read_is_error_not_draft(admin, configured, respx_mock,
     assert (d.status, d.attempts) == ("error", 1) and "Đọc thiếu nguồn" in d.status_detail
     await run(vn(11, 27, 10))
     assert (await drafts())[0].attempts == 2
+
+
+async def test_auto_compose_expires_stale_sending(admin, configured, clean) -> None:  # type: ignore[no-untyped-def]  # noqa: F811
+    from datetime import UTC, timedelta
+    from datetime import datetime as dt
+
+    from sqlalchemy import update
+
+    await admin.put(S, json={**_cfg("Alpha"), "auto_draft": False})
+    async with get_sessionmaker()() as s:
+        s.add(AttendanceDraft(
+            period_end=dt(2026, 11, 25).date(), group_id="a" * 32, group_name="Alpha", to=[], cc=[],
+            subject="s", body="b", filename="f.xlsx", status="sending",
+        ))  # fmt: skip
+        await s.commit()
+        await s.execute(update(AttendanceDraft).values(updated_at=dt.now(UTC) - timedelta(minutes=11)))
+        await s.commit()
+    await run(vn(11, 27, 9))
+    assert [d.status for d in await drafts()] == ["unknown"]

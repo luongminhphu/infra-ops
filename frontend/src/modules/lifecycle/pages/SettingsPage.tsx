@@ -592,7 +592,10 @@ export function SettingsPage() {
             onChange={setExcludedGroups}
           />
         </Panel>
-        <AttendanceGroupsPanel smtpProfiles={profileOptions("smtp")} />
+        {/* Saved on its own (separate settings key): Enter in its fields must not submit the page form. */}
+        <div onKeyDown={(e) => { if (e.key === "Enter" && e.target instanceof HTMLInputElement) e.preventDefault(); }}>
+          <AttendanceGroupsPanel smtpProfiles={profileOptions("smtp")} />
+        </div>
       </div>
 
       <Panel title="Mặc định cho Job" description="Dùng cho các bước BioStar của Job onboard / offboard.">
@@ -891,7 +894,7 @@ export function SettingsPage() {
             </span>
           )}
           <Button disabled={!dirty} onClick={() => load(d.values)}>Hoàn tác thay đổi</Button>
-          <Button type="submit" variant="primary" loading={save.isPending}>Lưu cấu hình</Button>
+          <Button type="submit" variant="primary" loading={save.isPending} disabled={!dirty}>Lưu cấu hình</Button>
         </div>
       </form>
     </>

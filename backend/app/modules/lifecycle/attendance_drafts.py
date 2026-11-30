@@ -28,6 +28,7 @@ from app.modules.lifecycle.attendance import (
     period_label,
     to_xlsx,
 )
+from app.modules.lifecycle.attendance_mail import expire_stale_sending
 from app.modules.lifecycle.models import AttendanceDraft
 from app.modules.lifecycle.settings import MODULE_ID
 
@@ -267,6 +268,7 @@ def auto_period_end(now: datetime) -> date:
 async def auto_compose(session: AsyncSession, now: datetime) -> dict[str, Any]:
     """Hourly task: compose the drafts of the latest closed period that are missing (or in ``error`` with
     fewer than 3 automatic tries). Sent / cancelled / any existing draft is never touched."""
+    await expire_stale_sending(session)  # hourly: a stuck "sending" becomes "unknown" and is counted
     settings = await ag.load(session)
     if not settings.auto_draft or not settings.groups:
         return {"skipped": "off"}
