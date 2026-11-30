@@ -24,7 +24,7 @@ from app.core.audit.service import Actor, record
 from app.core.auth.deps import CurrentUser, require
 from app.core.auth.models import User
 from app.core.config import get_settings
-from app.core.connections.models import ConnectionProfile
+from app.core.connections.service import select_profile
 from app.core.db import get_session
 from app.core.errors import AppError, Conflict, NotFound
 from app.core.storage.models import StoredFile
@@ -523,12 +523,7 @@ async def receive_target(
 ) -> dict[str, Any]:
     """Which SDP connection "Nhập kho SDP" will write to (shown before the user confirms)."""
     settings = await load_module_settings(session)
-    stmt = select(ConnectionProfile).where(ConnectionProfile.system_type == "sdp")
-    if settings.sdp_profile_id:
-        stmt = stmt.where(ConnectionProfile.id == settings.sdp_profile_id)
-    else:
-        stmt = stmt.where(ConnectionProfile.environment == "prod", ConnectionProfile.enabled.is_(True))
-    prof = (await session.scalars(stmt.order_by(ConnectionProfile.created_at).limit(1))).first()
+    prof = await select_profile(session, "sdp", profile_id=settings.sdp_profile_id)
     return {
         "connection": {"name": prof.name, "environment": prof.environment, "enabled": prof.enabled}
         if prof

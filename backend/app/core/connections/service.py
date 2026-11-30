@@ -175,6 +175,27 @@ def build_context(profile: ConnectionProfile, purpose: Purpose, timeout: float) 
     )
 
 
+async def select_profile(
+    session: AsyncSession,
+    system_type: str,
+    *,
+    profile_id: uuid.UUID | None = None,
+    environment: str = "prod",
+    exclude: Collection[uuid.UUID] = (),
+) -> ConnectionProfile | None:
+    """The profile `open_connection` would use, or None. A pinned ``profile_id`` is returned even when disabled
+    (the caller reports that); the automatic choice is the oldest enabled profile of ``environment`` not in
+    ``exclude``. Never decrypts anything."""
+    stmt = select(ConnectionProfile).where(ConnectionProfile.system_type == system_type)
+    if profile_id:
+        stmt = stmt.where(ConnectionProfile.id == profile_id)
+    else:
+        stmt = stmt.where(ConnectionProfile.environment == environment, ConnectionProfile.enabled.is_(True))
+        if exclude:  # automatic choice: skip profiles the caller uses for something else
+            stmt = stmt.where(ConnectionProfile.id.not_in(list(exclude)))
+    return (await session.scalars(stmt.order_by(ConnectionProfile.created_at).limit(1))).first()
+
+
 async def open_connection(
     session: AsyncSession,
     system_type: str,
@@ -195,17 +216,11 @@ async def open_connection(
     profile (connectors with ``personal_credentials``), never the shared one; :class:`PersonalCredentialMissing`
     when they have not entered it. Background reads (sync) pass nothing and use the shared credential.
     """
-    stmt = select(ConnectionProfile).where(ConnectionProfile.system_type == system_type)
-    if profile_id:
-        stmt = stmt.where(ConnectionProfile.id == profile_id)
-    else:
-        stmt = stmt.where(ConnectionProfile.environment == environment, ConnectionProfile.enabled.is_(True))
-        if exclude:  # automatic choice: skip profiles the caller uses for something else
-            stmt = stmt.where(ConnectionProfile.id.not_in(list(exclude)))
-    profiles = (await session.scalars(stmt.order_by(ConnectionProfile.created_at))).all()
-    if not profiles:
+    profile = await select_profile(
+        session, system_type, profile_id=profile_id, environment=environment, exclude=exclude
+    )
+    if profile is None:
         raise CapabilityUnavailable(f"Chưa cấu hình kết nối cho hệ thống “{system_type}”.")
-    profile = profiles[0]
     if not profile.enabled:
         raise CapabilityUnavailable(f"Kết nối “{profile.name}” đang tắt.")
     if as_user is not None and connector_or_404(profile.system_type).personal_credentials:
@@ -343,7 +358,8 @@ def profile_snapshot(profile: ConnectionProfile) -> dict[str, Any]:
 async def personal_key_item(
     session: AsyncSession, user_id: uuid.UUID, system_type: str, profile_id: uuid.UUID | None
 ) -> dict[str, Any] | None:
-    """A "Việc tiếp theo" item asking the person for their own key, or None when they have it (or no profile)."""
+    """A "Việc tiếp theo" item asking the person for their own key, or None when they have it (or no profile).
+    Note: the automatic choice here ignores ``environment`` (open_connection restricts it to prod); left as is."""
     stmt = select(ConnectionProfile).where(ConnectionProfile.system_type == system_type)
     stmt = (
         stmt.where(ConnectionProfile.id == profile_id)

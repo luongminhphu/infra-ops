@@ -9,12 +9,11 @@ from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
 from app.core.audit.service import Actor, record
 from app.core.auth.deps import CurrentUser, require
-from app.core.connections.models import ConnectionProfile
-from app.core.connections.service import open_connection
+from app.core.connections.models import Credential
+from app.core.connections.service import open_connection, select_profile
 from app.core.connectors.base import Purpose
 from app.core.connectors.biostar import BioStarClient
 from app.core.db import get_session
@@ -118,7 +117,7 @@ _SYSTEM_LABEL = {
 
 async def _dry_run_preflight(session: AsyncSession, settings: Any, wf: Any, params: dict[str, Any]) -> None:
     """A dry run reads with the shared Read credential: every system the steps will touch must have one.
-    Keep the profile choice below in sync with `open_connection` (it is a copy of that logic).
+    The profile choice is `select_profile`, the same as `open_connection`.
     Only checks that the credential exists (never decrypts it)."""
     systems = {"sdp"} | {_WRITES_SYSTEM[w] for s in wf.steps if s.when(params) for w in s.writes}
     chosen = {
@@ -126,27 +125,21 @@ async def _dry_run_preflight(session: AsyncSession, settings: Any, wf: Any, para
         "exchange": settings.exchange_profile_id,
         "active_directory": settings.ad_profile_id,
         "msgraph": settings.graph_profile_id,
-        "biostar": main_biostar(settings).get("profile_id"),
     }
     missing: list[str] = []
     for system in sorted(systems):
-        stmt = select(ConnectionProfile).options(selectinload(ConnectionProfile.credentials))
-        stmt = stmt.where(ConnectionProfile.system_type == system)
-        if chosen[system]:
-            stmt = stmt.where(ConnectionProfile.id == chosen[system])
-        else:
-            stmt = stmt.where(ConnectionProfile.environment == "prod", ConnectionProfile.enabled.is_(True))
-            if system == "biostar":
-                stmt = stmt.where(
-                    ConnectionProfile.id.not_in([s.profile_id for s in settings.biostar_sources])
-                )
-        profile = (await session.scalars(stmt.order_by(ConnectionProfile.created_at))).first()
+        which = main_biostar(settings) if system == "biostar" else {"profile_id": chosen[system]}
+        profile = await select_profile(session, system, **which)
         label = _SYSTEM_LABEL[system]
         if profile is None:
             missing.append(f"Chưa cấu hình kết nối {label}")
         elif not profile.enabled:
             missing.append(f"Kết nối {profile.name} ({label}) đang tắt")
-        elif not any(c.purpose == Purpose.READ.value for c in profile.credentials):
+        elif not await session.scalar(
+            select(Credential.id).where(
+                Credential.profile_id == profile.id, Credential.purpose == Purpose.READ.value
+            )
+        ):
             missing.append(f"Kết nối {profile.name} ({label}) chưa có credential Read")
     if missing:
         raise AppError(
