@@ -22,6 +22,7 @@ from app.core.errors import NotFound
 from app.core.scheduler.service import get_task, request_run, task_out
 from app.core.settings.service import save_settings
 from app.core.text import fold_sql
+from app.modules.lifecycle.attendance_groups import latest_full_biostar_run, snapshot_tree, tree_nodes
 from app.modules.lifecycle.export import to_csv, to_xlsx
 from app.modules.lifecycle.models import IssueAck, LifecycleRequest, ReconRow, Snapshot, SyncRun
 from app.modules.lifecycle.parsing import classify_change_type, fold, html_to_text
@@ -437,9 +438,13 @@ async def biostar_groups(
         except Exception as exc:
             errors.append(getattr(exc, "message", None) or str(exc))
     names |= set(counts)
+    full = await latest_full_biostar_run(session)  # same run as the attendance members (F7)
+    users, tree = await snapshot_tree(session, full) if full else ([], None)
     return {
         "items": [{"name": n, "users": counts.get(n)} for n in sorted(names, key=str.lower)],
         "errors": errors,
+        "tree": tree_nodes(tree, users) if tree else [],
+        "tree_missing": tree is None,
     }
 
 

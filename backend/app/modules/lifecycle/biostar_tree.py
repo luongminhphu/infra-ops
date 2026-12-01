@@ -133,6 +133,9 @@ def _ancestors(tree: Tree, key: NodeKey) -> list[NodeKey]:
     return out
 
 
+ancestors = _ancestors  # public alias for callers outside this module
+
+
 def assign(
     tree: Tree, groups: list[tuple[str, list[str]]]
 ) -> tuple[dict[NodeKey, str], list[Overlap], dict[str, list[str]]]:

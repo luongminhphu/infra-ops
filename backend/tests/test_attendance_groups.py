@@ -103,7 +103,7 @@ async def test_members_from_last_full_biostar_run(admin, clean_runs) -> None:  #
     assert [m["employee_id"] for m in by["Kinh doanh"]["members"]] == ["004000", "1003551"]
     assert [m["active"] for m in by["Kinh doanh"]["members"]] == [False, True]  # inactive still counted
     assert by["IT"]["collisions"] == [] and not by["IT"]["too_large"]
-    assert d["unassigned"] == {"count": 2, "groups": {"Vendors": 2}}
+    assert d["unassigned"] == {"count": 2, "groups": {"Vendors": 2}, "excluded": 0}
 
 
 async def test_no_full_run_is_an_error(admin, clean_runs) -> None:  # type: ignore[no-untyped-def]
