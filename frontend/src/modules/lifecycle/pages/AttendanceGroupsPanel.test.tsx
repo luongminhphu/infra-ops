@@ -131,6 +131,97 @@ describe("AttendanceGroupsPanel", () => {
     await waitFor(() => expect((screen.getByLabelText("Tiêu đề mẫu") as HTMLInputElement).value).toBe(`${att.mail_subject} X`));
   });
 
+  describe("group tree", () => {
+    const n = (id: string, name: string, path: string[], parent: string | null, total: number, root = false) =>
+      ({ key: `s|${id}`, source: "s", id, name, path, path_label: path.join(" / "), depth: root ? 0 : path.length, parent_key: parent ? `s|${parent}` : null, users_direct: total, users_total: total, is_root: root });
+    const nodes = [
+      n("1", "All Users", [], null, 20, true),
+      n("2", "FL-02", ["FL-02"], "1", 5), n("3", "MAN", ["FL-02", "MAN"], "2", 2),
+      n("4", "FL-05", ["FL-05"], "1", 9), n("5", "MAN", ["FL-05", "MAN"], "4", 4), n("6", "IT", ["FL-05", "IT"], "4", 5),
+      n("7", "VP", ["VP"], "1", 2),
+    ];
+    const treeBio = { ...bio, tree: nodes, tree_missing: false };
+    const open = async (extra?: (url: string) => Response | undefined) => {
+      stub((url) => (url.includes("user-groups") ? json(treeBio) : extra?.(url)));
+      wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+      await screen.findByText(/nhóm BioStar · /);
+      await userEvent.click(screen.getByRole("button", { name: "Tạo nhóm" }));
+      const dlg = await screen.findByRole("dialog");
+      await userEvent.type(within(dlg).getByLabelText(/Tên nhóm/), "X");
+      return dlg;
+    };
+    const save = async (dlg: HTMLElement) => {
+      await userEvent.click(within(dlg).getByRole("button", { name: "Lưu nhóm chấm công" }));
+      await waitFor(() => expect(puts()).toHaveLength(1));
+      return JSON.parse((puts()[0]![1] as RequestInit).body as string).groups.at(-1).biostar_groups;
+    };
+
+    it("choosing a parent includes its children and sends the bare unique name", async () => {
+      const dlg = await open();
+      await userEvent.click(within(dlg).getByRole("button", { name: "Mở rộng FL-05" }));
+      await userEvent.click(within(dlg).getByRole("checkbox", { name: /^FL-05/ }));
+      const it = within(dlg).getByRole("checkbox", { name: /^IT/ }) as HTMLInputElement;
+      expect(it.checked && it.disabled).toBe(true);
+      expect(within(dlg).getAllByText(/đã gồm trong FL-05/).length).toBe(2);
+      expect(await save(dlg)).toEqual(["FL-05"]);
+    });
+
+    it("sends the path when the leaf name is not unique, and the root cannot be chosen", async () => {
+      const dlg = await open();
+      expect((within(dlg).getByRole("checkbox", { name: /^All Users/ }) as HTMLInputElement).disabled).toBe(true);
+      expect(within(dlg).getByText(/gồm mọi người/)).toBeTruthy();
+      await userEvent.click(within(dlg).getByRole("button", { name: "Mở rộng FL-05" }));
+      await userEvent.click(within(dlg).getByRole("checkbox", { name: /^MAN/ }));
+      expect(await save(dlg)).toEqual(["FL-05 / MAN"]);
+    });
+
+    it("disables nodes of another group, directly or through the parent", async () => {
+      const dlg = await open();
+      // "VP" belongs to Khối VP; the filter keeps the ancestors of a match
+      await userEvent.type(within(dlg).getByLabelText("Lọc nhóm BioStar"), "vp");
+      expect((within(dlg).getByRole("checkbox", { name: /^VP/ }) as HTMLInputElement).disabled).toBe(true);
+      expect(within(dlg).getByText(/– thuộc Khối VP/)).toBeTruthy();
+      expect(within(dlg).queryByRole("checkbox", { name: /^FL-05/ })).toBeNull();
+    });
+
+    it("falls back to the flat list with a notice when the tree is missing", async () => {
+      stub((url) => (url.includes("user-groups") ? json({ ...bio, tree: [], tree_missing: true }) : undefined));
+      wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+      await userEvent.click(await screen.findByRole("button", { name: "Tạo nhóm" }));
+      const dlg = await screen.findByRole("dialog");
+      expect(await within(dlg).findByText(/Cần đồng bộ lại BioStar để có cây nhóm/)).toBeTruthy();
+      expect(within(dlg).getByRole("button", { name: /KHO/ })).toBeTruthy();
+    });
+
+    it("shows overlaps, missing selectors, excluded count and tree_missing", async () => {
+      stub((url) => (url.includes("attendance/groups") ? json({
+        ...info, tree_missing: true,
+        groups: [{ ...info.groups[0], missing: ["VP"] }],
+        overlaps: [{ kind: "parent_child", node_path: "FL-05 / IT", group: "B", other_group: "A" }],
+        unassigned: { count: 3, groups: { "FL-05 / IT": 3 }, excluded: 2 },
+      }) : undefined));
+      wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+      expect(await screen.findByText(/“IT” \(FL-05 \/ IT\) thuộc cả “B” và “A” – tính cho “B”/)).toBeTruthy();
+      expect(screen.getByText(/VP – không còn trên BioStar/)).toBeTruthy();
+      expect(screen.getByText(/trong đó 2 thuộc nhóm loại trừ khỏi đối soát/)).toBeTruthy();
+      expect(screen.getByText(/Cần đồng bộ lại BioStar để có cây nhóm/)).toBeTruthy();
+    });
+
+    it("shows group_overlap at the BioStar field", async () => {
+      vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) =>
+        init?.method === "PUT" ? new Response(JSON.stringify({ error: { code: "group_overlap", message: "Chồng lấn", details: [{ loc: ["groups", 1, "biostar_groups"], msg: "IT đã thuộc FL-05 của nhóm Khối VP" }] } }), { status: 400, headers: { "content-type": "application/json" } })
+          : url.includes("attendance/settings") ? json(att) : url.includes("attendance/groups") ? json(info) : url.includes("user-groups") ? json(treeBio) : json({})));
+      wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+      await screen.findByText(/nhóm BioStar · /);
+      await userEvent.click(screen.getByRole("button", { name: "Tạo nhóm" }));
+      const dlg = await screen.findByRole("dialog");
+      await userEvent.type(within(dlg).getByLabelText(/Tên nhóm/), "X");
+      await userEvent.click(within(dlg).getByRole("checkbox", { name: /^FL-02/ }));
+      await userEvent.click(within(dlg).getByRole("button", { name: "Lưu nhóm chấm công" }));
+      expect(await within(dlg).findByText(/IT đã thuộc FL-05 của nhóm Khối VP/)).toBeTruthy();
+    });
+  });
+
   it("Enter in the panel does not submit the page settings", async () => {
     stub((url) => (url.includes("/lifecycle/settings") ? json({
       values: { rtr_requester_name: "RTR", allocation_matrix: { cells: [], levels: [], devices: [] }, change_type_map: {}, field_labels: {}, transfer_new_labels: {}, transfer_old_labels: {}, ...Object.fromEntries(["asset_product_types", "sdp_closed_statuses", "sdp_cancelled_statuses", "biostar_excluded_groups", "hr_review_to", "hr_review_cc", "device_tiers", "allocation_standard", "ad_ou_map", "naming_order", "stock_sites", "biostar_access_group_ids", "biostar_sources"].map((k) => [k, []])) },
