@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from uuid import UUID
+
 import httpx
 import respx
 from sqlalchemy import select
@@ -21,20 +23,20 @@ def _groups(rows: list, total: int | None = None) -> httpx.Response:  # type: ig
     return httpx.Response(200, json={"UserGroupCollection": coll})
 
 
-async def _snap(system: str) -> list[Snapshot]:
+async def _snap(run_id: str, system: str) -> list[Snapshot]:
     async with get_sessionmaker()() as s:
-        run = (await s.scalars(select(SyncRun).order_by(SyncRun.started_at.desc()))).first()
         return list(
             (
-                await s.scalars(select(Snapshot).where(Snapshot.run_id == run.id, Snapshot.system == system))
+                await s.scalars(
+                    select(Snapshot).where(Snapshot.run_id == UUID(run_id), Snapshot.system == system)
+                )
             ).all()
         )
 
 
-async def _run_errors() -> dict:  # type: ignore[type-arg]
+async def _run_errors(run_id: str) -> dict:  # type: ignore[type-arg]
     async with get_sessionmaker()() as s:
-        run = (await s.scalars(select(SyncRun).order_by(SyncRun.started_at.desc()))).first()
-        return run.errors or {}
+        return (await s.get(SyncRun, UUID(run_id))).errors or {}
 
 
 @respx.mock(assert_all_mocked=True, assert_all_called=False)
@@ -50,8 +52,8 @@ async def test_groups_stored_per_source_and_same_id_does_not_collide(admin, conf
             total=3,
         )
     )
-    await _sync()
-    snaps = {s.external_id: s.data for s in await _snap("biostar_group")}
+    rid = (await _sync())["run_id"]
+    snaps = {s.external_id: s.data for s in await _snap(rid, "biostar_group")}
     assert set(snaps) == {"1@BS E2E", "1002@BS E2E", "1003@BS E2E"}
     assert snaps["1003@BS E2E"] == {
         "ref": "1003@BS E2E",
@@ -101,8 +103,8 @@ async def test_two_sources_same_group_id_keep_separate_trees(admin, configured, 
         return_value=_groups([{"id": "1002", "name": "FL-05", "parent_id": {"id": "1"}}])
     )
     await _add_office(admin, respx_mock, _groups([{"id": "1002", "name": "HR", "parent_id": "7"}]))
-    await _sync()
-    snaps = {s.external_id: s.data for s in await _snap("biostar_group")}
+    rid = (await _sync())["run_id"]
+    snaps = {s.external_id: s.data for s in await _snap(rid, "biostar_group")}
     assert set(snaps) == {"1002@BS E2E", "1002@BS Tree B"}
     assert (snaps["1002@BS E2E"]["name"], snaps["1002@BS E2E"]["parent_id"]) == ("FL-05", "1")
     assert (snaps["1002@BS Tree B"]["name"], snaps["1002@BS Tree B"]["parent_id"]) == ("HR", "7")
@@ -116,12 +118,12 @@ async def test_two_sources_same_group_id_keep_separate_trees(admin, configured, 
 async def test_group_read_failure_keeps_biostar_users_and_source(admin, configured, respx_mock) -> None:  # type: ignore[no-untyped-def]
     mock_systems(respx_mock)
     respx_mock.get(f"{BS}/api/user_groups").mock(return_value=httpx.Response(500, json={}))
-    await _sync()
-    errors = await _run_errors()
+    rid = (await _sync())["run_id"]
+    errors = await _run_errors(rid)
     assert any(k.startswith("groups:") and not k.startswith("biostar") for k in errors), errors
     assert not any(k.startswith("biostar") for k in errors), errors
-    assert len(await _snap("biostar_user")) > 0
-    assert await _snap("biostar_group") == []
+    assert len(await _snap(rid, "biostar_user")) > 0
+    assert await _snap(rid, "biostar_group") == []
 
 
 @respx.mock(assert_all_mocked=True, assert_all_called=False)
@@ -130,11 +132,11 @@ async def test_total_mismatch_is_a_group_error(admin, configured, respx_mock) ->
     respx_mock.get(f"{BS}/api/user_groups").mock(
         return_value=_groups([{"id": "1", "name": "All Users"}], total=5)
     )
-    await _sync()
-    errors = await _run_errors()
+    rid = (await _sync())["run_id"]
+    errors = await _run_errors(rid)
     assert "groups:biostar" in errors and "biostar" not in errors, errors
-    assert await _snap("biostar_group") == []
-    assert len(await _snap("biostar_user")) > 0
+    assert await _snap(rid, "biostar_group") == []
+    assert len(await _snap(rid, "biostar_user")) > 0
 
 
 def test_user_carries_group_id() -> None:
