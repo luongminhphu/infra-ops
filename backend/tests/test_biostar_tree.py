@@ -124,3 +124,19 @@ def test_new_overlaps_only_new():
     new = [*old, ("g3", ["FL-05 / HR"])]
     got = new_overlaps(old, new, t)
     assert [(o.kind, o.node, o.group_id) for o in got] == [("parent_child", ("A", "8"), "g3")]
+
+
+def test_level1_prefix_selector_and_nested_same_name():
+    rows = [*_rows(), {"id": "20", "name": "IT", "parent_id": "1", "source": "A"}]
+    t = build(rows)
+    assert resolve(t, "/ IT") == {("A", "20")}  # level 1 only
+    assert resolve(t, "/ FL-05 / IT") == {("A", "9")}
+    assert resolve(t, "IT") == {("A", "9"), ("A", "20")}  # legacy bare name: every node
+    assert resolve(t, "/ it") == {("A", "20")} and resolve(t, "/ All Users") == set()
+    assert resolve(t, "FL-05 / IT") == {("A", "9")}  # unprefixed path (unreleased build) = absolute
+
+
+def test_new_overlaps_ignores_group_order():
+    t = build(_rows())
+    old = [("g1", ["HR"]), ("g2", ["HR"])]
+    assert new_overlaps(old, [old[1], old[0]], t) == []

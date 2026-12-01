@@ -19,7 +19,7 @@ interface AttendanceSettings { groups: Group[]; smtp_profile_id: string | null; 
 interface GroupInfo { id: string; name: string; too_large: boolean; members: unknown[]; collisions: unknown[]; missing?: string[] }
 interface Overlap { kind: string; node_path: string; group: string; other_group: string }
 interface GroupsResponse {
-  synced_at: string | null; error: string | null; groups: GroupInfo[]; tree_missing?: boolean; overlaps?: Overlap[];
+  synced_at: string | null; error: string | null; groups: GroupInfo[]; tree_missing?: boolean; tree_error?: string | null; unmatched_users?: number; overlaps?: Overlap[];
   unassigned: { count: number; groups: Record<string, number>; excluded?: number };
 }
 
@@ -109,7 +109,7 @@ export function AttendanceGroupsPanel({ smtpProfiles }: { smtpProfiles: { id: st
   const tree = bio.data?.tree ?? [];
   const treeOk = tree.length > 0 && !bio.data?.tree_missing;
   const overlaps = info.data?.overlaps ?? [];
-  const chipLabel = (s: string) => (treeOk ? resolveSelector(tree, s).map((n) => n.path_label).join(", ") || s : s);
+  const chipLabel = (s: string) => (treeOk ? resolveSelector(tree, s).map((n) => n.path_label).join(", ") : "") || s.replace(/^\/ /, "");
 
   return (
     <Panel
@@ -144,7 +144,7 @@ export function AttendanceGroupsPanel({ smtpProfiles }: { smtpProfiles: { id: st
               </div>
               <ul className="mt-1.5 flex flex-wrap gap-1.5" aria-label={`Nhóm BioStar của ${g.name}`}>
                 {g.biostar_groups.map((b) => c?.missing?.includes(b)
-                  ? <li key={b} className="inline-flex h-6 items-center gap-1 rounded-full border border-waiting bg-surface-2 px-2 text-xs text-waiting"><CircleAlert className="size-3.5" aria-hidden="true" />{b} – không còn trên BioStar</li>
+                  ? <li key={b} className="inline-flex h-6 items-center gap-1 rounded-full border border-waiting bg-surface-2 px-2 text-xs text-waiting"><CircleAlert className="size-3.5" aria-hidden="true" />{b.replace(/^\/ /, "")} – không còn trên BioStar</li>
                   : <li key={b} className="inline-flex h-6 items-center rounded-full border border-line-strong bg-surface-2 px-2 text-xs">{chipLabel(b)}</li>)}
               </ul>
               <p className="mt-1.5 text-sm">Gửi tới: {g.to.join(", ") || "chưa có"}{g.cc.length > 0 && <>, CC: {g.cc.join(", ")}</>}</p>
@@ -160,7 +160,8 @@ export function AttendanceGroupsPanel({ smtpProfiles }: { smtpProfiles: { id: st
           </ul>
         </div>
       )}
-      {info.data?.tree_missing && <p role="status" className="mt-3 flex items-center gap-1.5 text-sm text-waiting"><CircleAlert className="size-4 shrink-0" aria-hidden="true" />Cần đồng bộ lại BioStar để có cây nhóm (nhóm cha sẽ gồm cả nhóm con)</p>}
+      {info.data?.tree_missing && <p role="status" className="mt-3 flex items-center gap-1.5 text-sm text-waiting"><CircleAlert className="size-4 shrink-0" aria-hidden="true" />{info.data.tree_error ? `Không đọc được cây nhóm BioStar (${info.data.tree_error}) – nhóm cha chỉ gồm người nằm trực tiếp trong nhóm` : "Cần đồng bộ lại BioStar để có cây nhóm (nhóm cha sẽ gồm cả nhóm con)"}</p>}
+      {!!info.data?.unmatched_users && <p role="status" className="mt-3 flex items-center gap-1.5 text-sm text-waiting"><CircleAlert className="size-4 shrink-0" aria-hidden="true" />{info.data.unmatched_users} người không xác định được nhóm (thiếu mã nhóm hoặc tên nhóm trùng)</p>}
       {unassigned && unassigned.count > 0 && (
         <div role="status" className="mt-3 text-sm text-waiting">
           <p className="flex items-center gap-1.5"><CircleAlert className="size-4 shrink-0" aria-hidden="true" />{unassigned.count} người thuộc nhóm BioStar chưa nằm trong nhóm chấm công nào</p>
@@ -277,7 +278,7 @@ function GroupDialog({ group, others, bioGroups, bioLoading, tree, userCount, se
             <ul className="mb-2 flex flex-wrap gap-1.5" aria-label="Nhóm BioStar đã chọn">
               {chosen.map((g) => (
                 <li key={g} className="inline-flex h-7 items-center gap-1 rounded-full border border-primary bg-primary-soft pl-2.5 pr-1 text-sm text-primary">
-                  {tree ? resolveSelector(tree, g).map((n) => n.path_label).join(", ") || g : g}
+                  {(tree ? resolveSelector(tree, g).map((n) => n.path_label).join(", ") : "") || g.replace(/^\/ /, "")}
                   <button type="button" className="inline-flex size-6 cursor-pointer items-center justify-center rounded-full hover:bg-surface" aria-label={`Bỏ nhóm ${g}`} onClick={() => setChosen(chosen.filter((x) => x !== g))}>
                     <X className="size-3.5" aria-hidden="true" />
                   </button>

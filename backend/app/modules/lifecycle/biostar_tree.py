@@ -1,7 +1,8 @@
 """BioStar user-group tree: pure functions (no I/O) used to resolve attendance groups to BioStar subtrees.
 
 A node is identified by ``(source, id)``. Selectors are either a bare group name (legacy: every node with that
-name) or a path without the root, joined by `` / `` (``FL-05 / MAN``). Matching is accent/case-insensitive.
+name) or the path below the root with a ``/ `` prefix, joined by `` / `` (``/ FL-05 / MAN``, ``/ IT`` = the level-1
+group IT only). Matching is accent/case-insensitive.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from app.core.text import fold
 
 NodeKey = tuple[str, str]
 SEP = " / "
+PREFIX = "/ "
 
 
 @dataclass
@@ -101,8 +103,9 @@ def build(rows: list[dict[str, Any]]) -> Tree:
 
 
 def resolve(tree: Tree, selector: str) -> set[NodeKey]:
-    if SEP in selector:
-        want = [fold(s) for s in selector.split(SEP)]
+    absolute = selector.startswith(PREFIX)  # "/ FL-05 / MAN": the path from level 1, never a bare name
+    if absolute or SEP in selector:  # a path without prefix: written by an unreleased build, same meaning
+        want = [fold(s) for s in (selector[len(PREFIX) :] if absolute else selector).split(SEP)]
         return {k for k, n in tree.nodes.items() if [fold(s) for s in n.path] == want}
     want_name = fold(selector)
     return {k for k, n in tree.nodes.items() if fold(n.name) == want_name}
@@ -174,7 +177,12 @@ def new_overlaps(
     old_groups: list[tuple[str, list[str]]], new_groups: list[tuple[str, list[str]]], tree: Tree
 ) -> list[Overlap]:
     """Overlaps present with ``new_groups`` that were not already present with ``old_groups``."""
-    had = {(o.kind, o.node, o.group_id, o.other_group_id) for o in assign(tree, old_groups)[1]}
-    return [
-        o for o in assign(tree, new_groups)[1] if (o.kind, o.node, o.group_id, o.other_group_id) not in had
-    ]
+
+    def sig(o: Overlap) -> tuple[str, NodeKey, frozenset[str]] | tuple[str, NodeKey, str, str]:
+        # same_node: which group is "first" depends on list order, so compare the pair as a set
+        if o.kind == "same_node":
+            return (o.kind, o.node, frozenset((o.group_id, o.other_group_id)))
+        return (o.kind, o.node, o.group_id, o.other_group_id)
+
+    had = {sig(o) for o in assign(tree, old_groups)[1]}
+    return [o for o in assign(tree, new_groups)[1] if sig(o) not in had]

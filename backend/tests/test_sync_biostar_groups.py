@@ -145,3 +145,22 @@ def test_user_carries_group_id() -> None:
     assert biostar_user({"user_id": "1", "user_group_id": {"id": 1003, "name": "IT"}})["group_id"] == "1003"
     assert biostar_user({"user_id": "1", "user_group_id": {"name": "IT"}})["group_id"] is None
     assert biostar_user({"user_id": "1"})["group_id"] is None
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_rows_without_id_are_dropped_and_failed_read_saves_no_partial_tree(
+    admin, configured, respx_mock
+) -> None:  # type: ignore[no-untyped-def]
+    mock_systems(respx_mock)
+    respx_mock.get(f"{BS}/api/user_groups").mock(
+        return_value=_groups([{"name": "No id"}, {"id": "1", "name": "All Users"}], total=2)
+    )
+    rid = (await _sync())["run_id"]
+    assert [s.external_id for s in await _snap(rid, "biostar_group")] == ["1@BS E2E"]
+    # a malformed row (list instead of dict) fails the whole read: nothing of that source is saved
+    respx_mock.get(f"{BS}/api/user_groups").mock(
+        return_value=_groups([{"id": "1", "name": "All Users"}, "garbage"], total=2)
+    )
+    rid = (await _sync())["run_id"]
+    assert await _snap(rid, "biostar_group") == []
+    assert "groups:biostar" in await _run_errors(rid)

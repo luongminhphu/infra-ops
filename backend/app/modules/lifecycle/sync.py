@@ -391,15 +391,20 @@ async def _sync(
                     read_users.append(n)
                 # Own try: a group-tree failure must never mark the users unread (F1).
                 try:
+                    found: list[
+                        dict[str, Any]
+                    ] = []  # kept apart: a half-read tree must not reach the snapshot
                     coll = (await client.get("/api/user_groups")).get("UserGroupCollection") or {}
                     rows = coll.get("rows") or []
                     if coll.get("total") is not None and int(coll["total"]) != len(rows):
                         raise ValueError(f"user_groups total {coll['total']} != {len(rows)} rows")
                     for r in rows:
+                        if r.get("id") in (None, ""):
+                            continue
                         parent = r.get("parent_id")
                         pid = parent.get("id") if isinstance(parent, dict) else parent
                         gid = str(r.get("id"))
-                        bs_groups.append(
+                        found.append(
                             {
                                 "ref": f"{gid}@{profile.name}"[:128],
                                 "id": gid,
@@ -408,6 +413,7 @@ async def _sync(
                                 "source": profile.name,
                             }
                         )
+                    bs_groups += found
                 except Exception as exc:
                     errors[f"groups:{err_key}"] = _err(exc)
         except Exception as exc:

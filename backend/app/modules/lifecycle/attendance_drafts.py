@@ -95,6 +95,8 @@ async def _compose_one(
     if auto and report.errors:  # a source could not be read: a half report must not wait as a normal draft
         raise AppError("Đọc thiếu nguồn dữ liệu: " + "; ".join(report.errors)[:400], code="read_incomplete")
     warnings = [*report.collisions, *report.errors]
+    if data.get("tree_missing"):
+        warnings.append(ag.TREE_WARNING)
     if inactive:
         warnings.append(f"{len(inactive)} người không còn hoạt động trên BioStar (xem sheet Ghi chú).")
     if draft.period_end > today_vn():

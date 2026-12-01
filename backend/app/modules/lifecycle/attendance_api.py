@@ -250,10 +250,11 @@ async def _check_tree_overlaps(session: AsyncSession, body: dict[str, Any]) -> N
     tree = (await attendance_groups.snapshot_tree(session, run))[1] if run else None
     if tree is None:
         return
-    for i, g in enumerate(new.groups):
-        if any(bt.is_root_selector(tree, s) for s in g.biostar_groups):
-            raise _bad_group(i, "Không chọn nhóm gốc (gồm mọi người).", "invalid_settings")
     old = await attendance_groups.load(session)
+    had = {g.id: set(g.biostar_groups) for g in old.groups}  # a root already saved stays editable (K4)
+    for i, g in enumerate(new.groups):
+        if any(s not in had.get(g.id, ()) and bt.is_root_selector(tree, s) for s in g.biostar_groups):
+            raise _bad_group(i, "Không chọn nhóm gốc (gồm mọi người).", "invalid_settings")
     by_id = {g.id: (i, g) for i, g in enumerate(new.groups)}
     pairs = [[(g.id, g.biostar_groups) for g in st.groups] for st in (old, new)]
     for o in bt.new_overlaps(pairs[0], pairs[1], tree):
@@ -265,7 +266,7 @@ async def _check_tree_overlaps(session: AsyncSession, body: dict[str, Any]) -> N
         sel = next(s for s in by_id[holder][1].biostar_groups if bt.resolve(tree, s) & anc)
         raise _bad_group(
             by_id[bad][0],
-            f"“{o.selector}” đã nằm trong “{sel}” của nhóm “{by_id[holder][1].name}”.",
+            f"“{o.selector.removeprefix(bt.PREFIX)}” đã nằm trong “{sel}” của nhóm “{by_id[holder][1].name}”.",
             "group_overlap",
         )
 
@@ -348,6 +349,7 @@ async def export_group_attendance(
     synced = data["synced_at"].astimezone(TZ)
     report.notes += [
         f"Thành viên theo nhóm BioStar ({', '.join(group.biostar_groups)}) tại {synced:%d/%m/%Y %H:%M}.",
+        *([attendance_groups.TREE_WARNING] if data["tree_missing"] else []),
         *(
             f"Không còn hoạt động trên BioStar: {m['employee_id']} – {m['name']}"
             for m in members["members"]

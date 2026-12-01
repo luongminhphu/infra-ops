@@ -5,10 +5,15 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+import respx
 from sqlalchemy import delete
 
 from app.core.db import get_sessionmaker
-from app.modules.lifecycle.models import Snapshot, SyncRun
+from app.modules.lifecycle.attendance_groups import TREE_WARNING
+from app.modules.lifecycle.models import AttendanceDraft, Snapshot, SyncRun
+from tests.test_attendance import ev
+from tests.test_attendance_group_export import _mock_bs
+from tests.test_lifecycle_api import configured  # noqa: F401  (fixture)
 
 URL = "/api/lifecycle/attendance"
 SPEC = [
@@ -38,10 +43,17 @@ def user(uid: str, gid: str | None, source: str = "BS1", group: str | None = Non
             "group_id": gid, "group": group if group is not None else (NAME[gid] if gid else "")}  # fmt: skip
 
 
-async def seed(users: list[dict], groups: list[dict] | None) -> None:  # type: ignore[type-arg]
-    at = datetime(2100, 1, 1, tzinfo=UTC)
+async def seed(
+    users: list[dict],  # type: ignore[type-arg]
+    groups: list[dict] | None,  # type: ignore[type-arg]
+    day: int = 1,
+    errors: dict | None = None,  # type: ignore[type-arg]
+) -> None:
+    at = datetime(2100, 1, day, tzinfo=UTC)
     async with get_sessionmaker()() as s:
-        run = SyncRun(trigger="manual", status="success", started_at=at, finished_at=at, stats={}, errors={})
+        run = SyncRun(
+            trigger="manual", status="success", started_at=at, finished_at=at, stats={}, errors=errors or {}
+        )
         s.add(run)
         await s.flush()
         for i, u in enumerate(users):
@@ -56,6 +68,7 @@ async def clean_runs():  # type: ignore[no-untyped-def]
     yield
     async with get_sessionmaker()() as s:
         await s.execute(delete(SyncRun).where(SyncRun.started_at >= datetime(2100, 1, 1, tzinfo=UTC)))
+        await s.execute(delete(AttendanceDraft))
         await s.commit()
 
 
@@ -166,7 +179,9 @@ async def test_user_without_group_id_matches_leaf_name(admin, clean_runs) -> Non
     await seed([user("101", None, group="it"), user("102", "99", group="HR")], tree_rows())
     await put(admin, [grp("A", ["FL-05 / IT", "FL-05 / HR"])])
     d = await members(admin)
-    assert ids(d["groups"][0]) == ["101", "102"] and d["unmatched_users"] == 2
+    assert (
+        ids(d["groups"][0]) == ["101", "102"] and d["unmatched_users"] == 0
+    )  # both found by their leaf name
     await admin.put(f"{URL}/settings", json={})
 
 
@@ -196,3 +211,76 @@ async def test_user_groups_tree_totals(admin, clean_runs) -> None:  # type: igno
     assert t["BS1|1"]["users_total"] == 8 and t["BS1|1"]["is_root"] is True
     assert t["BS1|10"]["path_label"] == "FL-05 / MAN" and t["BS1|5"]["users_total"] == 1
     assert "items" in d and "errors" in d
+
+
+async def test_level1_selector_vs_nested_same_name(admin, clean_runs) -> None:  # type: ignore[no-untyped-def]
+    # K2: "/ IT" is the level-1 group IT, never FL-05 / IT; a bare name keeps matching every node
+    spec = [*tree_rows(), {"ref": "20@BS1", "id": "20", "name": "IT", "parent_id": "1", "source": "BS1"}]
+    await seed([user("104", "9"), user("900", "20", group="IT")], spec)
+    await put(admin, [grp("A", ["/ IT"])])
+    assert ids((await members(admin))["groups"][0]) == ["900"]
+    await put(admin, [grp("A", ["/ FL-05 / IT"])])
+    assert ids((await members(admin))["groups"][0]) == ["104"]
+    await put(admin, [grp("A", ["IT"])])
+    assert ids((await members(admin))["groups"][0]) == ["104", "900"]
+    r = await put(
+        admin, [{"id": "a" * 32, **grp("A", ["/ FL-05"])}, {"id": "b" * 32, **grp("B", ["/ FL-05 / IT"])}]
+    )
+    assert r.json()["error"]["details"][0]["msg"] == "“FL-05 / IT” đã nằm trong “/ FL-05” của nhóm “A”."
+    await admin.put(f"{URL}/settings", json={})
+
+
+async def test_duplicate_leaf_name_without_group_id_is_unassigned(admin, clean_runs) -> None:  # type: ignore[no-untyped-def]
+    # K3: "MAN" exists twice in BS1 and the user has no group_id: unknown, not a silent guess
+    await seed([user("101", None, group="MAN"), user("102", None, group="HR")], tree_rows())
+    await put(admin, [grp("A", ["FL-05 / MAN", "FL-05 / HR"])])
+    d = await members(admin)
+    assert ids(d["groups"][0]) == ["102"] and d["unmatched_users"] == 1
+    assert d["unassigned"]["groups"] == {"MAN": 1}  # listed under the name it has, no path to show
+    await admin.put(f"{URL}/settings", json={})
+
+
+async def test_saved_root_selector_stays_editable_new_one_refused(admin, clean_runs) -> None:  # type: ignore[no-untyped-def]
+    # K4: a root saved before the tree existed does not block unrelated edits; adding a root does
+    a = "a" * 32
+    await put(admin, [{"id": a, **grp("A", ["All Users"])}])  # no tree yet
+    await seed(USERS, tree_rows())
+    r = await put(admin, [{"id": a, **grp("A renamed", ["All Users"])}])
+    assert r.status_code == 200, r.text
+    r = await put(admin, [{"id": a, **grp("A renamed", ["All Users", "FL-05"])}])
+    assert r.status_code == 200, r.text  # FL-05 is fine, the root is not new
+    r = await put(admin, [{"id": a, **grp("A", ["FL-05"])}, grp("B", ["All Users"])])
+    assert r.status_code == 400 and r.json()["error"]["code"] == "invalid_settings"
+    await admin.put(f"{URL}/settings", json={})
+
+
+async def test_run_with_failed_tree_read_is_skipped_for_members(admin, clean_runs) -> None:  # type: ignore[no-untyped-def]
+    # K1: the newest run lost its tree read; the older run that has the tree is used, nobody drops out of FL-05
+    await seed(USERS, tree_rows(), day=1)
+    await seed(USERS, None, day=2, errors={"groups:biostar": "HTTP 500"})
+    await put(admin, [grp("A", ["FL-05"])])
+    d = await members(admin)
+    assert d["tree_missing"] is False and d["tree_error"] is None
+    assert ids(d["groups"][0]) == ["101", "102", "103", "104", "105"]
+    await admin.put(f"{URL}/settings", json={})
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_only_failed_tree_runs_report_error_and_warn_in_draft(
+    admin,
+    configured,  # noqa: F811
+    clean_runs,
+    respx_mock,
+) -> None:  # type: ignore[no-untyped-def]
+    await seed(
+        [user("1003551", "6"), user("004000", "9")], None, day=2, errors={"groups:biostar": "HTTP 500"}
+    )
+    await put(admin, [grp("A", ["FL-05"], to=["a@x.vn"])])
+    d = await members(admin)
+    assert d["tree_missing"] is True and d["tree_error"] == "biostar"
+    assert ids(d["groups"][0]) == ["1003551"]  # only the people directly in FL-05
+    await _mock_bs(respx_mock, [ev("1003551", "2026-11-02T01:00:00.00Z")])
+    r = await admin.post(f"{URL}/drafts/compose", json={"period": "11/2026"})
+    assert r.status_code == 200, r.text
+    assert TREE_WARNING in r.json()[0]["warnings"]
+    await admin.put(f"{URL}/settings", json={})

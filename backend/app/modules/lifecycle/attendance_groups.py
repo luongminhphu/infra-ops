@@ -25,6 +25,7 @@ from app.modules.lifecycle.settings import load as load_lifecycle_settings
 
 SETTINGS_KEY = "attendance"
 NO_RUN = "Chưa có dữ liệu đồng bộ BioStar đầy đủ"
+TREE_WARNING = "Không đọc được cây nhóm BioStar – nhóm cha chỉ gồm người nằm trực tiếp trong nhóm."
 # ASCII only (plain SMTP has no SMTPUTF8), no CR/LF, comma, semicolon or angle brackets: header safe.
 EMAIL = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 GROUP_ID = r"^[0-9a-f]{32}$"  # server generated (uuid4 hex)
@@ -129,21 +130,34 @@ async def load(session: AsyncSession) -> AttendanceSettings:
 
 
 async def latest_full_biostar_run(session: AsyncSession) -> SyncRun | None:
-    """Newest finished run whose BioStar reads all succeeded (a partial BioStar read hides group members)."""
-    runs = await session.scalars(
-        select(SyncRun)
-        .where(
-            SyncRun.finished_at.is_not(None),
-            SyncRun.status.in_(["success", "partial"]),
-            # retention deletes old snapshots: a run without BioStar users cannot tell who is in a group
-            select(Snapshot.id)
-            .where(Snapshot.run_id == SyncRun.id, Snapshot.system == "biostar_user")
-            .exists(),
-        )
-        .order_by(SyncRun.started_at.desc())
-        .limit(20)
+    """Newest finished run whose BioStar reads all succeeded (a partial BioStar read hides group members).
+
+    A run that also saved the group tree wins over a newer one whose tree read failed (K1: members must not
+    silently drop out of a parent group); with no such run the newest full run is returned (tree missing).
+    """
+    has_tree = (
+        select(Snapshot.id).where(Snapshot.run_id == SyncRun.id, Snapshot.system == "biostar_group").exists()
     )
-    return next((r for r in runs if not failed_sources(r.errors)[1]), None)
+    rows = (
+        await session.execute(
+            select(SyncRun, has_tree)
+            .where(
+                SyncRun.finished_at.is_not(None),
+                SyncRun.status.in_(["success", "partial"]),
+                # retention deletes old snapshots: a run without BioStar users cannot tell who is in a group
+                select(Snapshot.id)
+                .where(Snapshot.run_id == SyncRun.id, Snapshot.system == "biostar_user")
+                .exists(),
+            )
+            .order_by(SyncRun.started_at.desc())
+            .limit(20)
+        )
+    ).all()
+    full = [(r, t) for r, t in rows if not failed_sources(r.errors)[1]]
+    good = next(
+        (r for r, t in full if t and not any(str(k).startswith("groups:") for k in r.errors or {})), None
+    )
+    return good or (full[0][0] if full else None)
 
 
 async def snapshot_tree(session: AsyncSession, run: SyncRun) -> tuple[list[dict[str, Any]], Tree | None]:
@@ -160,22 +174,23 @@ async def snapshot_tree(session: AsyncSession, run: SyncRun) -> tuple[list[dict[
 def place_users(
     tree: Tree, users: list[dict[str, Any]]
 ) -> tuple[list[tuple[dict[str, Any], NodeKey | None]], int]:
-    """Node of each user: by (source, group_id); else the first same-source node named like the leaf group."""
-    by_name: dict[tuple[str, str], NodeKey] = {}
+    """Node of each user: by (source, group_id); else the node named like the leaf group when that name is unique
+    in the user's source. Returns the placement and how many users with a group stayed unplaced."""
+    by_name: dict[tuple[str, str], list[NodeKey]] = {}
     for k, n in tree.nodes.items():
-        by_name.setdefault((k[0], fold(n.name)), k)
+        by_name.setdefault((k[0], fold(n.name)), []).append(k)
     out: list[tuple[dict[str, Any], NodeKey | None]] = []
     unmatched = 0
     for u in users:
         src = str(u.get("source") or "")
         key = (src, str(u["group_id"])) if u.get("group_id") not in (None, "") else None
-        if key in tree.nodes:
-            out.append((u, key))
-            continue
         name = fold(u.get("group") or "")
-        if key is not None or name:  # a user with no group at all is neither matched nor unmatched
-            unmatched += 1
-        out.append((u, by_name.get((src, name)) if name else None))
+        if key not in tree.nodes:
+            same = by_name.get((src, name), []) if name else []
+            key = same[0] if len(same) == 1 else None
+            if key is None and (u.get("group_id") not in (None, "") or name):
+                unmatched += 1  # a user with no group at all is neither matched nor unmatched
+        out.append((u, key))
     return out, unmatched
 
 
@@ -193,7 +208,7 @@ def _member(u: dict[str, Any]) -> dict[str, Any]:
 async def group_members(session: AsyncSession, settings: AttendanceSettings) -> dict[str, Any]:
     run = await latest_full_biostar_run(session)
     if run is None:
-        return {"synced_at": None, "error": NO_RUN, "groups": [], "tree_missing": False, "overlaps": [],
+        return {"synced_at": None, "error": NO_RUN, "groups": [], "tree_missing": False, "tree_error": None, "overlaps": [],
                 "unassigned": {"count": 0, "groups": {}, "excluded": 0}}  # fmt: skip
     users, tree = await snapshot_tree(session, run)
     excluded = {
@@ -253,6 +268,11 @@ async def group_members(session: AsyncSession, settings: AttendanceSettings) -> 
         "error": None,
         "groups": out,
         "tree_missing": tree is None,
+        # source keys only: the raw read errors stay in the sync run
+        "tree_error": ", ".join(
+            str(k).removeprefix("groups:") for k in run.errors or {} if str(k).startswith("groups:")
+        )
+        or None,
         "unmatched_users": unmatched,
         "overlaps": overlaps,
         "unassigned": {"count": sum(left.values()), "groups": dict(left), "excluded": left_excluded},

@@ -10,19 +10,22 @@ export interface TreeNode {
 const SEP = " / ";
 const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/gi, "d").toLowerCase().trim();
 
-/** Same matching as the backend (biostar_tree.resolve): "A / B" = full path below the root, bare text = any node with that name. */
+const PREFIX = "/ ";
+
+/** Same matching as the backend (biostar_tree.resolve): "/ A / B" (or "A / B") = full path below the root, bare text = any node with that name. */
 export function resolveSelector(tree: TreeNode[], selector: string): TreeNode[] {
-  if (selector.includes(SEP)) {
-    const want = selector.split(SEP).map(fold).join(SEP);
+  const absolute = selector.startsWith(PREFIX);
+  if (absolute || selector.includes(SEP)) {
+    const want = (absolute ? selector.slice(PREFIX.length) : selector).split(SEP).map(fold).join(SEP);
     return tree.filter((n) => n.path.map(fold).join(SEP) === want);
   }
   const want = fold(selector);
   return tree.filter((n) => fold(n.name) === want);
 }
 
-/** Bare name when it is unique in the whole tree, otherwise the path below the root. */
-export function selectorOf(tree: TreeNode[], node: TreeNode): string {
-  return tree.filter((n) => fold(n.name) === fold(node.name)).length === 1 ? node.name : node.path_label;
+/** Always the absolute path from level 1 with the "/ " prefix, so "/ IT" is never confused with "FL-05 / IT". */
+export function selectorOf(_tree: TreeNode[], node: TreeNode): string {
+  return PREFIX + node.path_label;
 }
 
 export function BioStarGroupTree({ tree, chosen, owner, onChange }: {

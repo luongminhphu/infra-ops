@@ -138,7 +138,7 @@ describe("AttendanceGroupsPanel", () => {
       n("1", "All Users", [], null, 20, true),
       n("2", "FL-02", ["FL-02"], "1", 5), n("3", "MAN", ["FL-02", "MAN"], "2", 2),
       n("4", "FL-05", ["FL-05"], "1", 9), n("5", "MAN", ["FL-05", "MAN"], "4", 4), n("6", "IT", ["FL-05", "IT"], "4", 5),
-      n("7", "VP", ["VP"], "1", 2),
+      n("7", "VP", ["VP"], "1", 2), n("8", "IT", ["IT"], "1", 3),
     ];
     const treeBio = { ...bio, tree: nodes, tree_missing: false };
     const open = async (extra?: (url: string) => Response | undefined) => {
@@ -156,14 +156,14 @@ describe("AttendanceGroupsPanel", () => {
       return JSON.parse((puts()[0]![1] as RequestInit).body as string).groups.at(-1).biostar_groups;
     };
 
-    it("choosing a parent includes its children and sends the bare unique name", async () => {
+    it("choosing a parent includes its children and sends the absolute path", async () => {
       const dlg = await open();
       await userEvent.click(within(dlg).getByRole("button", { name: "Mở rộng FL-05" }));
       await userEvent.click(within(dlg).getByRole("checkbox", { name: /^FL-05/ }));
-      const it = within(dlg).getByRole("checkbox", { name: /^IT/ }) as HTMLInputElement;
+      const it = within(dlg).getByRole("checkbox", { name: /^IT\s*\(5\)/ }) as HTMLInputElement;
       expect(it.checked && it.disabled).toBe(true);
       expect(within(dlg).getAllByText(/đã gồm trong FL-05/).length).toBe(2);
-      expect(await save(dlg)).toEqual(["FL-05"]);
+      expect(await save(dlg)).toEqual(["/ FL-05"]);
     });
 
     it("sends the path when the leaf name is not unique, and the root cannot be chosen", async () => {
@@ -172,7 +172,13 @@ describe("AttendanceGroupsPanel", () => {
       expect(within(dlg).getByText(/gồm mọi người/)).toBeTruthy();
       await userEvent.click(within(dlg).getByRole("button", { name: "Mở rộng FL-05" }));
       await userEvent.click(within(dlg).getByRole("checkbox", { name: /^MAN/ }));
-      expect(await save(dlg)).toEqual(["FL-05 / MAN"]);
+      expect(await save(dlg)).toEqual(["/ FL-05 / MAN"]);
+    });
+
+    it("sends '/ IT' for the level-1 group, distinct from '/ FL-05 / IT'", async () => {
+      const dlg = await open();
+      await userEvent.click(within(dlg).getByRole("checkbox", { name: /^IT\s*\(3\)/ }));
+      expect(await save(dlg)).toEqual(["/ IT"]);
     });
 
     it("disables nodes of another group, directly or through the parent", async () => {
@@ -191,6 +197,15 @@ describe("AttendanceGroupsPanel", () => {
       const dlg = await screen.findByRole("dialog");
       expect(await within(dlg).findByText(/Cần đồng bộ lại BioStar để có cây nhóm/)).toBeTruthy();
       expect(within(dlg).getByRole("button", { name: /KHO/ })).toBeTruthy();
+    });
+
+    it("warns when the tree could not be read and when users cannot be placed", async () => {
+      stub((url) => (url.includes("attendance/groups") ? json({
+        ...info, tree_missing: true, tree_error: "biostar", unmatched_users: 4,
+      }) : undefined));
+      wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+      expect(await screen.findByText(/Không đọc được cây nhóm BioStar \(biostar\) – nhóm cha chỉ gồm người nằm trực tiếp/)).toBeTruthy();
+      expect(screen.getByText(/4 người không xác định được nhóm \(thiếu mã nhóm hoặc tên nhóm trùng\)/)).toBeTruthy();
     });
 
     it("shows overlaps, missing selectors, excluded count and tree_missing", async () => {
