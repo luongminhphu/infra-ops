@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { CircleAlert, Pencil, Plus, Trash2, X } from "lucide-react";
 import { ApiError, api, errorMessage } from "@/core/api/client";
@@ -8,14 +9,14 @@ import { formatDateTime } from "@/core/lib/format";
 import { Button } from "@/core/ui/button";
 import { ConfirmDialog } from "@/core/ui/confirm-dialog";
 import { Dialog } from "@/core/ui/dialog";
-import { Field, Input, Select, Switch, Textarea } from "@/core/ui/field";
+import { Field, Input, Switch, Textarea } from "@/core/ui/field";
 import { Panel } from "@/core/ui/feedback";
 import { HelpTip } from "@/core/ui/help-tip";
 import { BioStarGroupTree, resolveSelector, type TreeNode } from "./BioStarGroupTree";
 
 interface Group { id?: string; name: string; biostar_groups: string[]; to: string[]; cc: string[] }
 interface BioGroups { items: { name: string; users: number | null }[]; errors: string[]; tree?: TreeNode[]; tree_missing?: boolean }
-interface AttendanceSettings { groups: Group[]; smtp_profile_id: string | null; mail_subject: string; mail_body: string; auto_draft: boolean }
+interface AttendanceSettings { groups: Group[]; smtp_configured: boolean; mail_subject: string; mail_body: string; auto_draft: boolean }
 interface GroupInfo { id: string; name: string; too_large: boolean; members: unknown[]; collisions: unknown[]; missing?: string[] }
 interface Overlap { kind: string; node_path: string; group: string; other_group: string }
 interface GroupsResponse {
@@ -33,7 +34,7 @@ const emailError = (text: string) => {
   return bad.length ? `Địa chỉ email không hợp lệ: ${bad.slice(0, 3).join(", ")}` : "";
 };
 
-const mailOf = (s: AttendanceSettings) => ({ smtp_profile_id: s.smtp_profile_id, mail_subject: s.mail_subject, mail_body: s.mail_body, auto_draft: s.auto_draft });
+const mailOf = (s: AttendanceSettings) => ({ mail_subject: s.mail_subject, mail_body: s.mail_body, auto_draft: s.auto_draft });
 
 /** Server validation details as { field: message } for a group; the rest goes to `general`. */
 function serverFields(error: unknown): Record<string, string> {
@@ -48,7 +49,7 @@ function serverFields(error: unknown): Record<string, string> {
   return out;
 }
 
-export function AttendanceGroupsPanel({ smtpProfiles }: { smtpProfiles: { id: string; name: string }[] }) {
+export function AttendanceGroupsPanel() {
   const { can } = useAuth();
   const qc = useQueryClient();
   const allowed = can("lifecycle.settings.manage");
@@ -63,7 +64,7 @@ export function AttendanceGroupsPanel({ smtpProfiles }: { smtpProfiles: { id: st
   const [editing, setEditing] = useState<Group | "new" | null>(null);
   const [deleting, setDeleting] = useState<Group | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [mail, setMail] = useState<Pick<AttendanceSettings, "smtp_profile_id" | "mail_subject" | "mail_body" | "auto_draft"> | null>(null);
+  const [mail, setMail] = useState<Pick<AttendanceSettings, "mail_subject" | "mail_body" | "auto_draft"> | null>(null);
   const saved = settings.data;
   // The e-mail fields being edited survive a group save / delete: only an untouched form follows the server.
   const baseline = useRef<string | null>(null);
@@ -180,13 +181,16 @@ export function AttendanceGroupsPanel({ smtpProfiles }: { smtpProfiles: { id: st
         <details className="mt-4 border-t border-line pt-3">
           <summary className="cursor-pointer text-sm font-medium">Email báo cáo</summary>
           <div className="mt-3 grid gap-3">
-            <Field label="Kết nối gửi thư (SMTP)">
-              <Select value={mail.smtp_profile_id ?? ""} onChange={(e) => setMail({ ...mail, smtp_profile_id: e.target.value || null })}>
-                <option value="">— Chưa chọn —</option>
-                {smtpProfiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                {mail.smtp_profile_id && !smtpProfiles.some((p) => p.id === mail.smtp_profile_id) && <option value={mail.smtp_profile_id}>(kết nối đã chọn, không có trong danh sách)</option>}
-              </Select>
-            </Field>
+            <p className="text-sm text-muted">Gửi thư qua cấu hình SMTP dùng chung.</p>
+            {saved && !saved.smtp_configured && (
+              <p role="alert" className="flex items-start gap-2 text-sm text-failed">
+                <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <span>
+                  Chưa cấu hình SMTP nên chưa gửi qua SMTP được.
+                  {can("core.connections.manage") && <> <Link to="/settings/smtp" className="font-medium text-primary underline">Mở Cấu hình SMTP</Link></>}
+                </span>
+              </p>
+            )}
             <Field label="Tiêu đề mẫu"><Input value={mail.mail_subject} onChange={(e) => setMail({ ...mail, mail_subject: e.target.value })} /></Field>
             <Field
               label="Nội dung mẫu"

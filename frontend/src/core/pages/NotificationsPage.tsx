@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { Link } from "react-router-dom";
+import { CircleAlert } from "lucide-react";
 import { api, errorMessage } from "@/core/api/client";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { Button } from "@/core/ui/button";
@@ -18,14 +20,13 @@ interface Pref {
 interface Settings {
   enabled: boolean;
   times: string[];
-  smtp_profile_id: string | null;
+  smtp_configured: boolean;
   teams_profile_id: string | null;
   max_per_run: number;
   app_base_url: string;
 }
 
 interface Profiles {
-  smtp: { id: string; name: string }[];
   teams: { id: string; name: string }[];
 }
 
@@ -79,6 +80,7 @@ function MyPreference() {
 }
 
 function AdminSettings() {
+  const { can } = useAuth();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: SETTINGS, queryFn: () => api<Settings>("/api/core/notifications/settings") });
   const profiles = useQuery({ queryKey: [...SETTINGS, "profiles"], queryFn: () => api<Profiles>("/api/core/notifications/profiles") });
@@ -123,12 +125,18 @@ function AdminSettings() {
         <Field label="Giờ gửi (giờ Việt Nam)" hint="Dạng HH:MM, cách nhau bằng dấu phẩy. Ví dụ: 08:00, 13:30">
           <Input value={times} onChange={(e) => setTimes(e.target.value)} />
         </Field>
-        <Field label="Kết nối gửi thư (SMTP)" hint="Tạo ở Kết nối hệ thống, loại “Máy chủ gửi thư (SMTP)”, credential Write.">
-          <Select value={form.smtp_profile_id ?? ""} onChange={(e) => set({ smtp_profile_id: e.target.value || null })}>
-            <option value="">— Chưa chọn —</option>
-            {profiles.data?.smtp.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </Select>
-        </Field>
+        <div className="text-sm">
+          <p className="text-muted">Gửi thư qua cấu hình SMTP dùng chung.</p>
+          {!form.smtp_configured && (
+            <p role="alert" className="mt-1 flex items-start gap-2 text-failed">
+              <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <span>
+                Chưa cấu hình SMTP nên chưa gửi được thư.
+                {can("core.connections.manage") && <> <Link to="/settings/smtp" className="font-medium text-primary underline">Mở Cấu hình SMTP</Link></>}
+              </span>
+            </p>
+          )}
+        </div>
         <Field label="Kênh Teams (tuỳ chọn)" hint="Chỉ nhận số liệu tổng hợp của cả nhóm, không có tên người hay nội dung việc.">
           <Select value={form.teams_profile_id ?? ""} onChange={(e) => set({ teams_profile_id: e.target.value || null })}>
             <option value="">— Không gửi lên Teams —</option>

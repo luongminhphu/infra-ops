@@ -594,7 +594,7 @@ export function SettingsPage() {
         </Panel>
         {/* Saved on its own (separate settings key): Enter in its fields must not submit the page form. */}
         <div className="h-full" onKeyDown={(e) => { if (e.key === "Enter" && e.target instanceof HTMLInputElement) e.preventDefault(); }}>
-          <AttendanceGroupsPanel smtpProfiles={profileOptions("smtp")} />
+          <AttendanceGroupsPanel />
         </div>
       </div>
 

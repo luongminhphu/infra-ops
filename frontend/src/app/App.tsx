@@ -18,6 +18,7 @@ import { AuditPage } from "@/core/pages/AuditPage";
 import { AccessPage } from "@/core/pages/access/AccessPage";
 import { NotificationsPage } from "@/core/pages/NotificationsPage";
 import { BrandingPage } from "@/core/pages/BrandingPage";
+import { SmtpPage } from "@/core/pages/SmtpPage";
 import { NotFoundPage } from "@/core/pages/NotFoundPage";
 import { ModulesContext } from "@/core/modules";
 import { modules } from "@/modules";
@@ -56,6 +57,7 @@ const coreRoutes: RouteObject[] = [
   { path: "me/credentials", element: <MyCredentialsPage /> },
   { path: "settings/connections", element: <RequirePermission permission="core.connections.view"><ConnectionsPage /></RequirePermission> },
   { path: "settings/connections/:id", element: <RequirePermission permission="core.connections.view"><ConnectionDetailPage /></RequirePermission> },
+  { path: "settings/smtp", element: <RequirePermission permission="core.connections.manage"><SmtpPage /></RequirePermission> },
   { path: "settings/audit", element: <RequirePermission permission="core.audit.view"><AuditPage /></RequirePermission> },
   { path: "settings/access", element: <RequirePermission permission="core.rbac.manage"><AccessPage /></RequirePermission> },
   { path: "settings/branding", element: <RequirePermission permission="core.branding.manage"><BrandingPage /></RequirePermission> },

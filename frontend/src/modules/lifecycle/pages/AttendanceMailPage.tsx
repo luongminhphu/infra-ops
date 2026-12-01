@@ -16,10 +16,9 @@ import { DraftStatusBadge, draftsKey, lastSync, periodOptions, useDrafts, type A
 
 const BASE = "/api/lifecycle/attendance/drafts";
 const VIA: Record<string, string> = { smtp: "SMTP", eml: "Outlook", manual: "đánh dấu tay" };
-const CONFIG_CODES = ["no_smtp_profile", "no_recipients"];
 const ACTION_ERRORS: Record<string, string> = {
   no_recipients: "Nhóm này chưa có người nhận nên chưa gửi được. Thêm người nhận ở Cấu hình module › BioStar › Nhóm chấm công.",
-  no_smtp_profile: "Chưa cấu hình tài khoản gửi email (SMTP) nên chưa gửi qua SMTP được. Có thể tải bản nháp .eml và gửi bằng Outlook.",
+  no_smtp_profile: "Chưa cấu hình SMTP dùng chung nên chưa gửi qua SMTP được. Có thể tải bản nháp .eml và gửi bằng Outlook.",
   already_sending: "Email đang được gửi. Chờ vài giây rồi tải lại trang để xem kết quả; đừng bấm gửi lần nữa.",
   draft_not_sendable: "Bản nháp này không còn ở trạng thái gửi được (đã gửi, đã huỷ hoặc đã được soạn lại). Tải lại trang để xem trạng thái mới.",
   group_deleted: "Nhóm chấm công này đã bị xoá nên không gửi được.",
@@ -215,8 +214,11 @@ function DraftForm({ draft: d, period }: { draft: AttendanceDraft; period: strin
             <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <p className="text-pretty">
               {actionError.message}
-              {CONFIG_CODES.includes(actionError.code) && can("lifecycle.settings.manage") && (
+              {actionError.code === "no_recipients" && can("lifecycle.settings.manage") && (
                 <> <Link to="/lifecycle/settings?tab=biostar" className="font-medium text-primary underline">Cấu hình</Link></>
+              )}
+              {actionError.code === "no_smtp_profile" && can("core.connections.manage") && (
+                <> <Link to="/settings/smtp" className="font-medium text-primary underline">Mở Cấu hình SMTP</Link></>
               )}
             </p>
           </div>

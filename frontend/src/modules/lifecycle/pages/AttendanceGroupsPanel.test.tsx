@@ -17,7 +17,7 @@ HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
 const att = {
   groups: [{ id: "g1", name: "Khối VP", biostar_groups: ["VP"], to: ["a@x.vn"], cc: [] }],
-  smtp_profile_id: null, mail_subject: "Chấm công {{ nhom }}", mail_body: "Nội dung mẫu dài", auto_draft: false,
+  smtp_configured: false, mail_subject: "Chấm công {{ nhom }}", mail_body: "Nội dung mẫu dài", auto_draft: false,
 };
 const info = { synced_at: "2026-11-26T01:00:00Z", error: null, groups: [{ id: "g1", name: "Khối VP", too_large: false, members: [1, 2], collisions: [] }], unassigned: { count: 3, groups: { KHO: 3 } } };
 const bio = { items: [{ name: "VP", users: 2 }, { name: "KHO", users: 3 }], errors: [] };
@@ -33,7 +33,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("AttendanceGroupsPanel", () => {
   it("shows summary, unassigned warning and sync time", async () => {
     stub();
-    wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+    wrap(<AttendanceGroupsPanel />);
     expect(await screen.findByText("1 nhóm BioStar · 2 người")).toBeTruthy();
     expect(screen.getByText(/3 người thuộc nhóm BioStar chưa nằm trong nhóm chấm công nào/)).toBeTruthy();
     expect(screen.getByText(/Thành viên theo đồng bộ BioStar lúc 26\/11\/2026 08:00/)).toBeTruthy();
@@ -41,7 +41,7 @@ describe("AttendanceGroupsPanel", () => {
 
   it("creates a group with the right PUT payload and disables BioStar groups used elsewhere", async () => {
     stub();
-    wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+    wrap(<AttendanceGroupsPanel />);
     await screen.findByText("1 nhóm BioStar · 2 người");
     await userEvent.click(screen.getByRole("button", { name: "Tạo nhóm" }));
     const dlg = await screen.findByRole("dialog");
@@ -60,7 +60,7 @@ describe("AttendanceGroupsPanel", () => {
 
   it("shows an invalid email error only after blur and blocks saving", async () => {
     stub();
-    wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+    wrap(<AttendanceGroupsPanel />);
     await userEvent.click(await screen.findByRole("button", { name: /^Sửa/ }));
     const dlg = await screen.findByRole("dialog");
     const to = within(dlg).getByLabelText(/Gửi tới/);
@@ -74,7 +74,7 @@ describe("AttendanceGroupsPanel", () => {
 
   it("asks for confirmation before deleting", async () => {
     stub();
-    wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+    wrap(<AttendanceGroupsPanel />);
     await userEvent.click(await screen.findByRole("button", { name: /^Xoá/ }));
     expect(puts()).toHaveLength(0);
     await userEvent.click(await screen.findByRole("button", { name: "Xoá nhóm" }));
@@ -97,7 +97,7 @@ describe("AttendanceGroupsPanel", () => {
     const other = { id: "g2", name: "Kho", biostar_groups: ["KHO"], to: [], cc: [] };
     let gets = 0;
     stub((url) => (url.endsWith("attendance/settings") ? json(++gets > 1 ? { ...att, groups: [...att.groups, other], mail_subject: "Mới" } : att) : undefined));
-    wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+    wrap(<AttendanceGroupsPanel />);
     await userEvent.click(await screen.findByRole("button", { name: /^Xoá/ }));
     await userEvent.click(await screen.findByRole("button", { name: "Xoá nhóm" }));
     await waitFor(() => expect(puts()).toHaveLength(1));
@@ -111,7 +111,7 @@ describe("AttendanceGroupsPanel", () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) =>
       init?.method === "PUT" ? new Response(JSON.stringify({ error: { code: "settings_changed", message: "Cấu hình nhóm vừa được người khác thay đổi" } }), { status: 409, headers: { "content-type": "application/json" } })
         : url.includes("attendance/settings") ? json(att) : url.includes("attendance/groups") ? json(info) : url.includes("user-groups") ? json(bio) : json({})));
-    wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+    wrap(<AttendanceGroupsPanel />);
     await userEvent.click(await screen.findByRole("button", { name: /^Xoá/ }));
     await userEvent.click(await screen.findByRole("button", { name: "Xoá nhóm" }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("người khác thay đổi")));
@@ -119,7 +119,7 @@ describe("AttendanceGroupsPanel", () => {
 
   it("keeps the e-mail fields being edited when a group is saved, and marks them unsaved", async () => {
     stub();
-    wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+    wrap(<AttendanceGroupsPanel />);
     await userEvent.click(await screen.findByText("Email báo cáo"));
     const subject = await screen.findByLabelText("Tiêu đề mẫu");
     await userEvent.type(subject, " X");
@@ -129,6 +129,15 @@ describe("AttendanceGroupsPanel", () => {
     await waitFor(() => expect(puts()).toHaveLength(1));
     expect(JSON.parse((puts()[0]![1] as RequestInit).body as string).mail_subject).toBe(att.mail_subject); // not the unsaved text
     await waitFor(() => expect((screen.getByLabelText("Tiêu đề mẫu") as HTMLInputElement).value).toBe(`${att.mail_subject} X`));
+  });
+
+  it("has no SMTP picker and warns when SMTP is not configured", async () => {
+    stub();
+    wrap(<AttendanceGroupsPanel />);
+    await userEvent.click(await screen.findByText("Email báo cáo"));
+    expect(screen.queryByLabelText("Kết nối gửi thư (SMTP)")).toBeNull();
+    expect(await screen.findByText(/Chưa cấu hình SMTP nên chưa gửi/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Mở Cấu hình SMTP" }).getAttribute("href")).toBe("/settings/smtp");
   });
 
   describe("group tree", () => {
@@ -143,7 +152,7 @@ describe("AttendanceGroupsPanel", () => {
     const treeBio = { ...bio, tree: nodes, tree_missing: false };
     const open = async (extra?: (url: string) => Response | undefined) => {
       stub((url) => (url.includes("user-groups") ? json(treeBio) : extra?.(url)));
-      wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+      wrap(<AttendanceGroupsPanel />);
       await screen.findByText(/nhóm BioStar · /);
       await userEvent.click(screen.getByRole("button", { name: "Tạo nhóm" }));
       const dlg = await screen.findByRole("dialog");
@@ -192,7 +201,7 @@ describe("AttendanceGroupsPanel", () => {
 
     it("falls back to the flat list with a notice when the tree is missing", async () => {
       stub((url) => (url.includes("user-groups") ? json({ ...bio, tree: [], tree_missing: true }) : undefined));
-      wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+      wrap(<AttendanceGroupsPanel />);
       await userEvent.click(await screen.findByRole("button", { name: "Tạo nhóm" }));
       const dlg = await screen.findByRole("dialog");
       expect(await within(dlg).findByText(/Cần đồng bộ lại BioStar để có cây nhóm/)).toBeTruthy();
@@ -203,7 +212,7 @@ describe("AttendanceGroupsPanel", () => {
       stub((url) => (url.includes("attendance/groups") ? json({
         ...info, tree_missing: true, tree_error: "biostar", unmatched_users: 4,
       }) : undefined));
-      wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+      wrap(<AttendanceGroupsPanel />);
       expect(await screen.findByText(/Không đọc được cây nhóm BioStar \(biostar\) – nhóm cha chỉ gồm người nằm trực tiếp/)).toBeTruthy();
       expect(screen.getByText(/4 người không xác định được nhóm \(thiếu mã nhóm hoặc tên nhóm trùng\)/)).toBeTruthy();
     });
@@ -215,7 +224,7 @@ describe("AttendanceGroupsPanel", () => {
         overlaps: [{ kind: "parent_child", node_path: "FL-05 / IT", group: "B", other_group: "A" }],
         unassigned: { count: 3, groups: { "FL-05 / IT": 3 }, excluded: 2 },
       }) : undefined));
-      wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+      wrap(<AttendanceGroupsPanel />);
       expect(await screen.findByText(/“IT” \(FL-05 \/ IT\) thuộc cả “B” và “A” – tính cho “B”/)).toBeTruthy();
       expect(screen.getByText(/VP – không còn trên BioStar/)).toBeTruthy();
       expect(screen.getByText(/trong đó 2 thuộc nhóm loại trừ khỏi đối soát/)).toBeTruthy();
@@ -226,7 +235,7 @@ describe("AttendanceGroupsPanel", () => {
       vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) =>
         init?.method === "PUT" ? new Response(JSON.stringify({ error: { code: "group_overlap", message: "Chồng lấn", details: [{ loc: ["groups", 1, "biostar_groups"], msg: "IT đã thuộc FL-05 của nhóm Khối VP" }] } }), { status: 400, headers: { "content-type": "application/json" } })
           : url.includes("attendance/settings") ? json(att) : url.includes("attendance/groups") ? json(info) : url.includes("user-groups") ? json(treeBio) : json({})));
-      wrap(<AttendanceGroupsPanel smtpProfiles={[]} />);
+      wrap(<AttendanceGroupsPanel />);
       await screen.findByText(/nhóm BioStar · /);
       await userEvent.click(screen.getByRole("button", { name: "Tạo nhóm" }));
       const dlg = await screen.findByRole("dialog");
