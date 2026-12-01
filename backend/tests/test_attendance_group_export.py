@@ -52,6 +52,9 @@ async def _mock_bs(respx_mock, events: list) -> None:  # type: ignore[no-untyped
     respx_mock.post(f"{BS}/api/login").mock(
         return_value=httpx.Response(200, headers={"bs-session-id": "s"}, json={"User": {}})
     )
+    respx_mock.get(f"{BS}/api/user_groups").mock(
+        return_value=httpx.Response(200, json={"UserGroupCollection": {"rows": []}})
+    )
     respx_mock.post(f"{BS}/api/logout").mock(return_value=httpx.Response(200, json={}))
     respx_mock.get(f"{BS}/api/users").mock(
         return_value=httpx.Response(

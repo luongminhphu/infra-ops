@@ -65,6 +65,9 @@ async def test_export_reads_biostar_and_is_audited(admin, client, configured, re
     respx_mock.post(f"{BS}/api/login").mock(
         return_value=httpx.Response(200, headers={"bs-session-id": "s"}, json={"User": {}})
     )
+    respx_mock.get(f"{BS}/api/user_groups").mock(
+        return_value=httpx.Response(200, json={"UserGroupCollection": {"rows": []}})
+    )
     respx_mock.post(f"{BS}/api/logout").mock(return_value=httpx.Response(200, json={}))
     respx_mock.get(f"{BS}/api/users").mock(
         return_value=httpx.Response(
