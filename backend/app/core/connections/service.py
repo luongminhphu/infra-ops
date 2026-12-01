@@ -397,6 +397,32 @@ def credential_summary(cred: Credential, warn_days: int) -> dict[str, Any]:
     }
 
 
+async def record_credential_change(
+    session: AsyncSession,
+    actor: Actor,
+    profile: ConnectionProfile,
+    purpose: str,
+    before: dict[str, Any] | None,
+    cred: Credential,
+    changed: bool,
+) -> None:
+    """Audit a credential set/rotation (never the secret). ``before`` = ``credential_summary`` taken before apply."""
+    after = credential_summary(cred, 0)
+    keep = ("auth_type", "public", "hint", "expires_at")
+    await record(
+        session,
+        actor=actor,
+        module_id="core",
+        system_type=profile.system_type,
+        action="connection.credential_rotated" if before and changed else "connection.credential_set",
+        target_type="connection",
+        target_id=str(profile.id),
+        target_label=f"{profile.name} ({purpose})",
+        before={k: before[k] for k in keep} if before else None,
+        after={**{k: after[k] for k in keep}, "secret_changed": changed},
+    )
+
+
 def profile_snapshot(profile: ConnectionProfile) -> dict[str, Any]:
     """Audit-friendly view of a profile (no secret material)."""
     return {

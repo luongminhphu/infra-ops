@@ -231,3 +231,70 @@ async def test_patch_legacy_profile_without_verify_tls_keeps_credential(admin) -
         json={"version": r.json()["version"], "config": {**legacy, "host": "elsewhere.test"}},
     )
     assert r.json()["credentials_cleared"] is True and r.json()["credentials"]["write"] is None
+
+
+async def test_moved_host_drops_read_credential_even_with_new_password(admin) -> None:  # type: ignore[no-untyped-def]
+    await _put(admin)
+    pid = str((await _profile()).id)
+    r = await admin.put(
+        f"/api/core/connections/{pid}/credentials/read",
+        json={
+            "auth_type": "smtp_login",
+            "public": {"username": "ro"},
+            "secrets": {"password": "old-read-pw"},
+        },
+    )
+    assert r.status_code == 200, r.text
+    r = await _put(admin, host="new.corp.test", password="Brand-new-pw-77")
+    assert r.status_code == 200 and r.json()["credentials_cleared"] is False and r.json()["has_password"]
+    p = await _profile()
+    assert [c.purpose for c in p.credentials] == ["write"]
+    assert build_context(p, Purpose.WRITE, 5).credential("password") == "Brand-new-pw-77"
+
+
+async def test_password_change_audited_once_without_secret(admin) -> None:  # type: ignore[no-untyped-def]
+    await _put(admin)
+    v = (await _profile()).version
+    cred_rows = select(AuditLog).where(AuditLog.action.like("connection.credential%"))
+    async with get_sessionmaker()() as s:
+        n = len((await s.scalars(cred_rows)).all())
+    await _put(admin, password="Another-pw-4242")
+    async with get_sessionmaker()() as s:
+        rows = (await s.scalars(cred_rows.order_by(AuditLog.id))).all()[n:]
+        assert [r.action for r in rows] == ["connection.credential_rotated"]
+        assert "Another-pw-4242" not in str([(r.before, r.after, r.message) for r in rows])
+    assert (await _profile()).version == v + 1
+
+
+async def test_undecryptable_password(admin) -> None:  # type: ignore[no-untyped-def]
+    await _put(admin)
+    p = await _profile()
+    async with get_sessionmaker()() as s:
+        from app.core.connections.models import Credential
+
+        await s.execute(
+            update(Credential)
+            .where(Credential.profile_id == p.id)
+            .values(ciphertext=bytes(b ^ 1 for b in p.credentials[0].ciphertext))
+        )
+        await s.commit()
+    g = await admin.get(URL)
+    assert g.status_code == 200 and g.json()["username"] == "relay" and g.json()["has_password"] is False
+    r = await _put(admin, password="")
+    assert r.status_code == 400 and r.json()["error"]["code"] == "decrypt_failed"
+    r = await admin.post(f"{URL}/check", json={**BODY, "password": ""})
+    assert r.status_code == 200 and r.json()["ok"] is False
+    r = await _put(admin)
+    assert r.status_code == 200 and r.json()["has_password"] is True
+
+
+async def test_version_host_case_and_conflicts(admin) -> None:  # type: ignore[no-untyped-def]
+    assert (await admin.get(URL)).json()["version"] is None
+    r = await _put(admin, host="SMTP.Corp.Test")
+    assert r.json()["host"] == "smtp.corp.test" and r.json()["version"] == 1
+    r = await _put(admin, version=99)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "stale_version"
+    assert (await _put(admin, version=1, from_name="x")).status_code == 200
+    r = await _put(admin, clear_password=True)
+    assert r.status_code == 400 and r.json()["error"]["code"] == "smtp_password_conflict"
+    assert 400 <= (await _put(admin, host="smtp.x\n")).status_code < 500

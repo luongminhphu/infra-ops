@@ -21,6 +21,7 @@ from app.core.connections.service import (
     credential_summary,
     personal_context,
     profile_snapshot,
+    record_credential_change,
     set_personal_credential,
     validate_config,
 )
@@ -429,20 +430,7 @@ async def put_credential(
             code="decrypt_failed",
         ) from exc
     await session.flush()
-    after = credential_summary(cred, 0)
-    keep = ("auth_type", "public", "hint", "expires_at")
-    await record(
-        session,
-        actor=user.actor,
-        module_id="core",
-        system_type=profile.system_type,
-        action="connection.credential_rotated" if existing and changed else "connection.credential_set",
-        target_type="connection",
-        target_id=str(profile.id),
-        target_label=f"{profile.name} ({purpose.value})",
-        before={k: before[k] for k in keep} if before else None,
-        after={**{k: after[k] for k in keep}, "secret_changed": changed},
-    )
+    await record_credential_change(session, user.actor, profile, purpose.value, before, cred, changed)
     await session.commit()
     await session.refresh(profile)
     return _out(profile)

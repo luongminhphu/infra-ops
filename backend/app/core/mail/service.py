@@ -17,16 +17,18 @@ from app.core.connections.service import (
     clear_credentials_if_moved,
     connector_or_404,
     credential_aad,
+    credential_summary,
     drop_credentials,
     open_connection,
     profile_snapshot,
+    record_credential_change,
     validate_config,
 )
 from app.core.connectors import smtp
 from app.core.connectors.base import ConnectionContext, Purpose, TestReport
 from app.core.connectors.smtp import SmtpConfig, SmtpError, _insecure_auth, _probe
-from app.core.errors import AppError
-from app.core.secrets.crypto import Encrypted, get_keyring
+from app.core.errors import AppError, Conflict
+from app.core.secrets.crypto import DecryptionError, Encrypted, get_keyring
 
 _EMAIL = r"^[^@\s<>,;]+@[^@\s<>,;]+$"
 _ERRORS = {
@@ -43,6 +45,7 @@ _TEST_TEXT = (
 class SmtpIn(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
+    version: int | None = None
     host: str = Field(pattern=r"^[A-Za-z0-9.-]{1,253}$")
     port: int = Field(ge=1, le=65535)
     security: Literal["none", "starttls", "ssl"] = "starttls"
@@ -52,6 +55,11 @@ class SmtpIn(BaseModel):
     clear_password: bool = False
     from_address: str = Field(max_length=320, pattern=_EMAIL)
     from_name: str = Field("", max_length=120)
+
+    @field_validator("host")
+    @classmethod
+    def _lower_host(cls, v: str) -> str:
+        return v.lower()
 
     @field_validator("username", "from_name")
     @classmethod
@@ -70,7 +78,9 @@ async def shared_smtp_profile(session: AsyncSession) -> ConnectionProfile | None
     stmt = select(ConnectionProfile).where(
         ConnectionProfile.system_type == "smtp", ConnectionProfile.environment == "prod"
     )
-    return (await session.scalars(stmt.order_by(ConnectionProfile.created_at).limit(1))).first()
+    return (
+        await session.scalars(stmt.order_by(ConnectionProfile.created_at, ConnectionProfile.id).limit(1))
+    ).first()
 
 
 def _saved(profile: ConnectionProfile | None) -> tuple[str, str]:
@@ -80,10 +90,14 @@ def _saved(profile: ConnectionProfile | None) -> tuple[str, str]:
     cred = next((c for c in profile.credentials if c.purpose == "write"), None)
     if cred is None:
         return "", ""
-    secrets = get_keyring().decrypt_json(
-        Encrypted(cred.key_version, cred.ciphertext), credential_aad(profile.id, "write")
-    )
-    return str(cred.public.get("username", "")), str(secrets.get("password", ""))
+    username = str(cred.public.get("username", ""))
+    try:
+        secrets = get_keyring().decrypt_json(
+            Encrypted(cred.key_version, cred.ciphertext), credential_aad(profile.id, "write")
+        )
+    except DecryptionError:  # master key changed: the password is unusable, the page must still load
+        return username, ""
+    return username, str(secrets.get("password", ""))
 
 
 async def view(session: AsyncSession, profile: ConnectionProfile | None, **extra: Any) -> dict[str, Any]:
@@ -95,7 +109,8 @@ async def view(session: AsyncSession, profile: ConnectionProfile | None, **extra
         stmt = stmt.where(ConnectionProfile.id != profile.id)
     others = await session.scalars(stmt.order_by(ConnectionProfile.name))
     return {
-        "configured": bool(profile and cfg.get("host") and cfg.get("from_address")),
+        "configured": _configured(profile),
+        "version": profile.version if profile else None,
         "profile_id": profile.id if profile else None,
         "profile_name": profile.name if profile else None,
         "enabled": profile.enabled if profile else True,
@@ -112,6 +127,11 @@ async def view(session: AsyncSession, profile: ConnectionProfile | None, **extra
         "other_profiles": list(others),
         **extra,
     }
+
+
+def _configured(profile: ConnectionProfile | None) -> bool:
+    cfg = profile.config or {} if profile else {}
+    return bool(cfg.get("host") and cfg.get("from_address"))
 
 
 def _config(body: SmtpIn) -> dict[str, Any]:
@@ -137,10 +157,18 @@ async def _free_name(session: AsyncSession) -> str:
 
 
 async def save(session: AsyncSession, actor: Actor, body: SmtpIn) -> dict[str, Any]:
+    if body.clear_password and body.password:
+        raise AppError("Không thể vừa nhập vừa xoá mật khẩu.", code="smtp_password_conflict")
     connector = connector_or_404("smtp")
     config = validate_config(connector, _config(body)).model_dump(mode="json")
     profile = await shared_smtp_profile(session)
+    if profile is not None and body.version is not None and body.version != profile.version:
+        raise Conflict(
+            "Kết nối vừa được người khác cập nhật. Tải lại trang để xem thay đổi mới nhất.",
+            code="stale_version",
+        )
     cleared = False
+    bumped = profile is None
     if profile is None:
         profile = ConnectionProfile(
             system_type="smtp",
@@ -177,6 +205,7 @@ async def save(session: AsyncSession, actor: Actor, body: SmtpIn) -> dict[str, A
         if a:
             profile.version += 1
             profile.updated_by = actor.user_id
+            bumped = True
             await record(
                 session,
                 actor=actor,
@@ -189,18 +218,23 @@ async def save(session: AsyncSession, actor: Actor, body: SmtpIn) -> dict[str, A
                 before=b,
                 after=a,
             )
-        if not body.password:  # a new password is the person vouching for the new destination
-            cleared = await clear_credentials_if_moved(session, actor, profile, old_url, old_config)
-            if not cleared and profile.credentials and old_user != body.username:
-                await drop_credentials(session, actor, profile, old_url, "username changed")
-                cleared = True
+        # Any moved destination drops every credential (Read too); a new password re-creates only Write.
+        dropped = await clear_credentials_if_moved(session, actor, profile, old_url, old_config)
+        if not dropped and profile.credentials and old_user != body.username and not body.password:
+            await drop_credentials(session, actor, profile, old_url, "username changed")
+            dropped = True
         if body.clear_password and profile.credentials:
             await drop_credentials(session, actor, profile, old_url, "password cleared")
+            dropped = True
+        cleared = (dropped and not body.password) or body.clear_password
+        if dropped and not bumped:
+            profile.version += 1
+            profile.updated_by = actor.user_id
+            bumped = True
         await session.flush()  # a dropped credential must be deleted before the new one is inserted
     existing = next((c for c in profile.credentials if c.purpose == "write"), None)
-    apply_credential(
-        profile,
-        existing,
+    before_cred = credential_summary(existing, 0) if existing else None
+    args = (
         "write",
         "smtp_login",
         {"username": body.username},
@@ -208,6 +242,23 @@ async def save(session: AsyncSession, actor: Actor, body: SmtpIn) -> dict[str, A
         None,
         actor.user_id,
     )
+    try:
+        cred, changed = apply_credential(profile, existing, *args)
+    except DecryptionError:
+        if not body.password:
+            raise AppError(
+                "Không giải mã được mật khẩu đã lưu – nhập lại mật khẩu.", code="decrypt_failed"
+            ) from None
+        await drop_credentials(session, actor, profile, profile.base_url, "stored password undecryptable")
+        await session.flush()
+        before_cred = None
+        cred, changed = apply_credential(profile, None, *args)
+    await session.flush()
+    if before_cred is None or changed or before_cred["public"] != cred.public:
+        await record_credential_change(session, actor, profile, "write", before_cred, cred, changed)
+        if not bumped:
+            profile.version += 1
+            profile.updated_by = actor.user_id
     await session.commit()
     await session.refresh(profile)
     return await view(session, profile, credentials_cleared=cleared)
@@ -280,7 +331,7 @@ def _config_or_fail(body: SmtpIn) -> dict[str, Any] | TestReport:
 
 async def send_test(session: AsyncSession, actor: Actor, to: str) -> None:
     profile = await shared_smtp_profile(session)
-    if profile is None or not profile.config.get("host"):
+    if not _configured(profile) or profile is None:
         raise AppError("Chưa cấu hình SMTP.", code="smtp_not_configured")
     _, ctx = await open_connection(session, "smtp", Purpose.WRITE, profile_id=profile.id)
     await session.commit()  # release the transaction before touching the network
