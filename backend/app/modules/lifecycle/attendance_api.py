@@ -11,7 +11,7 @@ from typing import Annotated, Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +28,7 @@ from app.core.settings.service import save_settings
 from app.core.storage.service import read_file
 from app.core.timeutil import TZ, today_vn
 from app.modules.lifecycle import attendance_drafts, attendance_groups, attendance_mail
+from app.modules.lifecycle import biostar_tree as bt
 from app.modules.lifecycle.attendance import (
     MAX_DAYS,
     MAX_EMPLOYEES,
@@ -231,6 +232,45 @@ async def get_attendance_settings(
     return (await attendance_groups.load(session)).model_dump(mode="json")
 
 
+def _bad_group(i: int, msg: str, code: str) -> AppError:
+    return AppError(
+        "Cấu hình không hợp lệ.",
+        code=code,
+        details=[{"loc": ["groups", str(i), "biostar_groups"], "msg": msg}],
+    )
+
+
+async def _check_tree_overlaps(session: AsyncSession, body: dict[str, Any]) -> None:
+    """With a BioStar group tree: no root group, no NEW overlap (existing ones stay editable). Else name check only."""
+    try:
+        new = attendance_groups.AttendanceSettings.model_validate(body)
+    except ValidationError:
+        return  # save_settings reports the field errors
+    run = await attendance_groups.latest_full_biostar_run(session)
+    tree = (await attendance_groups.snapshot_tree(session, run))[1] if run else None
+    if tree is None:
+        return
+    old = await attendance_groups.load(session)
+    had = {g.id: set(g.biostar_groups) for g in old.groups}  # a root already saved stays editable (K4)
+    for i, g in enumerate(new.groups):
+        if any(s not in had.get(g.id, ()) and bt.is_root_selector(tree, s) for s in g.biostar_groups):
+            raise _bad_group(i, "Không chọn nhóm gốc (gồm mọi người).", "invalid_settings")
+    by_id = {g.id: (i, g) for i, g in enumerate(new.groups)}
+    pairs = [[(g.id, g.biostar_groups) for g in st.groups] for st in (old, new)]
+    for o in bt.new_overlaps(pairs[0], pairs[1], tree):
+        # same_node: the later group's selector repeats a node; parent_child: the child's group sits under another
+        bad, holder = (
+            (o.other_group_id, o.group_id) if o.kind == "same_node" else (o.group_id, o.other_group_id)
+        )
+        anc = {o.node, *bt.ancestors(tree, o.node)}
+        sel = next(s for s in by_id[holder][1].biostar_groups if bt.resolve(tree, s) & anc)
+        raise _bad_group(
+            by_id[bad][0],
+            f"“{o.selector.removeprefix(bt.PREFIX)}” đã nằm trong “{sel}” của nhóm “{by_id[holder][1].name}”.",
+            "group_overlap",
+        )
+
+
 @router.put("/attendance/settings")
 async def put_attendance_settings(
     body: dict[str, Any],
@@ -247,6 +287,7 @@ async def put_attendance_settings(
             raise AppError(
                 "Kết nối SMTP đã chọn không tồn tại hoặc không phải SMTP.", code="bad_smtp_profile"
             )
+    await _check_tree_overlaps(session, body)
     known = body.pop("known_group_ids", None)  # ids the client saw: a group added meanwhile must not vanish
     before = {g.id for g in (await attendance_groups.load(session)).groups}
     sent_ids = {g.get("id") for g in body.get("groups") or [] if isinstance(g, dict)}
@@ -308,6 +349,7 @@ async def export_group_attendance(
     synced = data["synced_at"].astimezone(TZ)
     report.notes += [
         f"Thành viên theo nhóm BioStar ({', '.join(group.biostar_groups)}) tại {synced:%d/%m/%Y %H:%M}.",
+        *([attendance_groups.TREE_WARNING] if data["tree_missing"] else []),
         *(
             f"Không còn hoạt động trên BioStar: {m['employee_id']} – {m['name']}"
             for m in members["members"]

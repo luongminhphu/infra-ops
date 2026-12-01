@@ -8,6 +8,7 @@ from datetime import date
 from email import policy
 
 from openpyxl import load_workbook
+from sqlalchemy import select
 
 from app.core.db import get_sessionmaker
 from app.modules.lifecycle.offboard_review import ReviewRow, last_month, next_action, render_email
@@ -43,6 +44,46 @@ async def test_review_lists_month_offboards_and_drafts_the_email(admin) -> None:
     values = (await admin.get("/api/lifecycle/settings")).json()["values"]
     values["hr_review_to"] = ["hr@congty.local"]
     assert (await admin.put("/api/lifecycle/settings", json=values)).status_code == 200
+    from datetime import timedelta
+
+    from sqlalchemy import update
+
+    # Other test files leave offboard requests dated "recently": park those dated last month a year back, so this
+    # test sees only its own rows whatever day the suite runs on (restored at the end).
+    end = (m.replace(day=28) + timedelta(days=4)).replace(day=1)
+    async with get_sessionmaker()() as s:
+        parked = list(
+            (
+                await s.scalars(
+                    select(LifecycleRequest.id).where(
+                        LifecycleRequest.effective_date >= m, LifecycleRequest.effective_date < end
+                    )
+                )
+            ).all()
+        )
+        if parked:
+            await s.execute(
+                update(LifecycleRequest)
+                .where(LifecycleRequest.id.in_(parked))
+                .values(effective_date=LifecycleRequest.effective_date - timedelta(days=366))
+            )
+        await s.commit()
+    try:
+        await _review_case(admin, m)
+    finally:
+        async with get_sessionmaker()() as s:
+            if parked:
+                await s.execute(
+                    update(LifecycleRequest)
+                    .where(LifecycleRequest.id.in_(parked))
+                    .values(effective_date=LifecycleRequest.effective_date + timedelta(days=366))
+                )
+                await s.commit()
+
+
+async def _review_case(admin, m: date) -> None:  # type: ignore[no-untyped-def]
+    from app.modules.lifecycle.models import LifecycleRequest
+
     async with get_sessionmaker()() as s:
         for rid, kind, emp, day in (("r-off", "offboard", "777001", 10), ("r-on", "onboard", "777002", 11)):
             s.add(LifecycleRequest(id=rid, display_id=rid, subject="x", status="Open", employee_id=emp,

@@ -372,6 +372,7 @@ async def _sync(
         if s.profile_id != main.get("profile_id")  # an extra source chosen as main is read once, as main
     ]
     read_users: list[dict[str, Any]] = []
+    bs_groups: list[dict[str, Any]] = []
     excluded_groups = {g.strip().lower() for g in settings.biostar_excluded_groups if g.strip()}
     for err_key, which in reads:
         try:
@@ -388,6 +389,33 @@ async def _sync(
                         n["user_id"] if err_key == "biostar" else f"{n['user_id']}@{profile.name}"[:128]
                     )
                     read_users.append(n)
+                # Own try: a group-tree failure must never mark the users unread (F1).
+                try:
+                    found: list[
+                        dict[str, Any]
+                    ] = []  # kept apart: a half-read tree must not reach the snapshot
+                    coll = (await client.get("/api/user_groups")).get("UserGroupCollection") or {}
+                    rows = coll.get("rows") or []
+                    if coll.get("total") is not None and int(coll["total"]) != len(rows):
+                        raise ValueError(f"user_groups total {coll['total']} != {len(rows)} rows")
+                    for r in rows:
+                        if r.get("id") in (None, ""):
+                            continue
+                        parent = r.get("parent_id")
+                        pid = parent.get("id") if isinstance(parent, dict) else parent
+                        gid = str(r.get("id"))
+                        found.append(
+                            {
+                                "ref": f"{gid}@{profile.name}"[:128],
+                                "id": gid,
+                                "name": r.get("name") or "",
+                                "parent_id": str(pid) if pid not in (None, "") else None,
+                                "source": profile.name,
+                            }
+                        )
+                    bs_groups += found
+                except Exception as exc:
+                    errors[f"groups:{err_key}"] = _err(exc)
         except Exception as exc:
             errors[err_key] = _err(exc)
     sources["biostar"] = not any(k.startswith("biostar") for k in errors)
@@ -406,6 +434,7 @@ async def _sync(
         ("sdp_user", sdp_users, "id"),
         ("sdp_asset", assets, "id"),
         ("biostar_user", bs_users, "ref"),
+        ("biostar_group", bs_groups, "ref"),
     ):
         session.add_all(
             Snapshot(

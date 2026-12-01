@@ -125,6 +125,11 @@ def resolve_employee_id(
     return next(iter(named)) if len(named) == 1 else user_id
 
 
+def _gid(v: Any) -> str | None:
+    gid = v.get("id") if isinstance(v, dict) else None
+    return str(gid) if gid not in (None, "") else None
+
+
 def biostar_user(raw: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(UTC)
     expiry = raw.get("expiry_datetime")
@@ -140,6 +145,7 @@ def biostar_user(raw: dict[str, Any], now: datetime | None = None) -> dict[str, 
         "user_id": str(raw.get("user_id", "")).strip(),
         "name": raw.get("name") or "",
         "group": _name(raw.get("user_group_id")) or _name(raw.get("user_group")),
+        "group_id": _gid(raw.get("user_group_id")),
         "access_groups": [g.get("name") for g in groups if isinstance(g, dict) and g.get("name")],
         "disabled": disabled,
         "expired": expired,

@@ -69,6 +69,9 @@ def mock_systems(router: respx.MockRouter) -> dict[str, respx.Route]:
             200, json={"UserCollection": {"total": str(len(BIOSTAR_USERS)), "rows": BIOSTAR_USERS}}
         )
     )
+    router.get(f"{BS}/api/user_groups").mock(
+        return_value=httpx.Response(200, json={"UserGroupCollection": {"rows": []}})
+    )
     router.post(f"{BS}/api/logout").mock(return_value=httpx.Response(200, json={}))
     return routes
 
@@ -441,6 +444,9 @@ async def test_second_biostar_matched_on_last_six_digits(admin, configured, resp
     office = [{"user_id": "1003551", "name": "Office Person", "disabled": "false"}]
     respx_mock.get(f"{BS_OFFICE}/api/users").mock(
         return_value=httpx.Response(200, json={"UserCollection": {"total": "1", "rows": office}})
+    )
+    respx_mock.get(f"{BS_OFFICE}/api/user_groups").mock(
+        return_value=httpx.Response(200, json={"UserGroupCollection": {"rows": []}})
     )
     respx_mock.post(f"{BS_OFFICE}/api/logout").mock(return_value=httpx.Response(200, json={}))
     prof = (

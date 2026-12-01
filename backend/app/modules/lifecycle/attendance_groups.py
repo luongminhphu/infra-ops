@@ -16,13 +16,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.settings.service import load_settings
 from app.core.text import fold
 from app.modules.lifecycle.attendance import MAX_EMPLOYEES
+from app.modules.lifecycle.biostar_tree import NodeKey, Tree, assign, build, descendants, path_label
 from app.modules.lifecycle.id_suggest import failed_sources
 from app.modules.lifecycle.models import Snapshot, SyncRun
 from app.modules.lifecycle.normalize import id_key
 from app.modules.lifecycle.settings import MODULE_ID
+from app.modules.lifecycle.settings import load as load_lifecycle_settings
 
 SETTINGS_KEY = "attendance"
 NO_RUN = "Chưa có dữ liệu đồng bộ BioStar đầy đủ"
+TREE_WARNING = "Không đọc được cây nhóm BioStar – nhóm cha chỉ gồm người nằm trực tiếp trong nhóm."
 # ASCII only (plain SMTP has no SMTPUTF8), no CR/LF, comma, semicolon or angle brackets: header safe.
 EMAIL = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 GROUP_ID = r"^[0-9a-f]{32}$"  # server generated (uuid4 hex)
@@ -127,57 +130,130 @@ async def load(session: AsyncSession) -> AttendanceSettings:
 
 
 async def latest_full_biostar_run(session: AsyncSession) -> SyncRun | None:
-    """Newest finished run whose BioStar reads all succeeded (a partial BioStar read hides group members)."""
-    runs = await session.scalars(
-        select(SyncRun)
-        .where(
-            SyncRun.finished_at.is_not(None),
-            SyncRun.status.in_(["success", "partial"]),
-            # retention deletes old snapshots: a run without BioStar users cannot tell who is in a group
-            select(Snapshot.id)
-            .where(Snapshot.run_id == SyncRun.id, Snapshot.system == "biostar_user")
-            .exists(),
-        )
-        .order_by(SyncRun.started_at.desc())
-        .limit(20)
+    """Newest finished run whose BioStar reads all succeeded (a partial BioStar read hides group members).
+
+    A run that also saved the group tree wins over a newer one whose tree read failed (K1: members must not
+    silently drop out of a parent group); with no such run the newest full run is returned (tree missing).
+    """
+    has_tree = (
+        select(Snapshot.id).where(Snapshot.run_id == SyncRun.id, Snapshot.system == "biostar_group").exists()
     )
-    return next((r for r in runs if not failed_sources(r.errors)[1]), None)
+    rows = (
+        await session.execute(
+            select(SyncRun, has_tree)
+            .where(
+                SyncRun.finished_at.is_not(None),
+                SyncRun.status.in_(["success", "partial"]),
+                # retention deletes old snapshots: a run without BioStar users cannot tell who is in a group
+                select(Snapshot.id)
+                .where(Snapshot.run_id == SyncRun.id, Snapshot.system == "biostar_user")
+                .exists(),
+            )
+            .order_by(SyncRun.started_at.desc())
+            .limit(20)
+        )
+    ).all()
+    full = [(r, t) for r, t in rows if not failed_sources(r.errors)[1]]
+    good = next(
+        (r for r, t in full if t and not any(str(k).startswith("groups:") for k in r.errors or {})), None
+    )
+    return good or (full[0][0] if full else None)
+
+
+async def snapshot_tree(session: AsyncSession, run: SyncRun) -> tuple[list[dict[str, Any]], Tree | None]:
+    """Users and the group tree of ONE run (``None`` tree: that run saved no groups, i.e. an older sync)."""
+
+    async def read(system: str) -> list[dict[str, Any]]:
+        stmt = select(Snapshot.data).where(Snapshot.run_id == run.id, Snapshot.system == system)
+        return list((await session.scalars(stmt)).all())
+
+    groups = await read("biostar_group")
+    return await read("biostar_user"), (build(groups) if groups else None)
+
+
+def place_users(
+    tree: Tree, users: list[dict[str, Any]]
+) -> tuple[list[tuple[dict[str, Any], NodeKey | None]], int]:
+    """Node of each user: by (source, group_id); else the node named like the leaf group when that name is unique
+    in the user's source. Returns the placement and how many users with a group stayed unplaced."""
+    by_name: dict[tuple[str, str], list[NodeKey]] = {}
+    for k, n in tree.nodes.items():
+        by_name.setdefault((k[0], fold(n.name)), []).append(k)
+    out: list[tuple[dict[str, Any], NodeKey | None]] = []
+    unmatched = 0
+    for u in users:
+        src = str(u.get("source") or "")
+        key = (src, str(u["group_id"])) if u.get("group_id") not in (None, "") else None
+        name = fold(u.get("group") or "")
+        if key not in tree.nodes:
+            same = by_name.get((src, name), []) if name else []
+            key = same[0] if len(same) == 1 else None
+            if key is None and (u.get("group_id") not in (None, "") or name):
+                unmatched += 1  # a user with no group at all is neither matched nor unmatched
+        out.append((u, key))
+    return out, unmatched
+
+
+def _member(u: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "employee_id": str(u.get("employee_id") or u.get("user_id") or ""),
+        "user_id": str(u.get("user_id") or ""),
+        "name": u.get("name") or "",
+        "group": u.get("group") or "",
+        "active": bool(u.get("active")),
+        "source": u.get("source"),
+    }
 
 
 async def group_members(session: AsyncSession, settings: AttendanceSettings) -> dict[str, Any]:
     run = await latest_full_biostar_run(session)
     if run is None:
-        return {"synced_at": None, "error": NO_RUN, "groups": [],
-                "unassigned": {"count": 0, "groups": {}}}  # fmt: skip
-    users = [
-        s.data
-        for s in (
-            await session.scalars(
-                select(Snapshot).where(Snapshot.run_id == run.id, Snapshot.system == "biostar_user")
-            )
-        ).all()
-    ]
-    by_group: dict[str, list[dict[str, Any]]] = {}
-    for u in users:
-        by_group.setdefault(fold(u.get("group") or ""), []).append(u)
-    assigned: set[str] = set()
+        return {"synced_at": None, "error": NO_RUN, "groups": [], "tree_missing": False, "tree_error": None, "overlaps": [],
+                "unassigned": {"count": 0, "groups": {}, "excluded": 0}}  # fmt: skip
+    users, tree = await snapshot_tree(session, run)
+    excluded = {
+        fold(g) for g in (await load_lifecycle_settings(session)).biostar_excluded_groups if g.strip()
+    }
+    owned: dict[str, list[dict[str, Any]]] = {g.id: [] for g in settings.groups}
+    left: Counter[str] = Counter()
+    left_excluded = 0
+    overlaps: list[dict[str, Any]] = []
+    missing: dict[str, list[str]] = {}
+    unmatched = 0
+
+    def leftover(u: dict[str, Any], label: str) -> None:
+        nonlocal left_excluded
+        if label:
+            left[label] += 1
+            left_excluded += fold(u.get("group") or "") in excluded
+
+    if tree is None:  # run saved no group tree: match by leaf group name like before
+        by_name = {fold(b): g.id for g in settings.groups for b in g.biostar_groups}
+        for u in users:
+            if gid := by_name.get(fold(u.get("group") or "")):
+                owned[gid].append(u)
+            else:
+                leftover(u, u.get("group") or "")
+    else:
+        owner, ov, missing = assign(tree, [(g.id, g.biostar_groups) for g in settings.groups])
+        names = {g.id: g.name for g in settings.groups}
+        overlaps = [
+            {"kind": o.kind, "node_path": path_label(tree.nodes[o.node]), "group": names[o.group_id],
+             "other_group": names[o.other_group_id]}
+            for o in ov
+        ]  # fmt: skip
+        placed, unmatched = place_users(tree, users)
+        for u, key in placed:
+            if key is None:
+                leftover(u, u.get("group") or "")
+            elif gid := owner.get(key):
+                owned[gid].append(u)
+            else:
+                node = tree.nodes[key]
+                leftover(u, path_label(node) or node.name)
     out = []
     for g in settings.groups:
-        keys = {fold(b) for b in g.biostar_groups}
-        assigned |= keys
-        members = [
-            {
-                "employee_id": str(u.get("employee_id") or u.get("user_id") or ""),
-                "user_id": str(u.get("user_id") or ""),
-                "name": u.get("name") or "",
-                "group": u.get("group") or "",
-                "active": bool(u.get("active")),
-                "source": u.get("source"),
-            }
-            for k in keys
-            for u in by_group.get(k, [])
-        ]
-        members = [m for m in members if m["employee_id"]]
+        members = [m for m in map(_member, owned[g.id]) if m["employee_id"]]
         members.sort(key=lambda m: (m["employee_id"], m["source"] or ""))
         by_key: dict[str, list[dict[str, Any]]] = {}
         for m in members:
@@ -185,14 +261,34 @@ async def group_members(session: AsyncSession, settings: AttendanceSettings) -> 
         out.append({
             "id": g.id, "name": g.name, "members": members, "too_large": len(members) > MAX_EMPLOYEES,
             "collisions": [{"id_key": k, "members": v} for k, v in by_key.items() if len(v) > 1],
+            "missing": missing.get(g.id, []),
         })  # fmt: skip
-    left: Counter[str] = Counter()
-    for k, us in by_group.items():
-        if k and k not in assigned:
-            left[us[0].get("group") or k] += len(us)
     return {
         "synced_at": run.finished_at,
         "error": None,
         "groups": out,
-        "unassigned": {"count": sum(left.values()), "groups": dict(left)},
+        "tree_missing": tree is None,
+        # source keys only: the raw read errors stay in the sync run
+        "tree_error": ", ".join(
+            str(k).removeprefix("groups:") for k in run.errors or {} if str(k).startswith("groups:")
+        )
+        or None,
+        "unmatched_users": unmatched,
+        "overlaps": overlaps,
+        "unassigned": {"count": sum(left.values()), "groups": dict(left), "excluded": left_excluded},
     }
+
+
+def tree_nodes(tree: Tree, users: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Picker rows: every node with its direct user count and the count including all descendants."""
+    direct: Counter[NodeKey] = Counter(k for _, k in place_users(tree, users)[0] if k is not None)
+    return [
+        {
+            "key": "|".join(k), "source": k[0], "id": k[1], "name": n.name, "path": n.path,
+            "path_label": path_label(n), "depth": n.depth,
+            "parent_key": "|".join(n.parent) if n.parent else None,
+            "users_direct": direct[k], "users_total": sum(direct[d] for d in descendants(tree, {k})),
+            "is_root": n.is_root,
+        }
+        for k, n in tree.nodes.items()
+    ]  # fmt: skip
