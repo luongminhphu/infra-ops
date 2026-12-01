@@ -91,7 +91,9 @@ class AttendanceGroup(BaseModel):
 
 class AttendanceSettings(BaseModel):
     groups: list[AttendanceGroup] = Field(default_factory=list, max_length=30)
-    smtp_profile_id: uuid.UUID | None = None
+    smtp_profile_id: uuid.UUID | None = (
+        None  # deprecated (Phase 83): ignored, kept so stored settings still load
+    )
     mail_subject: str = Field(DEFAULT_SUBJECT, min_length=3, max_length=300)
     mail_body: str = Field(DEFAULT_BODY, min_length=10, max_length=10000)
     auto_draft: bool = False

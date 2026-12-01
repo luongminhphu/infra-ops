@@ -190,15 +190,15 @@ describe("AttendanceMailPage", () => {
     expect(screen.queryByRole("button", { name: "Gửi qua SMTP" })).toBeNull();
   });
 
-  it("explains no_smtp_profile and links to settings only with settings.manage", async () => {
-    perms.add("lifecycle.settings.manage");
+  it("explains no_smtp_profile and links to the SMTP page only with connections.manage", async () => {
+    perms.add("core.connections.manage");
     stub([draft()], (url, init) =>
       init?.method === "POST" && url.endsWith("/send") ? json({ error: { code: "no_smtp_profile", message: "x" } }, 400) : undefined);
     page();
     await userEvent.click(await screen.findByRole("button", { name: "Gửi qua SMTP" }));
     await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Gửi" }));
-    expect(await screen.findByText(/Chưa cấu hình tài khoản gửi email/)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Cấu hình" })).toBeTruthy();
+    expect(await screen.findByText(/Chưa cấu hình SMTP dùng chung/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Mở Cấu hình SMTP" }).getAttribute("href")).toBe("/settings/smtp");
   });
 
   it("offers mark-sent for an unknown result and calls mark-sent", async () => {

@@ -6,18 +6,20 @@ import uuid
 from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from cryptography import x509
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit.service import Actor, record
 from app.core.connections.models import ConnectionProfile, Credential, UserCredential
 from app.core.connectors import dryrun
 from app.core.connectors.base import AUTH_TYPES, AuthTypeSpec, ConnectionContext, ConnectorType, Purpose
 from app.core.connectors.registry import get_connector
 from app.core.errors import AppError, CapabilityUnavailable, NotFound, PersonalCredentialMissing
-from app.core.secrets.crypto import Encrypted, get_keyring, secret_hint
+from app.core.secrets.crypto import DecryptionError, Encrypted, get_keyring, secret_hint
 
 PURPOSE_LABEL = {"read": "Read", "write": "Write"}
 
@@ -138,6 +140,59 @@ def apply_credential(
     return cred, changed
 
 
+def _origin(url: str) -> tuple[str, str | None, int | None]:
+    parts = urlsplit(url)
+    return parts.scheme.lower(), parts.hostname, parts.port
+
+
+def _bound_config(connector: ConnectorType, config: dict[str, Any] | None) -> dict[str, Any]:
+    """The credential-bound values of a config, normalised through the connector's model so a key an older
+    profile never stored compares equal to its default."""
+    raw = dict(config or {})
+    try:
+        raw = connector.config_model.model_validate(raw).model_dump()
+    except ValidationError:
+        pass  # unreadable old config: compare the raw dict
+    return {k: raw.get(k) for k in connector.credential_bound_config}
+
+
+async def drop_credentials(
+    session: AsyncSession, actor: Actor, profile: ConnectionProfile, old_url: str, reason: str
+) -> None:
+    """Delete every stored credential of the profile and audit it (same transaction as the caller)."""
+    purposes = [c.purpose for c in profile.credentials]
+    profile.credentials.clear()
+    await record(
+        session,
+        actor=actor,
+        module_id="core",
+        system_type=profile.system_type,
+        action="connection.credentials_cleared",
+        target_type="connection",
+        target_id=str(profile.id),
+        target_label=profile.name,
+        message=reason,
+        before={"base_url": old_url, "purposes": purposes},
+        after={"base_url": profile.base_url},
+    )
+
+
+async def clear_credentials_if_moved(
+    session: AsyncSession,
+    actor: Actor,
+    profile: ConnectionProfile,
+    old_url: str,
+    old_config: dict[str, Any] | None = None,
+) -> bool:
+    """Drop stored secrets when the profile now points at another host, so they are never sent there."""
+    connector = connector_or_404(profile.system_type)
+    config_moved = _bound_config(connector, old_config) != _bound_config(connector, profile.config)
+    if not profile.credentials or (_origin(old_url) == _origin(profile.base_url) and not config_moved):
+        return False
+    await drop_credentials(session, actor, profile, old_url, "base_url or host/port/TLS setting changed")
+    return True
+
+
 def build_context(profile: ConnectionProfile, purpose: Purpose, timeout: float) -> ConnectionContext:
     connector = connector_or_404(profile.system_type)
     recorder = dryrun.active()
@@ -160,9 +215,15 @@ def build_context(profile: ConnectionProfile, purpose: Purpose, timeout: float) 
             f"Kết nối “{profile.name}” chưa có credential {PURPOSE_LABEL[source.value]}{extra}.",
             details={"profile_id": str(profile.id), "purpose": source.value},
         )
-    secrets = get_keyring().decrypt_json(
-        Encrypted(cred.key_version, cred.ciphertext), credential_aad(profile.id, source.value)
-    )
+    try:
+        secrets = get_keyring().decrypt_json(
+            Encrypted(cred.key_version, cred.ciphertext), credential_aad(profile.id, source.value)
+        )
+    except DecryptionError:  # e.g. the master key changed: callers handle AppError, never a bare 500
+        raise CapabilityUnavailable(
+            f"Không giải mã được credential của kết nối “{profile.name}”. Nhập lại credential.",
+            code="decrypt_failed",
+        ) from None
     return ConnectionContext(
         base_url=profile.base_url,
         config=connector.config_model.model_validate(profile.config),
@@ -340,6 +401,32 @@ def credential_summary(cred: Credential, warn_days: int) -> dict[str, Any]:
         "last_test_ok": cred.last_test_ok,
         "last_test_result": cred.last_test_result,
     }
+
+
+async def record_credential_change(
+    session: AsyncSession,
+    actor: Actor,
+    profile: ConnectionProfile,
+    purpose: str,
+    before: dict[str, Any] | None,
+    cred: Credential,
+    changed: bool,
+) -> None:
+    """Audit a credential set/rotation (never the secret). ``before`` = ``credential_summary`` taken before apply."""
+    after = credential_summary(cred, 0)
+    keep = ("auth_type", "public", "hint", "expires_at")
+    await record(
+        session,
+        actor=actor,
+        module_id="core",
+        system_type=profile.system_type,
+        action="connection.credential_rotated" if before and changed else "connection.credential_set",
+        target_type="connection",
+        target_id=str(profile.id),
+        target_label=f"{profile.name} ({purpose})",
+        before={k: before[k] for k in keep} if before else None,
+        after={**{k: after[k] for k in keep}, "secret_changed": changed},
+    )
 
 
 def profile_snapshot(profile: ConnectionProfile) -> dict[str, Any]:

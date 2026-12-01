@@ -75,7 +75,7 @@ CORE_MANIFEST = ModuleManifest(
         Permission(AUDIT_VIEW, "Xem nhật ký kiểm tra", ("manager",)),
         Permission(RBAC_MANAGE, "Quản lý người dùng và phân quyền"),
         Permission(BRANDING_MANAGE, "Đổi logo in trên báo cáo và biên bản"),
-        Permission(NOTIFICATIONS_MANAGE, "Cấu hình thư tóm tắt “Việc tiếp theo” (giờ gửi, SMTP, Teams)"),
+        Permission(NOTIFICATIONS_MANAGE, "Cấu hình thư tóm tắt “Việc tiếp theo” (giờ gửi, Teams)"),
         Permission(DRY_RUN_PERMISSION, "Chạy thử Job (không ghi hệ thống thật)", ("manager", "supervisor")),
         Permission(
             CHECKLIST_MANAGE, "Sửa checklist và yêu cầu bằng chứng của các bước quy trình", ("manager",)
@@ -132,6 +132,7 @@ CORE_MANIFEST = ModuleManifest(
         NavItem("Thông báo", "/me/notifications", "bell", DASHBOARD_VIEW),
         NavItem("Tổng quan số liệu", "/overview", "layout-dashboard", DASHBOARD_VIEW, NAV_STATS),
         NavItem("Kết nối hệ thống", "/settings/connections", "plug", CONNECTIONS_VIEW),
+        NavItem("Cấu hình SMTP", "/settings/smtp", "mail", CONNECTIONS_MANAGE),
         NavItem("Nhật ký kiểm tra", "/settings/audit", "scroll-text", AUDIT_VIEW),
         NavItem("Người dùng & quyền", "/settings/access", "shield-check", RBAC_MANAGE),
         NavItem("Logo báo cáo", "/settings/branding", "image", BRANDING_MANAGE),

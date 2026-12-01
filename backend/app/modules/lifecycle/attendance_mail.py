@@ -23,6 +23,7 @@ from app.core.connectors import smtp
 from app.core.connectors.base import Purpose
 from app.core.errors import AppError, Conflict, NotFound
 from app.core.logging import get_logger
+from app.core.mail.service import shared_smtp_profile
 from app.core.storage.service import read_file
 from app.modules.lifecycle import attendance_groups
 from app.modules.lifecycle.attendance import period_label
@@ -97,11 +98,9 @@ async def send(
     await _sync_recipients(session, d)
     if not d.to:
         raise AppError("Nhóm chưa có người nhận (To) – khai báo ở cấu hình nhóm.", code="no_recipients")
-    profile_id = (await attendance_groups.load(session)).smtp_profile_id
-    if profile_id is None:
-        raise AppError(
-            "Chọn kết nối SMTP ở Cấu hình module › BioStar › Nhóm chấm công.", code="no_smtp_profile"
-        )
+    shared = await shared_smtp_profile(session)
+    if shared is None:
+        raise AppError("Chưa cấu hình SMTP dùng chung (Hệ thống › Cấu hình SMTP).", code="no_smtp_profile")
     u = await session.get(User, user.id)
     me = (u.email if u else None) or (user.upn if "@" in user.upn else None)
     if not me or not attendance_groups.EMAIL.match(me):
@@ -111,7 +110,7 @@ async def send(
             code="sender_no_email",
         )
     _, ctx = await open_connection(
-        session, "smtp", Purpose.WRITE, profile_id=profile_id
+        session, "smtp", Purpose.WRITE, profile_id=shared.id
     )  # nothing claimed yet
     _, data = await read_file(session, d.file_id)
     to, cc = list(d.to), list(d.cc)

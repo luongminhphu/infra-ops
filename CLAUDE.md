@@ -8,7 +8,7 @@ and `docs/adding-a-module.md` before structural changes; `docs/design-system.md`
 - `backend/app/core/*` – platform core. `backend/app/modules/<id>/` – modules (manifest.py required).
 - `frontend/src/core/*` – shell, design system (`ui/`), core pages. `frontend/src/modules/<id>/` – module UI.
 - `backend/migrations/<branch>/versions` – one Alembic branch per module (`core`, `lifecycle`, `workload`, `playbook`).
-- `docs/phase-0-proposal.md` – decisions and open questions; add a section per phase (latest: §82).
+- `docs/phase-0-proposal.md` – decisions and open questions; add a section per phase (latest: §83).
 
 ## Conventions
 
@@ -46,6 +46,8 @@ and `docs/adding-a-module.md` before structural changes; `docs/design-system.md`
   Records a person may find from the Ctrl+K palette: declare a `SearchSource` (match only fields the list shows, same
   permission + row scope as the list endpoint, accent-free via `core.text.fold`/`fold_sql`). The opt-in e-mail/Teams
   digest (`core.notifications`) re-uses the queue with the recipient's own permissions – never put names on Teams.
+- Mail goes through the shared SMTP profile (`app.core.mail.service.shared_smtp_profile`, page `/settings/smtp`):
+  never add a per-feature SMTP picker; `send_mail(auto=True)` only for machine-generated mail.
 - Spreadsheet exports use `core.xlsx` (`safe` against formula injection, `header`), a row limit and an audit record.
   Printable records with personal data set `DocumentKind.view_all_permission` (row scope by Job / creator); drafts made
   by a Job pass `create_draft(job_id=…)`. Never show raw exception text to users (generic message + log reference).

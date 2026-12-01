@@ -34,6 +34,7 @@ from app.core.connectors.base import Purpose
 from app.core.dashboard.service import collect_next_actions
 from app.core.errors import AppError
 from app.core.logging import get_logger
+from app.core.mail.service import shared_smtp_profile
 from app.core.modules.registry import get_registry
 from app.core.notifications.models import NotificationItem, NotificationPref, NotificationSent
 from app.core.permissions import DASHBOARD_VIEW
@@ -61,7 +62,9 @@ PRIORITY_LABEL = {
 class NotificationSettings(BaseModel):
     enabled: bool = False  # master switch: nothing is sent while off
     times: list[str] = Field(default_factory=lambda: ["08:00", "13:30"], max_length=6)  # HH:MM, VN time
-    smtp_profile_id: uuid.UUID | None = None
+    smtp_profile_id: uuid.UUID | None = (
+        None  # deprecated (Phase 83): ignored, kept so stored settings still load
+    )
     teams_profile_id: uuid.UUID | None = None
     max_per_run: int = Field(200, ge=1, le=2000)
     app_base_url: str = Field("", max_length=512, pattern=r"^(https?://\S+)?$")  # prefix of the links in mail
@@ -271,13 +274,17 @@ async def run(session: AsyncSession, now: datetime | None = None) -> dict[str, A
     """Scheduled task body. Safe to call every few minutes: the slot log makes it idempotent."""
     now = now or datetime.now(UTC)
     cfg = await load(session)
-    if not cfg.enabled or cfg.smtp_profile_id is None:
+    if not cfg.enabled:
         return {"enabled": False}
     slots = due_slots(now, cfg.times)
     if not slots:
         return {"slots": []}
+    shared = await shared_smtp_profile(session)
+    if shared is None:
+        log.warning("notifications_smtp_unavailable", code="no_smtp")
+        return {"enabled": False, "error": "no_smtp"}
     try:
-        _, ctx = await open_connection(session, "smtp", Purpose.WRITE, profile_id=cfg.smtp_profile_id)
+        _, ctx = await open_connection(session, "smtp", Purpose.WRITE, profile_id=shared.id)
     except AppError as exc:
         log.warning("notifications_smtp_unavailable", code=exc.code)
         return {"slots": slots, "error": exc.code}
@@ -333,7 +340,7 @@ async def run(session: AsyncSession, now: datetime | None = None) -> dict[str, A
             subject, text, body = build_mail(name, fresh, cfg.app_base_url, now)
             status, error = "failed", None
             try:
-                await smtp.send_mail(ctx, to=to, subject=subject, text=text, html=body)
+                await smtp.send_mail(ctx, to=to, subject=subject, text=text, html=body, auto=True)
             except smtp.SmtpError as exc:
                 error = exc.code
             except AppError as exc:  # configuration refused before any connection (e.g. AUTH without TLS)

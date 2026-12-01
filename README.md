@@ -282,6 +282,7 @@ Test không bao giờ gọi hệ thống thật: SDP/BioStar được mock bằn
 | 80 | Nhóm chấm công: nhóm BioStar → báo cáo Excel kỳ 26→25 theo nhóm, email nháp (tự soạn ngày 26), gửi SMTP hoặc .eml; trang Cấu hình module chia 6 tab | Xong, chưa thử SMTP/Outlook thật |
 | 81 | Dọn dẹp: xoá file trong storage, chọn kết nối dùng chung, tự dọn Job chạy thử (14/30 ngày), khoá chống bấm đúp đề xuất mua, UI nhỏ | Xong |
 | 82 | Nhóm chấm công theo cây nhóm BioStar: nhóm cha gồm nhóm con, mỗi người một nhóm, chọn trên cây | Xong, chưa thử BioStar thật |
+| 83 | Cấu hình SMTP dùng chung (Hệ thống › Cấu hình SMTP): kiểm tra từng bước, gửi thư thử, tên người gửi, kiểm tra chứng chỉ TLS; thư tóm tắt và email chấm công dùng chung | Xong, chưa thử máy chủ SMTP thật |
 
 ## Đăng nhập
 
