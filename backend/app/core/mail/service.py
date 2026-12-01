@@ -134,6 +134,12 @@ def _configured(profile: ConnectionProfile | None) -> bool:
     return bool(cfg.get("host") and cfg.get("from_address"))
 
 
+async def smtp_configured(session: AsyncSession) -> bool:
+    """For pages that send mail: the shared SMTP profile exists, is enabled and has a host and From address."""
+    p = await shared_smtp_profile(session)
+    return bool(p is not None and p.enabled and _configured(p))
+
+
 def _config(body: SmtpIn) -> dict[str, Any]:
     if body.username and body.security == "none":
         raise _insecure_auth()

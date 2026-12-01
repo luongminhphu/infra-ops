@@ -75,7 +75,7 @@ CORE_MANIFEST = ModuleManifest(
         Permission(AUDIT_VIEW, "Xem nhật ký kiểm tra", ("manager",)),
         Permission(RBAC_MANAGE, "Quản lý người dùng và phân quyền"),
         Permission(BRANDING_MANAGE, "Đổi logo in trên báo cáo và biên bản"),
-        Permission(NOTIFICATIONS_MANAGE, "Cấu hình thư tóm tắt “Việc tiếp theo” (giờ gửi, SMTP, Teams)"),
+        Permission(NOTIFICATIONS_MANAGE, "Cấu hình thư tóm tắt “Việc tiếp theo” (giờ gửi, Teams)"),
         Permission(DRY_RUN_PERMISSION, "Chạy thử Job (không ghi hệ thống thật)", ("manager", "supervisor")),
         Permission(
             CHECKLIST_MANAGE, "Sửa checklist và yêu cầu bằng chứng của các bước quy trình", ("manager",)

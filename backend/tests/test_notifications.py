@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import delete, select, update
 
 from app.core.auth.models import User
+from app.core.connections.models import ConnectionProfile
 from app.core.connectors import smtp, teams
 from app.core.connectors.base import ConnectionContext, Purpose
 from app.core.db import get_sessionmaker
@@ -101,8 +102,17 @@ def item(key: str, priority: int, title: str = "Việc <b>thử</b>") -> dict[st
     }
 
 
-async def setup_env(admin: ApiClient, *, teams_on: bool = False, enabled: bool = True) -> None:
+async def reset_smtp() -> None:
+    async with get_sessionmaker()() as s:
+        await s.execute(delete(ConnectionProfile).where(ConnectionProfile.system_type == "smtp"))
+        await s.commit()
+
+
+async def setup_env(
+    admin: ApiClient, *, teams_on: bool = False, enabled: bool = True, smtp_on: bool = True
+) -> None:
     await _user(admin, "operator", OP)
+    await reset_smtp()  # the shared SMTP profile is global state: start from none
     profiles = {p["name"]: p for p in (await admin.get("/api/core/connections")).json()}
     ids: dict[str, str] = {}
     for name, kind, cfg, base, cred in (
@@ -121,6 +131,8 @@ async def setup_env(admin: ApiClient, *, teams_on: bool = False, enabled: bool =
             {"auth_type": "webhook_url", "secrets": {"webhook_url": HOOK}},
         ),
     ):
+        if kind == "smtp" and not smtp_on:
+            continue
         prof = (
             profiles.get(name)
             or (
@@ -137,7 +149,6 @@ async def setup_env(admin: ApiClient, *, teams_on: bool = False, enabled: bool =
         "/api/core/notifications/settings",
         json={
             "enabled": enabled,
-            "smtp_profile_id": ids["smtp"],
             "teams_profile_id": ids["teams"] if teams_on else None,
             "app_base_url": "https://ops.test",
         },
@@ -181,6 +192,28 @@ async def test_off_by_default_sends_nothing(admin, app, mail, queue) -> None:  #
     assert (await run_at(at(8, 1)))["enabled"] is False
     assert mail.sent == []
     assert service.NotificationSettings().enabled is False
+
+
+async def test_digest_uses_shared_profile_with_auto_submitted(admin, app, mail, queue) -> None:  # type: ignore[no-untyped-def]
+    await setup_env(admin)
+    await operator(app)
+    queue["open"] = [item("a", 1)]
+    assert (await run_at(at(8, 1)))["sent"] == 1
+    assert mail.sent[0]["Auto-Submitted"] == "auto-generated"
+
+
+async def test_no_shared_smtp_sends_nothing(admin, app, mail, queue) -> None:  # type: ignore[no-untyped-def]
+    await setup_env(admin, smtp_on=False)
+    await operator(app)
+    queue["open"] = [item("a", 1)]
+    out = await run_at(at(8, 1))
+    assert out == {"enabled": False, "error": "no_smtp"} and mail.sent == []
+    assert (await admin.get("/api/core/notifications/settings")).json()["smtp_configured"] is False
+
+
+async def test_settings_smtp_configured_true(admin, app, mail, queue) -> None:  # type: ignore[no-untyped-def]
+    await setup_env(admin)
+    assert (await admin.get("/api/core/notifications/settings")).json()["smtp_configured"] is True
 
 
 async def test_digest_only_has_items_the_person_may_see_and_escapes_html(admin, app, mail, queue) -> None:  # type: ignore[no-untyped-def]

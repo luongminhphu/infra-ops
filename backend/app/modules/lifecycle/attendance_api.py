@@ -18,12 +18,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.audit.service import record
 from app.core.auth.deps import CurrentUser, current_user, require
 from app.core.branding.service import logo_bytes
-from app.core.connections.models import ConnectionProfile
 from app.core.connections.service import open_connection
 from app.core.connectors.base import Purpose
 from app.core.db import get_session
 from app.core.errors import AppError, Conflict, NotFound, PermissionDenied
 from app.core.logging import get_logger
+from app.core.mail.service import smtp_configured
 from app.core.settings.service import save_settings
 from app.core.storage.service import read_file
 from app.core.timeutil import TZ, today_vn
@@ -229,7 +229,10 @@ async def export_attendance(
 async def get_attendance_settings(
     _: CurrentUser = Depends(view_settings_perm), session: AsyncSession = Depends(get_session)
 ) -> dict[str, Any]:
-    return (await attendance_groups.load(session)).model_dump(mode="json")
+    return {
+        **(await attendance_groups.load(session)).model_dump(mode="json"),
+        "smtp_configured": await smtp_configured(session),
+    }
 
 
 def _bad_group(i: int, msg: str, code: str) -> AppError:
@@ -278,15 +281,6 @@ async def put_attendance_settings(
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     """Saved under its own key (audited by the core settings service); nothing is re-parsed."""
-    if pid := body.get("smtp_profile_id"):
-        try:
-            profile = await session.get(ConnectionProfile, uuid.UUID(str(pid)))
-        except ValueError:
-            profile = None
-        if profile is None or profile.system_type != "smtp":
-            raise AppError(
-                "Kết nối SMTP đã chọn không tồn tại hoặc không phải SMTP.", code="bad_smtp_profile"
-            )
     await _check_tree_overlaps(session, body)
     known = body.pop("known_group_ids", None)  # ids the client saw: a group added meanwhile must not vanish
     before = {g.id for g in (await attendance_groups.load(session)).groups}

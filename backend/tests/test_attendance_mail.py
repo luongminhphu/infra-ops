@@ -16,10 +16,12 @@ from sqlalchemy import delete, select, update
 
 from app.core.audit.models import AuditLog
 from app.core.auth.models import User
+from app.core.connections.models import ConnectionProfile
 from app.core.connectors import smtp
 from app.core.db import get_sessionmaker
 from app.core.storage.service import save_file
 from app.modules.lifecycle.models import AttendanceDraft
+from tests.test_workload import _user
 
 D = "/api/lifecycle/attendance/drafts"
 S = "/api/lifecycle/attendance/settings"
@@ -55,10 +57,16 @@ def fake(monkeypatch):  # type: ignore[no-untyped-def]
     monkeypatch.setattr(smtp, "smtp_factory", Fake)
 
 
+async def _reset_smtp() -> None:
+    async with get_sessionmaker()() as s:
+        await s.execute(delete(ConnectionProfile).where(ConnectionProfile.system_type == "smtp"))
+        await s.commit()
+
+
 @pytest.fixture
 async def env(admin):  # type: ignore[no-untyped-def]
-    profiles = {p["name"]: p for p in (await admin.get("/api/core/connections")).json()}
-    prof = profiles.get("SMTP Att") or (
+    await _reset_smtp()  # the shared SMTP profile is global state: start from one known profile
+    prof = (
         await admin.post(
             "/api/core/connections",
             json={
@@ -89,8 +97,6 @@ async def _group(
         "groups": [{"id": G1, "name": "Alpha", "biostar_groups": ["Alpha"],
                     "to": ["hr@x.vn"] if to is None else to, "cc": ["cc@x.vn"] if cc is None else cc}]
     }  # fmt: skip
-    if prof:
-        body["smtp_profile_id"] = prof
     r = await admin.put(S, json=body)
     assert r.status_code == 200, r.text
     return G1
@@ -125,6 +131,7 @@ async def test_send_ok_uses_current_group_config(admin, env) -> None:  # type: i
     )  # not the stale old@x.vn
     assert j["filename"] == "ChamCong_alpha_2026-11.xlsx" and j["sent_by_name"]
     (msg,) = Fake.sent
+    assert msg["Auto-Submitted"] is None  # a person's mail, not an automatic one
     assert msg["To"] == "hr@x.vn" and msg["Cc"] == f"cc@x.vn, {ME}" and msg["Reply-To"] == ME
     (att,) = list(msg.iter_attachments())
     assert att.get_filename() == "ChamCong_alpha_2026-11.xlsx" and att.get_payload(decode=True) == DATA
@@ -184,9 +191,6 @@ async def test_failed_can_retry_unknown_cannot(admin, env) -> None:  # type: ign
 
 async def test_send_refusals(admin, env) -> None:  # type: ignore[no-untyped-def]
     did = await _draft()
-    await _group(admin, None)
-    r = await admin.post(f"{D}/{did}/send")
-    assert r.status_code == 400 and r.json()["error"]["code"] == "no_smtp_profile"
     await _group(admin, env, to=[])
     r = await admin.post(f"{D}/{did}/send")
     assert r.status_code == 400 and r.json()["error"]["code"] == "no_recipients"
@@ -218,6 +222,23 @@ async def test_eml_and_mark_sent(admin, env) -> None:  # type: ignore[no-untyped
     async with get_sessionmaker()() as s:
         acts = set(await s.scalars(select(AuditLog.action).where(AuditLog.target_id == did)))
     assert {"lifecycle.attendance_mail_downloaded", "lifecycle.attendance_mail_marked_sent"} <= acts
+
+
+async def test_no_shared_smtp_profile(admin, env) -> None:  # type: ignore[no-untyped-def]
+    await _group(admin, env)
+    did = await _draft()
+    await _reset_smtp()
+    r = await admin.post(f"{D}/{did}/send")
+    assert r.status_code == 400 and r.json()["error"]["code"] == "no_smtp_profile"
+    assert (await _row(did)).status == "draft" and Fake.sent == []
+    assert (await admin.get(S)).json()["smtp_configured"] is False
+
+
+async def test_smtp_configured_visible_to_manager(admin, client, env) -> None:  # type: ignore[no-untyped-def]
+    await _user(admin, "manager", "att-mail-manager@test.local")
+    await client.login("att-mail-manager@test.local")
+    r = await client.get(S)
+    assert r.status_code == 200 and r.json()["smtp_configured"] is True
 
 
 async def test_viewer_forbidden(admin, client, env) -> None:  # type: ignore[no-untyped-def]
@@ -272,18 +293,9 @@ async def test_sender_without_email_blocked(admin, env) -> None:  # type: ignore
             await s.commit()
 
 
-async def test_settings_bad_profile_and_eml_no_recipients(admin, env) -> None:  # type: ignore[no-untyped-def]
+async def test_settings_old_profile_field_ignored_and_eml_no_recipients(admin, env) -> None:  # type: ignore[no-untyped-def]
     r = await admin.put(S, json={"smtp_profile_id": str(uuid.uuid4())})
-    assert r.status_code == 400 and r.json()["error"]["code"] == "bad_smtp_profile"
-    other = (
-        await admin.post(
-            "/api/core/connections",
-            json={"system_type": "sdp", "name": "Not smtp", "base_url": "https://sdp.test"},
-        )
-    ).json()
-    assert "id" in other, other
-    r = await admin.put(S, json={"smtp_profile_id": other["id"]})
-    assert r.status_code == 400 and r.json()["error"]["code"] == "bad_smtp_profile"
+    assert r.status_code == 200, r.text  # deprecated field: accepted, ignored
     await _group(admin, env, to=[])
     did = await _draft()
     r = await admin.post(f"{D}/{did}/eml")

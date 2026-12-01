@@ -13,6 +13,7 @@ from app.core.auth.deps import CurrentUser, require
 from app.core.auth.models import User
 from app.core.connections.models import ConnectionProfile
 from app.core.db import get_session
+from app.core.mail.service import smtp_configured
 from app.core.notifications import service
 from app.core.permissions import DASHBOARD_VIEW, NOTIFICATIONS_MANAGE
 
@@ -52,7 +53,10 @@ async def set_my_preference(
 async def get_settings(
     _: CurrentUser = Depends(require(NOTIFICATIONS_MANAGE)), session: AsyncSession = Depends(get_session)
 ) -> dict[str, Any]:
-    return (await service.load(session)).model_dump(mode="json")
+    return {
+        **(await service.load(session)).model_dump(mode="json"),
+        "smtp_configured": await smtp_configured(session),
+    }
 
 
 @router.put("/notifications/settings")
@@ -70,7 +74,7 @@ async def put_settings(
 async def profiles(
     _: CurrentUser = Depends(require(NOTIFICATIONS_MANAGE)), session: AsyncSession = Depends(get_session)
 ) -> dict[str, list[dict[str, str]]]:
-    """SMTP / Teams profiles to choose from (id + name only), for people who may not open Kết nối hệ thống."""
+    """SMTP / Teams profiles (id + name only; "smtp" kept for older UI, no longer chosen), for people who may not open Kết nối hệ thống."""
     rows = (
         await session.execute(
             select(ConnectionProfile.system_type, ConnectionProfile.id, ConnectionProfile.name)
