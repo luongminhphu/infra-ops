@@ -281,6 +281,7 @@ async def run(session: AsyncSession, now: datetime | None = None) -> dict[str, A
         return {"slots": []}
     shared = await shared_smtp_profile(session)
     if shared is None:
+        log.warning("notifications_smtp_unavailable", code="no_smtp")
         return {"enabled": False, "error": "no_smtp"}
     try:
         _, ctx = await open_connection(session, "smtp", Purpose.WRITE, profile_id=shared.id)

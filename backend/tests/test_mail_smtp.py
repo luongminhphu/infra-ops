@@ -284,8 +284,49 @@ async def test_undecryptable_password(admin) -> None:  # type: ignore[no-untyped
     assert r.status_code == 400 and r.json()["error"]["code"] == "decrypt_failed"
     r = await admin.post(f"{URL}/check", json={**BODY, "password": ""})
     assert r.status_code == 200 and r.json()["ok"] is False
+    # Sending goes through build_context: a clean AppError, never a 500.
+    r = await admin.post(f"{URL}/test", json={"to": "a@corp.test"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "decrypt_failed"
     r = await _put(admin)
     assert r.status_code == 200 and r.json()["has_password"] is True
+
+
+async def _corrupt() -> None:
+    from app.core.connections.models import Credential
+
+    p = await _profile()
+    async with get_sessionmaker()() as s:
+        await s.execute(
+            update(Credential)
+            .where(Credential.profile_id == p.id)
+            .values(ciphertext=bytes(b ^ 1 for b in p.credentials[0].ciphertext))
+        )
+        await s.commit()
+
+
+async def test_undecryptable_anonymous_relay_can_be_saved(admin) -> None:  # type: ignore[no-untyped-def]
+    await _put(admin, username="", password="")
+    await _corrupt()
+    r = await _put(admin, username="", password="", from_name="Mới")
+    assert r.status_code == 200, r.text
+    r = await admin.post(f"{URL}/test", json={"to": "a@corp.test"})
+    assert r.status_code == 200 and len(Fake.sent) == 1 and Fake.logins == []
+
+
+async def test_legacy_upper_case_host_keeps_password(admin) -> None:  # type: ignore[no-untyped-def]
+    await _put(admin)
+    p = await _profile()
+    async with get_sessionmaker()() as s:
+        await s.execute(
+            update(ConnectionProfile)
+            .where(ConnectionProfile.id == p.id)
+            .values(config={**p.config, "host": "SMTP.Corp.Test"})
+        )
+        await s.commit()
+    r = await _put(admin, password="", version=None)
+    assert (
+        r.status_code == 200 and r.json()["credentials_cleared"] is False and r.json()["has_password"] is True
+    )
 
 
 async def test_version_host_case_and_conflicts(admin) -> None:  # type: ignore[no-untyped-def]

@@ -19,7 +19,7 @@ from app.core.connectors import dryrun
 from app.core.connectors.base import AUTH_TYPES, AuthTypeSpec, ConnectionContext, ConnectorType, Purpose
 from app.core.connectors.registry import get_connector
 from app.core.errors import AppError, CapabilityUnavailable, NotFound, PersonalCredentialMissing
-from app.core.secrets.crypto import Encrypted, get_keyring, secret_hint
+from app.core.secrets.crypto import DecryptionError, Encrypted, get_keyring, secret_hint
 
 PURPOSE_LABEL = {"read": "Read", "write": "Write"}
 
@@ -215,9 +215,15 @@ def build_context(profile: ConnectionProfile, purpose: Purpose, timeout: float) 
             f"Kết nối “{profile.name}” chưa có credential {PURPOSE_LABEL[source.value]}{extra}.",
             details={"profile_id": str(profile.id), "purpose": source.value},
         )
-    secrets = get_keyring().decrypt_json(
-        Encrypted(cred.key_version, cred.ciphertext), credential_aad(profile.id, source.value)
-    )
+    try:
+        secrets = get_keyring().decrypt_json(
+            Encrypted(cred.key_version, cred.ciphertext), credential_aad(profile.id, source.value)
+        )
+    except DecryptionError:  # e.g. the master key changed: callers handle AppError, never a bare 500
+        raise CapabilityUnavailable(
+            f"Không giải mã được credential của kết nối “{profile.name}”. Nhập lại credential.",
+            code="decrypt_failed",
+        ) from None
     return ConnectionContext(
         base_url=profile.base_url,
         config=connector.config_model.model_validate(profile.config),

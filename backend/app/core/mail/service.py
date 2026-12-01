@@ -204,6 +204,8 @@ async def save(session: AsyncSession, actor: Actor, body: SmtpIn) -> dict[str, A
     else:
         before = profile_snapshot(profile)
         old_url, old_config = profile.base_url, dict(profile.config or {})
+        if str(old_config.get("host", "")).lower() == body.host:  # host case is not a new destination
+            old_config["host"] = body.host
         old_user, _ = _saved(profile)
         profile.base_url = f"https://{body.host}"
         profile.config = config
@@ -251,7 +253,9 @@ async def save(session: AsyncSession, actor: Actor, body: SmtpIn) -> dict[str, A
     try:
         cred, changed = apply_credential(profile, existing, *args)
     except DecryptionError:
-        if not body.password:
+        if (
+            not body.password and body.username
+        ):  # an anonymous relay has nothing to re-enter: just re-create it
             raise AppError(
                 "Không giải mã được mật khẩu đã lưu – nhập lại mật khẩu.", code="decrypt_failed"
             ) from None
