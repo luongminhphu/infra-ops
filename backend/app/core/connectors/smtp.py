@@ -10,10 +10,12 @@ import asyncio
 import smtplib
 import ssl
 from collections.abc import Sequence
+from email.headerregistry import Address
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.core.connectors.base import (
     AUTH_TYPES,
@@ -40,7 +42,8 @@ AUTH_TYPES.setdefault(
     ),
 )
 
-# Replaced by tests. Called as factory(host, port, timeout=seconds) and used like smtplib.SMTP.
+# Replaced by tests. Called as factory(host, port, timeout=seconds) and used like smtplib.SMTP;
+# the ssl factory also gets context=<SSLContext>.
 smtp_factory: Any = smtplib.SMTP
 smtp_ssl_factory: Any = smtplib.SMTP_SSL  # tls_mode "ssl" (implicit TLS, usually port 465)
 
@@ -52,6 +55,15 @@ class SmtpConfig(BaseModel):
         "starttls", title="Mã hoá kênh (starttls / ssl / none)"
     )  # "none" is refused when a username is set (no password over plain text)
     from_address: str = Field(title="Địa chỉ người gửi", min_length=3, max_length=320)
+    verify_tls: bool = Field(True, title="Kiểm tra chứng chỉ TLS")
+    from_name: str = Field("", title="Tên người gửi", max_length=120)
+
+    @field_validator("from_name")
+    @classmethod
+    def _no_line_breaks(cls, v: str) -> str:
+        if "\r" in v or "\n" in v:
+            raise ValueError("Tên người gửi không được xuống dòng.")
+        return v
 
 
 class SmtpError(Exception):
@@ -83,6 +95,14 @@ def _code(exc: Exception) -> str:
     return "smtp_error"
 
 
+def _ssl_ctx(verify: bool) -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    if not verify:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
 def _insecure_auth() -> AppError:
     return AppError(
         "Không đăng nhập SMTP trên kênh không mã hoá. Chọn STARTTLS hoặc SSL, hoặc bỏ tên đăng nhập.",
@@ -92,8 +112,11 @@ def _insecure_auth() -> AppError:
 
 def _connect(ctx: ConnectionContext) -> smtplib.SMTP:
     cfg: SmtpConfig = ctx.config  # type: ignore[assignment]
-    factory = smtp_ssl_factory if cfg.tls_mode == "ssl" else smtp_factory
-    return factory(cfg.host, cfg.port, timeout=ctx.timeout)  # type: ignore[no-any-return]
+    if cfg.tls_mode == "ssl":
+        return smtp_ssl_factory(  # type: ignore[no-any-return]
+            cfg.host, cfg.port, timeout=ctx.timeout, context=_ssl_ctx(cfg.verify_tls)
+        )
+    return smtp_factory(cfg.host, cfg.port, timeout=ctx.timeout)  # type: ignore[no-any-return]
 
 
 def _open(ctx: ConnectionContext) -> smtplib.SMTP:
@@ -105,7 +128,7 @@ def _open(ctx: ConnectionContext) -> smtplib.SMTP:
     try:
         conn.ehlo()
         if cfg.tls_mode == "starttls":
-            conn.starttls(context=ssl.create_default_context())
+            conn.starttls(context=_ssl_ctx(cfg.verify_tls))
             conn.ehlo()
         if user:
             conn.login(user, ctx.credential("password"))
@@ -151,6 +174,7 @@ async def send_mail(
     cc: Sequence[str] = (),
     reply_to: str | None = None,
     attachments: Sequence[tuple[str, bytes, str]] = (),
+    auto: bool = False,
 ) -> list[str]:
     """Send one message; returns refused addresses (partial refusal). Raises :class:`SmtpError` (code only).
 
@@ -158,14 +182,22 @@ async def send_mail(
     """
     cfg: SmtpConfig = ctx.config  # type: ignore[assignment]
     tos = [to] if isinstance(to, str) else list(to)
-    values = [cfg.from_address, subject, *tos, *cc, *([reply_to] if reply_to else [])]
+    values = [cfg.from_address, cfg.from_name, subject, *tos, *cc, *([reply_to] if reply_to else [])]
     if not tos or any("," in v for v in [*tos, *cc, *([reply_to] if reply_to else [])]):
         raise SmtpError("smtp_invalid_message")  # one address per item: a comma would smuggle more recipients
     if any("\r" in v or "\n" in v for v in values):
         raise SmtpError("smtp_invalid_message")
     msg = EmailMessage()
     try:
-        msg["From"], msg["To"], msg["Subject"] = cfg.from_address, ", ".join(tos), subject
+        if cfg.from_name:
+            msg["From"] = Address(display_name=cfg.from_name, addr_spec=cfg.from_address)
+        else:
+            msg["From"] = cfg.from_address
+        msg["To"], msg["Subject"] = ", ".join(tos), subject
+        msg["Date"] = formatdate(localtime=True)
+        msg["Message-ID"] = make_msgid(domain=cfg.from_address.rpartition("@")[2] or None)
+        if auto:
+            msg["Auto-Submitted"] = "auto-generated"
         if cc:
             msg["Cc"] = ", ".join(cc)
         if reply_to:
@@ -208,7 +240,7 @@ def _probe(ctx: ConnectionContext) -> TestReport:
         conn.ehlo()
         report.add(TestStep("connect", "Kết nối SMTP", "ok", f"{cfg.host}:{cfg.port}"))
         if cfg.tls_mode == "starttls":
-            conn.starttls(context=ssl.create_default_context())
+            conn.starttls(context=_ssl_ctx(cfg.verify_tls))
             conn.ehlo()
             report.add(TestStep("tls", "STARTTLS", "ok"))
         elif cfg.tls_mode == "ssl":
@@ -252,7 +284,7 @@ class SmtpConnector(ConnectorType):
     base_url_hint = "Không dùng; nhập https://<máy chủ SMTP>. Máy chủ và cổng thật khai ở phần cấu hình."
     config_model = SmtpConfig
     auth_types = ("smtp_login",)
-    credential_bound_config = ("host", "port", "tls_mode")
+    credential_bound_config = ("host", "port", "tls_mode", "verify_tls")
 
     async def test_connection(self, ctx: ConnectionContext) -> TestReport:
         return await asyncio.to_thread(_probe, ctx)

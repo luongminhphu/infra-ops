@@ -35,7 +35,7 @@ class FakeSMTP:
     sent: ClassVar[list[Any]] = []
     calls: ClassVar[list[str]] = []
 
-    def __init__(self, host: str, port: int, timeout: float = 0) -> None:
+    def __init__(self, host: str, port: int, timeout: float = 0, context: Any = None) -> None:
         FakeSMTP.calls.append("connect")
 
     def ehlo(self) -> None:
