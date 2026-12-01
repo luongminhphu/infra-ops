@@ -23,6 +23,7 @@ from app.core.documents.api import router as documents_router
 from app.core.documents.service import ensure_default_templates
 from app.core.errors import install_error_handlers
 from app.core.logging import CorrelationIdMiddleware, configure_logging, get_logger
+from app.core.mail.api import router as mail_router
 from app.core.modules.registry import ModuleRegistry, build_registry, set_registry
 from app.core.notifications.api import router as notifications_router
 from app.core.rbac.api import router as rbac_router
@@ -82,6 +83,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         workflow_router,
         branding_router,
         notifications_router,
+        mail_router,
         search_router,
     ):
         core.include_router(r)

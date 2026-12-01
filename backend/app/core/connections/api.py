@@ -3,7 +3,6 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
@@ -17,6 +16,7 @@ from app.core.connections.models import ConnectionProfile, UserCredential
 from app.core.connections.service import (
     apply_credential,
     build_context,
+    clear_credentials_if_moved,
     connector_or_404,
     credential_summary,
     personal_context,
@@ -161,41 +161,6 @@ class ProfilePatch(BaseModel):
     notes: str | None = Field(default=None, max_length=4000)
 
 
-def _origin(url: str) -> tuple[str, str | None, int | None]:
-    parts = urlsplit(url)
-    return parts.scheme.lower(), parts.hostname, parts.port
-
-
-async def _clear_credentials_if_moved(
-    session: AsyncSession,
-    user: CurrentUser,
-    profile: ConnectionProfile,
-    old_url: str,
-    old_config: dict[str, Any] | None = None,
-) -> bool:
-    """Drop stored secrets when the profile now points at another host, so they are never sent there."""
-    bound = connector_or_404(profile.system_type).credential_bound_config
-    config_moved = any((old_config or {}).get(k) != (profile.config or {}).get(k) for k in bound)
-    if not profile.credentials or (_origin(old_url) == _origin(profile.base_url) and not config_moved):
-        return False
-    purposes = [c.purpose for c in profile.credentials]
-    profile.credentials.clear()
-    await record(
-        session,
-        actor=user.actor,
-        module_id="core",
-        system_type=profile.system_type,
-        action="connection.credentials_cleared",
-        target_type="connection",
-        target_id=str(profile.id),
-        target_label=profile.name,
-        message="base_url or host/port/TLS setting changed",
-        before={"base_url": old_url, "purposes": purposes},
-        after={"base_url": profile.base_url},
-    )
-    return True
-
-
 async def _ensure_unique_name(session: AsyncSession, name: str, exclude: uuid.UUID | None = None) -> None:
     existing = await session.scalar(select(ConnectionProfile).where(ConnectionProfile.name == name))
     if existing is not None and existing.id != exclude:
@@ -315,7 +280,7 @@ async def import_profiles(
                 before=b,
                 after=a,
             )
-            if await _clear_credentials_if_moved(session, user, existing, old_url, old_config):
+            if await clear_credentials_if_moved(session, user.actor, existing, old_url, old_config):
                 cleared.append(name)
             updated.append(name)
         else:
@@ -402,7 +367,7 @@ async def update_profile(
             before=b,
             after=a,
         )
-    cleared = await _clear_credentials_if_moved(session, user, profile, old_url, old_config)
+    cleared = await clear_credentials_if_moved(session, user.actor, profile, old_url, old_config)
     await session.commit()
     await session.refresh(profile)
     return _out(profile).model_copy(update={"credentials_cleared": cleared})
