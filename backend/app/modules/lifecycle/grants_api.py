@@ -2,22 +2,40 @@
 
 from __future__ import annotations
 
+import io
+import re
+from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query, Response
+from openpyxl import Workbook
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit.service import record
 from app.core.auth.deps import CurrentUser, require
 from app.core.auth.models import User
 from app.core.db import get_session
+from app.core.documents.models import Document
+from app.core.errors import AppError, Conflict, NotFound
 from app.core.settings.models import ModuleSetting
 from app.core.settings.service import save_settings
+from app.core.timeutil import TZ, fmt_date
+from app.core.xlsx import header, safe
 from app.modules.lifecycle import grants
+from app.modules.lifecycle.grant_status import evaluate, requirements
+from app.modules.lifecycle.models import AssetMovement
 from app.modules.lifecycle.settings import MODULE_ID
 
 router = APIRouter(prefix="/grants", tags=["lifecycle"])
 view_perm = require("lifecycle.grant.view")
 manage_perm = require("lifecycle.grant.manage")
+classify_perm = require("lifecycle.grant.classify")
+reconcile_perm = require("lifecycle.grant.reconcile")
+LIST_LIMIT = 2000
+EXPORT_LIMIT = 5000
+KIND = {"handover": "lifecycle.handover", "return": "lifecycle.return"}
 
 
 async def _out(session: AsyncSession) -> dict[str, Any]:
@@ -49,3 +67,425 @@ async def put_policy(
     await save_settings(session, user.actor, MODULE_ID, grants.SETTINGS_KEY, grants.GrantPolicy, body)
     await session.commit()
     return await _out(session)
+
+
+# ---------------------------------------------------------------- ledger (đối soát)
+
+
+def _month_range(month: str | None) -> tuple[datetime, datetime]:
+    """[start, end) of a calendar month in Vietnam time (default: this month)."""
+    if month is None:
+        now = datetime.now(TZ)
+        y, m = now.year, now.month
+    else:
+        if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
+            raise AppError("Tháng không hợp lệ (định dạng YYYY-MM).", code="grant_bad_month")
+        y, m = int(month[:4]), int(month[5:])
+    return datetime(y, m, 1, tzinfo=TZ), datetime(y + (m == 12), m % 12 + 1, 1, tzinfo=TZ)
+
+
+async def _documents(session: AsyncSession, rows: list[AssetMovement]) -> dict[int, str | None]:
+    """Signed biên bản per row id: one query for every employee on the page, matched in Python by asset."""
+    emp = {r.employee_id for r in rows if r.employee_id}
+    docs = (
+        (
+            await session.execute(
+                select(Document)
+                .where(
+                    Document.kind.in_(KIND.values()),
+                    Document.status == "signed",
+                    Document.subject_key.in_(emp),
+                )
+                .order_by(Document.signed_at, Document.created_at)
+            )
+        ).scalars()
+        if emp
+        else []
+    )
+    index: dict[tuple[str, str, str], str | None] = {}
+    for d in docs:
+        for a in (d.data or {}).get("assets") or []:
+            if isinstance(a, dict) and a.get("sdp_asset_id"):
+                index[(d.kind, d.subject_key or "", str(a["sdp_asset_id"]))] = d.number
+    return {r.id: index.get((KIND[r.direction], r.employee_id or "", r.asset_id)) for r in rows}
+
+
+def _row_dict(r: AssetMovement) -> dict[str, Any]:
+    return {"direction": r.direction, "type_key": r.type_key}
+
+
+def _status(
+    r: AssetMovement, policy: grants.GrantPolicy, doc: str | None
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    reqs = requirements(policy, _row_dict(r))
+    facts = {
+        "request": bool(r.request_ref),
+        "handover_signed": doc if r.direction == "handover" else None,
+        "return_signed": doc if r.direction == "return" else None,
+    }
+    classified = r.direction == "return" or r.type_key is not None
+    return reqs, evaluate(reqs, r.checks or {}, facts, classified=classified)
+
+
+def _movement_out(
+    r: AssetMovement, ev: dict[str, Any], doc: str | None, user: CurrentUser, types: dict[str, str]
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": r.id,
+        "at": r.at.isoformat(),
+        "at_source": r.at_source,
+        "direction": r.direction,
+        "asset": {
+            "id": r.asset_id,
+            "name": r.asset_name,
+            "tag": r.asset_tag,
+            "product_type": r.product_type,
+            "fa_code": r.fa_code,
+        },
+        "employee_id": r.employee_id,
+        "person_name": r.person_name,
+        "source": r.source,
+        "request_ref": r.request_ref,
+        "type_key": r.type_key,
+        "type_name": types.get(r.type_key or ""),
+        "type_auto": r.type_auto,
+        "status": ev,
+        "reconciled_by": r.reconciled_by,
+        "reconciled_at": r.reconciled_at.isoformat() if r.reconciled_at else None,
+        "reconcile_note": r.reconcile_note,
+    }
+    if user.has("lifecycle.job.view_all"):  # job / biên bản details only for those who may see Jobs
+        out["job_id"] = str(r.job_id) if r.job_id else None
+        out["document_number"] = doc
+    return out
+
+
+async def _month_rows(
+    session: AsyncSession, month: str | None, direction: str | None, limit: int
+) -> list[AssetMovement]:
+    start, end = _month_range(month)
+    q = select(AssetMovement).where(AssetMovement.at >= start, AssetMovement.at < end)
+    if direction:
+        q = q.where(AssetMovement.direction == direction)
+    return list(
+        (await session.execute(q.order_by(AssetMovement.at, AssetMovement.id).limit(limit))).scalars()
+    )
+
+
+@router.get("/movements")
+async def list_movements(
+    month: str | None = None,
+    status: str = Query("all", pattern="^(all|unclassified|missing|unreconciled)$"),
+    direction: str | None = Query(None, pattern="^(handover|return)$"),
+    user: CurrentUser = Depends(view_perm),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    rows = await _month_rows(session, month, direction, LIST_LIMIT + 1)
+    truncated = len(rows) > LIST_LIMIT
+    rows = rows[:LIST_LIMIT]
+    policy = await grants.load(session)
+    types = {t.key: t.name for t in policy.types}
+    docs = await _documents(session, rows)
+    items: list[dict[str, Any]] = []
+    summary = {"total": 0, "complete": 0, "missing": 0, "unclassified": 0, "unreconciled": 0}
+    for r in rows:
+        _, ev = _status(r, policy, docs[r.id])
+        out = _movement_out(r, ev, docs[r.id], user, types)
+        unclassified = r.direction == "handover" and r.type_key is None
+        summary["total"] += 1
+        summary["complete" if ev["complete"] else "missing"] += 1
+        summary["unclassified"] += unclassified
+        summary["unreconciled"] += r.reconciled_at is None
+        if (
+            status == "all"
+            or (status == "unclassified" and unclassified)
+            or (status == "missing" and not ev["complete"])
+            or (status == "unreconciled" and r.reconciled_at is None)
+        ):
+            items.append(out)
+    return {"month": month, "items": items, "summary": summary, "truncated": truncated}
+
+
+async def _locked(session: AsyncSession, ids: list[int]) -> list[AssetMovement]:
+    rows = list(
+        (
+            await session.execute(
+                select(AssetMovement)
+                .where(AssetMovement.id.in_(ids))
+                .order_by(AssetMovement.id)
+                .with_for_update()
+            )
+        ).scalars()
+    )
+    if len(rows) != len(set(ids)):
+        raise NotFound("Không tìm thấy dòng cấp phát.")
+    return rows
+
+
+def _not_reconciled(r: AssetMovement) -> None:
+    if r.reconciled_at:
+        raise Conflict("Dòng đã đối soát, hãy bỏ đối soát trước khi sửa.", code="grant_reconciled")
+
+
+class TypeBody(BaseModel):
+    type_key: str | None = None
+
+
+@router.put("/movements/{movement_id}/type")
+async def set_type(
+    movement_id: int,
+    body: TypeBody,
+    user: CurrentUser = Depends(classify_perm),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    (r,) = await _locked(session, [movement_id])
+    if r.direction != "handover":
+        raise AppError("Chỉ phân loại được lần bàn giao.", code="grant_not_handover")
+    if body.type_key is not None and body.type_key not in grants.TYPE_KEYS:
+        raise AppError("Loại cấp phát không hợp lệ.", code="grant_bad_type")
+    _not_reconciled(r)
+    changed = body.type_key != r.type_key
+    if changed or r.type_auto:
+        dropped = len(r.checks or {}) if changed else 0
+        before = {"type_key": r.type_key, "type_auto": r.type_auto}
+        r.type_key, r.type_auto = body.type_key, False
+        if changed:
+            r.checks = {}
+        await record(
+            session,
+            actor=user.actor,
+            module_id=MODULE_ID,
+            action="lifecycle.grant_classified",
+            target_type="asset_movement",
+            target_id=str(r.id),
+            target_label=r.asset_tag or r.asset_name,
+            before=before,
+            after={"type_key": r.type_key, "type_auto": False, "checks_removed": dropped},
+        )
+        await session.commit()
+    return {"id": r.id, "type_key": r.type_key, "type_auto": r.type_auto}
+
+
+class CheckBody(BaseModel):
+    done: bool
+    note: str = Field("", max_length=500)
+
+
+@router.put("/movements/{movement_id}/checks/{key}")
+async def set_check(
+    movement_id: int,
+    key: str,
+    body: CheckBody,
+    user: CurrentUser = Depends(classify_perm),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    (r,) = await _locked(session, [movement_id])
+    reqs = {q["key"]: q for q in requirements(await grants.load(session), _row_dict(r))}
+    if key not in reqs:
+        raise AppError("Mục này không thuộc yêu cầu của dòng cấp phát.", code="grant_bad_check")
+    _not_reconciled(r)
+    note = body.note.strip()
+    if body.done and reqs[key]["auto"] and not note:
+        raise AppError("Xác nhận tay mục tự động cần ghi chú (ví dụ số ticket).", code="grant_note_required")
+    checks = dict(r.checks or {})
+    before = checks.get(key)
+    if body.done:
+        checks[key] = {
+            "label": reqs[key]["label"],
+            "by": user.upn,
+            "at": datetime.now(TZ).isoformat(),
+            "note": note,
+            "manual": True,
+        }
+    else:
+        checks.pop(key, None)
+    r.checks = checks
+    await record(
+        session,
+        actor=user.actor,
+        module_id=MODULE_ID,
+        action="lifecycle.grant_check_set",
+        target_type="asset_movement",
+        target_id=str(r.id),
+        target_label=r.asset_tag or r.asset_name,
+        before={"key": key, "check": before},
+        after={"key": key, "check": checks.get(key)},
+    )
+    await session.commit()
+    return {"id": r.id, "checks": r.checks}
+
+
+class ReconcileBody(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
+    note: str = Field("", max_length=1000)
+
+
+@router.post("/reconcile")
+async def reconcile(
+    body: ReconcileBody,
+    user: CurrentUser = Depends(reconcile_perm),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    note = body.note.strip()
+    rows = [r for r in await _locked(session, body.ids) if not r.reconciled_at]
+    if not rows:  # everything was already reconciled: nothing changes, nothing to audit
+        return {"reconciled": 0, "missing_rows": 0}
+    policy = await grants.load(session)
+    docs = await _documents(session, rows)
+    evals = {r.id: _status(r, policy, docs[r.id])[1] for r in rows}
+    gaps = [r.id for r in rows if not evals[r.id]["complete"]]
+    if gaps and not note:
+        raise AppError(
+            "Có dòng chưa đủ phê duyệt / bằng chứng: cần ghi chú để đối soát. Dòng: "
+            + ", ".join(map(str, gaps)),
+            code="grant_note_required",
+            details={"ids": gaps},
+        )
+    now = datetime.now(TZ)
+    for r in rows:
+        r.reconciled_by, r.reconciled_at, r.reconcile_note = user.upn, now, note
+        r.reconcile_snapshot = {
+            "type_key": r.type_key,
+            "items": evals[r.id]["items"],
+            "documents": {r.direction: docs[r.id]},
+        }
+    await record(
+        session,
+        actor=user.actor,
+        module_id=MODULE_ID,
+        action="lifecycle.grant_reconciled",
+        target_type="asset_movement",
+        target_id=",".join(str(r.id) for r in rows),
+        target_label=f"{len(rows)} dòng",
+        after={"ids": [r.id for r in rows], "missing_rows": len(gaps), "note": note},
+    )
+    await session.commit()
+    return {"reconciled": len(rows), "missing_rows": len(gaps)}
+
+
+class UnreconcileBody(BaseModel):
+    note: str = Field(min_length=1, max_length=1000)
+
+
+@router.post("/movements/{movement_id}/unreconcile")
+async def unreconcile(
+    movement_id: int,
+    body: UnreconcileBody,
+    user: CurrentUser = Depends(reconcile_perm),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    if not body.note.strip():
+        raise AppError("Cần ghi lý do bỏ đối soát.", code="grant_note_required")
+    (r,) = await _locked(session, [movement_id])
+    if not r.reconciled_at:
+        raise Conflict("Dòng chưa được đối soát.", code="grant_not_reconciled")
+    before = {
+        "reconciled_by": r.reconciled_by,
+        "reconciled_at": r.reconciled_at.isoformat(),
+        "reconcile_note": r.reconcile_note,
+        "reconcile_snapshot": r.reconcile_snapshot,
+    }
+    r.reconciled_by = r.reconciled_at = r.reconcile_snapshot = None
+    r.reconcile_note = ""
+    await record(
+        session,
+        actor=user.actor,
+        module_id=MODULE_ID,
+        action="lifecycle.grant_unreconciled",
+        target_type="asset_movement",
+        target_id=str(r.id),
+        target_label=r.asset_tag or r.asset_name,
+        before=before,
+        after={"reason": body.note.strip()},
+    )
+    await session.commit()
+    return {"id": r.id}
+
+
+@router.get("/movements/export")
+async def export_movements(
+    month: str | None = None,
+    user: CurrentUser = Depends(view_perm),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    rows = await _month_rows(session, month, None, EXPORT_LIMIT + 1)
+    if len(rows) > EXPORT_LIMIT:
+        raise AppError(f"Quá {EXPORT_LIMIT} dòng, không xuất được tháng này.", code="grant_export_too_large")
+    policy = await grants.load(session)
+    types = {t.key: t for t in policy.types}
+    docs = await _documents(session, rows)
+    wb = Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.title = "Cấp phát"
+    header(
+        ws,
+        ["Ngày", "Hướng", "Loại", "Tài sản", "Asset tag", "Mã TSCĐ", "Mã NV", "Người", "Nguồn", "Request",
+         "Phê duyệt + bằng chứng", "Sổ TSCĐ", "Đã đối soát", "Ghi chú"],
+        [12, 10, 14, 28, 14, 14, 10, 24, 14, 12, 44, 40, 28, 40],
+    )  # fmt: skip
+    for r in rows:
+        _, ev = _status(r, policy, docs[r.id])
+        t = types.get(r.type_key or "")
+        if r.direction == "handover" and not t:
+            state = "Chưa phân loại"
+        elif ev["complete"]:
+            state = "Đủ"
+        else:
+            state = "Thiếu: " + ", ".join(i["label"] for i in ev["items"] if not i["done"])
+        ws.append(
+            [safe(v) for v in (
+                fmt_date(r.at), "Bàn giao" if r.direction == "handover" else "Thu hồi",
+                t.name if t else "", r.asset_name or "", r.asset_tag or "", r.fa_code or "",
+                r.employee_id or "", r.person_name or "", "Job" if r.source == "job" else "Đồng bộ SDP",
+                r.request_ref or "", state, t.fa_impact if t else "",
+                f"{r.reconciled_by}, {fmt_date(r.reconciled_at)}" if r.reconciled_at else "",
+                r.reconcile_note,
+            )]
+        )  # fmt: skip
+    buf = io.BytesIO()
+    wb.save(buf)
+    y_m = (month or datetime.now(TZ).strftime("%Y-%m")).replace("-", "")
+    await record(
+        session,
+        actor=user.actor,
+        module_id=MODULE_ID,
+        action="lifecycle.grant_exported",
+        target_type="grant_ledger",
+        target_id=y_m,
+        target_label=f"Cấp phát {y_m}",
+        after={"rows": len(rows)},
+    )
+    await session.commit()
+    return Response(
+        buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="cap-phat-{y_m}.xlsx"'},
+    )
+
+
+async def next_action(session: AsyncSession, user: Any) -> list[dict[str, Any]]:
+    """One item while handovers of this or last month are still unclassified."""
+    now = datetime.now(TZ)
+    start = datetime(now.year - (now.month == 1), (now.month - 2) % 12 + 1, 1, tzinfo=TZ)
+    n = await session.scalar(
+        select(func.count())
+        .select_from(AssetMovement)
+        .where(
+            AssetMovement.direction == "handover", AssetMovement.type_key.is_(None), AssetMovement.at >= start
+        )
+    )
+    if not n:
+        return []
+    return [
+        {
+            "key": "lifecycle.grants.unclassified",
+            "kind": "grants",
+            "priority": 2,
+            "title": f"{n} lần cấp phát chưa phân loại",
+            "detail": "Tháng này và tháng trước",
+            "due": None,
+            "href": "/lifecycle/grants?tab=reconcile&status=unclassified",
+            "action": "Phân loại",
+        }
+    ]

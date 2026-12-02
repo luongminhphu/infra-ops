@@ -30,6 +30,7 @@ from app.modules.lifecycle.attendance_api import router as attendance_router
 from app.modules.lifecycle.documents import HANDOVER, RETURN
 from app.modules.lifecycle.documents_api import router as documents_router
 from app.modules.lifecycle.facts import FACTS
+from app.modules.lifecycle.grants_api import next_action as grants_action
 from app.modules.lifecycle.grants_api import router as grants_router
 from app.modules.lifecycle.inventory_api import router as inventory_router
 from app.modules.lifecycle.jobs_api import router as jobs_router
@@ -287,6 +288,7 @@ manifest = ModuleManifest(
             "lifecycle.offboard_review", "lifecycle.offboard_review.export", offboard_review_action
         ),
         NextActionSource("lifecycle.stocktake", "lifecycle.stocktake.count", stocktake_action),
+        NextActionSource("lifecycle.grants", "lifecycle.grant.classify", grants_action),
         NextActionSource(
             "lifecycle.attendance_drafts", "lifecycle.attendance.send", attendance_drafts.next_action
         ),
