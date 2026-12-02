@@ -2069,3 +2069,20 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
 - **Thư:** From hiển thị tên người gửi; mọi thư có Date và Message-ID. `Auto-Submitted: auto-generated` chỉ gắn cho thư tóm tắt và thư thử, không gắn cho email chấm công (thư người gửi người, chờ trả lời).
 - **Thay đổi hành vi khi nâng cấp:** chế độ **SSL** trước đây không kiểm chứng chỉ, nay có kiểm (mặc định bật). Máy chủ SSL dùng chứng chỉ tự ký nội bộ phải bỏ tick "Kiểm tra chứng chỉ TLS" rồi nhập lại mật khẩu, nếu không thư báo lỗi TLS. Ô chọn SMTP ở Thông báo và Nhóm chấm công đã bỏ; giá trị cũ vẫn đọc được nhưng không còn dùng. Hai trang hiện "Gửi thư qua cấu hình SMTP dùng chung" và cảnh báo khi chưa cấu hình.
 - **Giới hạn / Deferred:** hai quản trị cùng tạo kết nối SMTP đầu tiên một lúc có thể sinh hai kết nối (trang cảnh báo kết nối thừa). Nút Kiểm tra ở trang Kết nối hệ thống vẫn mặc định thử credential Read. Chỉ thử với smtplib giả, chưa chạy với máy chủ SMTP thật.
+
+## 84. Kiểm kê: xoá kỳ mở nhầm, gắn user SDP cho tài sản ngoài sổ (02/12/2026)
+
+- **Xoá kỳ kiểm kê:**
+  - Chỉ Administrator xoá được (quyền mới `lifecycle.stocktake.delete`, không vai trò nào có sẵn).
+  - Chỉ xoá kỳ **chưa đóng và chưa có biên bản**, kể cả kỳ đang xử lý chênh lệch. Nút "Xoá kỳ" trên trang chi tiết mở hộp thoại; phải gõ lại đúng tên kỳ (so sánh bỏ khoảng trắng đầu cuối, chuẩn hoá Unicode) và server kiểm lại.
+  - Xoá kèm khu, kết quả kiểm, tài sản ngoài sổ và các dòng sổ TSCĐ đã nhập (file sổ vốn không được lưu, chỉ có tên và sha256). Không khôi phục được.
+  - Nhật ký kiểm tra giữ bản ghi `lifecycle.stocktake_deleted`: tên, ngày chốt, trạng thái, người mở, số tài sản theo kết quả kiểm, sổ đã nhập.
+- **Tài sản ngoài sổ gắn user SDP:**
+  - Hộp thoại "Thêm tài sản ngoài sổ SDP" có ô tuỳ chọn "Người dùng (user SDP)": tìm theo tên, mã NV hoặc phòng ban (không theo email, không trả email), tối đa 20 người, sắp theo tên. Server tra lại user theo id (không tin tên trình duyệt gửi) và lưu tên, mã NV (chuỗi, giữ số 0), phòng ban.
+  - Máy hiện dưới tên người đó, vẫn có nhãn "Ngoài sổ SDP"; Excel ghi người dùng. Trong file đối chiếu, "nơi đặt" của tài sản ngoài sổ là khu nơi tìm thấy, không phải phòng ban của người dùng.
+  - Người kiểm chỉ tìm được khi kỳ còn mở và mình được giao ít nhất một khu (trừ người có quyền xem toàn bộ kỳ).
+- **Nguồn user:** lần đồng bộ gần nhất có đọc được danh sách user SDP. Nếu hai lần đồng bộ liên tiếp không đọc được user, snapshot cũ bị dọn và ô tìm báo "Chưa có dữ liệu user SDP" tới lần đồng bộ tốt kế tiếp; tài sản ngoài sổ vẫn thêm được không gắn người.
+- **Deferred:**
+  - Sửa người dùng của tài sản ngoài sổ đã thêm (hiện phải xoá rồi thêm lại).
+  - Tự xếp khu theo người dùng khi thêm không chọn khu.
+  - Hộp thoại xoá hiện số đã kiểm.

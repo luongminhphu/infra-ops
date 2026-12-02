@@ -1,12 +1,13 @@
 import { useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, ClipboardCheck, Download, FileSignature, PackagePlus, Upload } from "lucide-react";
+import { ChevronRight, ClipboardCheck, Download, FileSignature, PackagePlus, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/core/api/client";
 import { AssetTagLink, EmpLink } from "./EmployeePanel";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { formatDate, formatDateTime } from "@/core/lib/format";
+import { useDebounced } from "@/core/lib/useDebounced";
 import { Button, buttonVariants } from "@/core/ui/button";
 import { DateInput } from "@/core/ui/date-input";
 import { Dialog } from "@/core/ui/dialog";
@@ -89,6 +90,8 @@ interface Head {
   source_synced_at: string | null;
   created_by: string;
   closed_at: string | null;
+  /** Not closed and no record yet: the server accepts DELETE. */
+  deletable?: boolean;
 }
 
 const COUNT: Record<Count, { label: string; status: Status }> = {
@@ -245,6 +248,7 @@ export function StocktakePage() {
   const [confirmFinish, setConfirmFinish] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const [confirmDefaults, setConfirmDefaults] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const refresh = () => qc.invalidateQueries({ queryKey: key });
 
   const step = useMutation({
@@ -396,6 +400,7 @@ export function StocktakePage() {
         actions={
           <>
             {mode === "manage" && overview && <a href={`/api/lifecycle/stocktakes/${id}/export`} className={buttonVariants({ variant: "secondary" })}><Download className="size-4" aria-hidden="true" />File tổng (Excel)</a>}
+            {can("lifecycle.stocktake.delete") && s.deletable && <Button variant="danger" onClick={() => setConfirmDelete(true)}><Trash2 className="size-4" aria-hidden="true" />Xoá kỳ</Button>}
             {manage && s.status === "counting" && mode === "manage" && <Button variant="primary" loading={step.isPending} onClick={() => setConfirmFinish(true)}>Kết thúc kiểm</Button>}
             {manage && s.status === "reviewing" && (
               <Button variant="primary" loading={step.isPending} disabled={s.summary.unresolved > 0} onClick={() => setConfirmClose(true)}>
@@ -411,6 +416,7 @@ export function StocktakePage() {
           {content}
         </Tabs>
       ) : content}
+      {confirmDelete && <DeleteDialog stocktakeId={id} name={s.name} onClose={() => setConfirmDelete(false)} />}
       {extra && <ExtraDialog stocktakeId={id} code={extra.code} zoneId={extra.zoneId} onClose={() => setExtra(null)} onSaved={refresh} />}
       <Dialog
         open={confirmClose}
@@ -459,6 +465,42 @@ export function StocktakePage() {
         )}
       </Dialog>
     </>
+  );
+}
+
+/** Delete a stocktake opened by mistake: the user retypes its name (the server checks it again). */
+function DeleteDialog({ stocktakeId, name, onClose }: { stocktakeId: string; name: string; onClose: () => void }) {
+  const [typed, setTyped] = useState("");
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const match = typed.trim().normalize("NFC") === name.trim().normalize("NFC");
+  const del = useMutation({
+    mutationFn: () => api(`/api/lifecycle/stocktakes/${stocktakeId}?confirm_name=${encodeURIComponent(typed.trim())}`, { method: "DELETE" }),
+    onSuccess: async () => {
+      toast.success("Đã xoá kỳ kiểm kê.");
+      qc.removeQueries({ queryKey: ["lifecycle", "stocktake", stocktakeId] });
+      await qc.invalidateQueries({ queryKey: ["lifecycle", "stocktakes"] });
+      navigate("/lifecycle/stocktake");
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title="Xoá kỳ kiểm kê?"
+      description="Xoá kỳ kiểm kê này cùng các khu, kết quả kiểm và sổ TSCĐ đã nhập. Không khôi phục được. Nhật ký kiểm tra vẫn giữ."
+      footer={
+        <>
+          <Button onClick={onClose}>Huỷ</Button>
+          <Button variant="danger" loading={del.isPending} disabled={!match} onClick={() => del.mutate()}><Trash2 className="size-4" aria-hidden="true" />Xoá</Button>
+        </>
+      }
+    >
+      <Field label="Gõ lại tên kỳ để xác nhận" hint={<Mono>{name}</Mono>}>
+        <Input value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
+      </Field>
+    </Dialog>
   );
 }
 
@@ -712,12 +754,13 @@ function ItemRow({ item: i, heading, zoneName, zones, stocktakeId, status, canCo
 
 function ExtraDialog({ stocktakeId, code, zoneId, onClose, onSaved }: { stocktakeId: string; code: string; zoneId?: string; onClose: () => void; onSaved: () => void }) {
   const [f, setF] = useState({ name: "", product_type: "", serial: code, asset_tag: "", fa_code: "", condition: "good" as Condition, seen_at: "", note: "" });
+  const [user, setUser] = useState<SdpUser | null>(null);
   const [touched, setTouched] = useState(false);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const nameError = f.name.trim() ? "" : "Nhập tên tài sản.";
   const codeError = f.serial.trim() || f.asset_tag.trim() || f.fa_code.trim() ? "" : "Nhập ít nhất serial, asset tag hoặc Mã TSCĐ.";
   const add = useMutation({
-    mutationFn: () => api(`/api/lifecycle/stocktakes/${stocktakeId}/extras`, { method: "POST", json: { ...f, zone_id: zoneId ?? null } }),
+    mutationFn: () => api(`/api/lifecycle/stocktakes/${stocktakeId}/extras`, { method: "POST", json: { ...f, zone_id: zoneId ?? null, sdp_user_id: user?.id ?? null } }),
     onSuccess: () => {
       toast.success("Đã thêm tài sản ngoài sổ.");
       onSaved();
@@ -740,6 +783,7 @@ function ExtraDialog({ stocktakeId, code, zoneId, onClose, onSaved }: { stocktak
     >
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Tên tài sản" required error={nameError} showError={touched} className="sm:col-span-2"><Input value={f.name} onChange={set("name")} maxLength={256} /></Field>
+        <SdpUserField stocktakeId={stocktakeId} user={user} onChange={setUser} />
         <Field label="Serial" error={codeError} showError={touched}><Input value={f.serial} onChange={set("serial")} className="font-mono" maxLength={128} /></Field>
         <Field label="Asset tag"><Input value={f.asset_tag} onChange={set("asset_tag")} className="font-mono" maxLength={128} /></Field>
         <Field label="Mã TSCĐ"><Input value={f.fa_code} onChange={set("fa_code")} className="font-mono" maxLength={128} /></Field>
@@ -753,5 +797,49 @@ function ExtraDialog({ stocktakeId, code, zoneId, onClose, onSaved }: { stocktak
         <Field label="Ghi chú" className="sm:col-span-2"><Input value={f.note} onChange={set("note")} maxLength={1000} /></Field>
       </div>
     </Dialog>
+  );
+}
+
+interface SdpUser { id: string; name: string; employee_id: string | null; department: string | null }
+
+/** Optional: who uses the machine, picked from the SDP users of the last sync (server re-checks the id). */
+function SdpUserField({ stocktakeId, user, onChange }: { stocktakeId: string; user: SdpUser | null; onChange: (u: SdpUser | null) => void }) {
+  const [text, setText] = useState("");
+  const term = useDebounced(text.trim(), 250);
+  const found = useQuery({
+    queryKey: ["lifecycle", "stocktake-sdp-users", stocktakeId, term],
+    queryFn: () => api<{ items: SdpUser[]; available: boolean; as_of: string | null }>(`/api/lifecycle/stocktakes/${stocktakeId}/sdp-users?q=${encodeURIComponent(term)}`),
+    enabled: !user && term.length >= 2,
+    retry: false,
+  });
+  const label = "Người dùng (user SDP)";
+  if (user)
+    return (
+      <Field label={label} className="sm:col-span-2">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="min-w-0 flex-1 text-sm">{user.name}{user.employee_id && ` · ${user.employee_id}`}</span>
+          <Button size="sm" className="max-sm:h-11" onClick={() => onChange(null)}>Bỏ chọn</Button>
+        </div>
+      </Field>
+    );
+  return (
+    <Field label={label} hint="Người đang dùng máy, nếu biết." className="sm:col-span-2">
+      <div className="grid gap-2">
+        <Input type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="Gõ ít nhất 2 ký tự: tên, mã NV hoặc phòng ban" />
+        {found.isError && <p role="status" className="text-sm text-muted">Chưa tìm được user SDP lúc này – có thể thêm không gắn người dùng.</p>}
+        {found.data && !found.data.available && <p role="status" className="text-sm text-muted">Chưa có dữ liệu user SDP từ lần đồng bộ – có thể thêm không gắn người dùng.</p>}
+        {found.data?.available && found.data.items.length === 0 && <p role="status" className="text-sm text-muted">Không có user nào khớp.</p>}
+        {found.data?.available && found.data.items.length > 0 && (
+          <ul className="divide-y divide-line rounded-md border border-line">
+            {found.data.items.slice(0, 20).map((u) => (
+              <li key={u.id} className="flex items-center gap-3 px-3 py-1.5">
+                <span className="min-w-0 flex-1 text-sm">{[u.name, u.employee_id, u.department].filter(Boolean).join(" · ")}</span>
+                <Button size="sm" className="max-sm:h-11" aria-label={`Chọn ${u.name}`} onClick={() => onChange(u)}>Chọn</Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </Field>
   );
 }

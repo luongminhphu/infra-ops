@@ -149,7 +149,7 @@ class Stocktake(UUIDPk, Base):
     record_document_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     # 1 = light damage counted as a difference (closed before Phase 70b); 2 = only broken/missing/extra.
     rules_version: Mapped[int] = mapped_column(Integer, nullable=False, default=2, server_default="2")
-    # Accounting registers imported per kind: {"tscd": {file_id, sha256, rows, total_cost, as_of, imported_by, imported_at}}.
+    # Accounting registers imported per kind; the file is not stored, only its filename, sha256, rows, total_cost…
     fa_registers: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default="{}"
     )
