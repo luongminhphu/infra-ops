@@ -7,6 +7,7 @@ Every write step reads the current state first (idempotent on retry), keeps the 
 from __future__ import annotations
 
 import html
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -61,8 +62,9 @@ from app.modules.lifecycle.microsoft import (
     biostar_client as _biostar,
 )
 from app.modules.lifecycle.models import ReconRow, Snapshot
+from app.modules.lifecycle.movements import record_movement
 from app.modules.lifecycle.queries import latest_run
-from app.modules.lifecycle.settings import MODULE_ID
+from app.modules.lifecycle.settings import MODULE_ID, LifecycleSettings
 from app.modules.lifecycle.settings import load as load_module_settings
 from app.modules.lifecycle.site_scope import site_in_scope
 
@@ -432,6 +434,39 @@ async def preview_close(ctx: StepContext) -> list[str]:
     return out
 
 
+async def _record_movements(
+    ctx: StepContext,
+    s: LifecycleSettings,
+    direction: str,
+    rows: list[tuple[dict[str, Any], str | None, dict[str, Any] | None]],
+) -> None:
+    """Handover ledger (Phase 85): (asset, SDP user id, live SDP asset) per asset, in the step's own session so
+    the rows commit or roll back with the step; record_movement skips what is already written (retry-safe)."""
+    job = getattr(ctx, "job", None)
+    if job is None or job.dry_run or dryrun.active() is not None or ctx.session is None:
+        return
+    name = _emp(ctx).get("full_name") or ctx.params.get("sdp_user_name")
+    for a, uid, cur in rows:
+        udf = (cur or {}).get("udf") or {}
+        fa = udf.get(s.asset_fa_code_field) if s.asset_fa_code_field else None
+        await record_movement(
+            ctx.session,
+            direction=direction,
+            asset={**a, "fa_code": str(fa) if fa not in (None, "") else None},
+            sdp_user_id=uid,
+            employee_id=job.subject_key,
+            person_name=name,
+            at=datetime.now(UTC),
+            at_source="job",
+            source="job",
+            job_id=job.id,
+            request_ref=str(ctx.params.get("request_display_id") or job.external_ref or "") or None,
+            type_key="onboarding"
+            if direction == "handover" and ctx.params.get("kind") == "onboard"
+            else None,
+        )
+
+
 # ------------------------------------------------------------------ onboard
 async def assign_assets(ctx: StepContext) -> StepOutcome:
     s = await load_module_settings(ctx.session)
@@ -443,12 +478,14 @@ async def assign_assets(ctx: StepContext) -> StepOutcome:
         return StepOutcome("failed", "Chưa xác định được user SDP để gán tài sản.")
     done = {a["id"]: a for a in (ctx.step.output or {}).get("assigned", [])}
     before = dict((ctx.step.before_state or {}).get("assets", {}))
+    live: dict[str, dict[str, Any]] = {}
+    err: Exception | None = None
     try:
         async with await _sdp(ctx, Purpose.WRITE) as c:
             for a in wanted:
                 if a["id"] in done:
                     continue
-                cur = normalize.sdp_asset(await c.get_asset(a["id"]))
+                cur = live[a["id"]] = normalize.sdp_asset(await c.get_asset(a["id"]))
                 before.setdefault(
                     a["id"], {"state": cur["state"], "user_id": cur["user_id"], "user_name": cur["user_name"]}
                 )
@@ -471,7 +508,11 @@ async def assign_assets(ctx: StepContext) -> StepOutcome:
     except Exception as exc:
         if isinstance(exc, PersonalCredentialMissing):
             raise  # the step waits for the person's own key (engine), it does not fail
-        return StepOutcome("failed", _err(exc), {"assigned": list(done.values())}, {"assets": before})
+        err = exc
+    # Every asset now assigned to the user is ledgered, also when a later asset failed (the writes are real).
+    await _record_movements(ctx, s, "handover", [(a, uid, live.get(a["id"])) for a in done.values()])
+    if err is not None:
+        return StepOutcome("failed", _err(err), {"assigned": list(done.values())}, {"assets": before})
     names = ", ".join(f"{a['name']} ({a.get('tag') or '—'})" for a in done.values())
     return StepOutcome(
         "done",
@@ -694,12 +735,14 @@ async def return_assets(ctx: StepContext) -> StepOutcome:
         return StepOutcome("done", "Không có tài sản nào cần chuyển về kho.", {"returned_ids": []})
     done = set((ctx.step.output or {}).get("returned_ids", []))
     before = dict((ctx.step.before_state or {}).get("assets", {}))
+    live: dict[str, dict[str, Any]] = {}
+    err: Exception | None = None
     try:
         async with await _sdp(ctx, Purpose.WRITE) as c:
             for r in rows:
                 if r["id"] in done:
                     continue
-                cur = normalize.sdp_asset(await c.get_asset(r["id"]))
+                cur = live[r["id"]] = normalize.sdp_asset(await c.get_asset(r["id"]))
                 before.setdefault(
                     r["id"], {"state": cur["state"], "user_id": cur["user_id"], "user_name": cur["user_name"]}
                 )
@@ -709,7 +752,29 @@ async def return_assets(ctx: StepContext) -> StepOutcome:
     except Exception as exc:
         if isinstance(exc, PersonalCredentialMissing):
             raise  # the step waits for the person's own key (engine), it does not fail
-        return StepOutcome("failed", _err(exc), {"returned_ids": sorted(done)}, {"assets": before})
+        err = exc
+    by_id = {r["id"]: r for r in rows}
+    await _record_movements(
+        ctx,
+        s,
+        "return",
+        [
+            (
+                {
+                    "id": i,
+                    "name": by_id[i].get("name"),
+                    "tag": by_id[i].get("tag"),
+                    "product_type": by_id[i].get("product_type"),
+                },
+                (before.get(i) or {}).get("user_id"),
+                live.get(i),
+            )
+            for i in sorted(done)
+            if i in by_id and (before.get(i) or {}).get("user_id")  # no holder = nothing was returned
+        ],
+    )
+    if err is not None:
+        return StepOutcome("failed", _err(err), {"returned_ids": sorted(done)}, {"assets": before})
     return StepOutcome(
         "done",
         f"Đã chuyển {len(done)} tài sản về “{s.asset_state_in_store}” và bỏ gán user.",

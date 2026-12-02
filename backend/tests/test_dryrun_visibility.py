@@ -287,6 +287,7 @@ def test_job_table_is_only_touched_where_the_dry_run_filter_is_accounted_for() -
     allowed = {
         "core/workflow/models.py",  # the table itself + child foreign keys
         "modules/playbook/models.py",
+        "modules/lifecycle/models.py",  # AssetMovement.job_id foreign key only (never written in a dry run)
         "core/documents/models.py",
         "modules/workload/purchases_api.py",  # raw SQL that adds AND NOT j.dry_run
     }
