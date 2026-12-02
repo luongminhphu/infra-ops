@@ -33,12 +33,12 @@ const TYPES: GrantType[] = [
 const item = (key: string, label: string, over: object = {}) => ({ key, label, auto: null, done: false, via: "none", by: null, note: "", ...over });
 const MOVE = {
   id: 7, at: "2026-12-02T03:00:00+00:00", direction: "handover", asset: { id: "a1", name: "Laptop Dell", tag: "TAG1", fa_code: "FA1" },
-  employee_id: "003551", person_name: "An", source: "job", request_ref: "RTR-1", type_key: "onboarding", type_auto: true,
-  status: { complete: false, missing: 2, items: [item("approval:hrd", "HRD xác nhận RTR"), item("evidence:rtr", "RTR hợp lệ", { auto: "request" })] },
+  employee_id: "003551", person_name: "An", source: "job", request_ref: "RTR-1", type_key: "onboarding", type_auto: true, type_name: null,
+  status: { complete: false, missing: 2, frozen: false, items: [item("approval:hrd", "HRD xác nhận RTR"), item("evidence:rtr", "RTR hợp lệ", { auto: "request" })] },
   reconciled_by: null, reconciled_at: null, reconcile_note: null,
 };
-const DONE = { ...MOVE, id: 8, reconciled_by: "fin@x", reconciled_at: "2026-12-03T03:00:00+00:00", status: { complete: true, missing: 0, items: [] } };
-const LEDGER = { items: [MOVE, DONE], summary: { total: 2, complete: 1, missing: 1, unclassified: 0, unreconciled: 1 }, truncated: false };
+const DONE = { ...MOVE, id: 8, reconciled_by: "fin@x", reconciled_at: "2026-12-03T03:00:00+00:00", type_name: "Onboarding", status: { complete: true, missing: 0, frozen: true, items: [] } };
+const LEDGER = { items: [MOVE, DONE], summary: { total: 2, complete: 1, missing: 1, unclassified: 0, unreconciled: 1, new_after_reconcile: 0 }, truncated: false, ledger_warning: null as string | null };
 
 let ledger = LEDGER;
 beforeEach(() => {
@@ -166,13 +166,13 @@ describe("Reconcile tab", () => {
   it("manual tick of an automatic item requires a note", async () => {
     perms.add("lifecycle.grant.classify");
     mount("/lifecycle/grants?tab=reconcile");
-    await userEvent.click((await screen.findAllByRole("button", { name: /Chi tiết Laptop Dell/ }))[0]!);
+    await userEvent.click((await screen.findAllByRole("button", { name: /(chi tiết|chưa phân loại).*Laptop Dell/ }))[0]!);
     const dlg = await screen.findByRole("dialog");
-    await userEvent.click(within(dlg).getByRole("button", { name: "Tick: RTR hợp lệ" }));
+    await userEvent.click(within(dlg).getByRole("button", { name: "Đã có: RTR hợp lệ" }));
     expect(calls("PUT")).toHaveLength(0);
     expect(within(dlg).getByLabelText(/Ghi chú: RTR hợp lệ/).getAttribute("aria-invalid")).toBe("true");
     await userEvent.type(within(dlg).getByLabelText(/Ghi chú: RTR hợp lệ/), "INC-9");
-    await userEvent.click(within(dlg).getByRole("button", { name: "Tick: RTR hợp lệ" }));
+    await userEvent.click(within(dlg).getByRole("button", { name: "Đã có: RTR hợp lệ" }));
     await waitFor(() => expect(calls("PUT")).toHaveLength(1));
     expect(calls("PUT")[0]).toEqual(["/api/lifecycle/grants/movements/7/checks/evidence%3Artr", { method: "PUT", json: { done: true, note: "INC-9" } }]);
   });
@@ -192,8 +192,35 @@ describe("Reconcile tab", () => {
     expect(calls("POST")[0]).toEqual(["/api/lifecycle/grants/reconcile", { method: "POST", json: { ids: [7], note: "Đã có ticket" } }]);
   });
 
+  it("shows the ledger warning and the new-rows banner", async () => {
+    ledger = { ...LEDGER, ledger_warning: "Không ghi được sổ bàn giao – xem log.", summary: { ...LEDGER.summary, new_after_reconcile: 3 } };
+    mount("/lifecycle/grants?tab=reconcile");
+    expect(await screen.findByText(/Lần đồng bộ gần nhất chưa ghi được sổ bàn giao: Không ghi được/)).toBeTruthy();
+    expect(screen.getByText("Có 3 dòng mới sau lần đối soát gần nhất của kỳ này.")).toBeTruthy();
+    expect(screen.getAllByRole("status").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("changing the type of a row with manual ticks asks first", async () => {
+    perms.add("lifecycle.grant.classify");
+    const ticked = { ...MOVE, status: { ...MOVE.status, items: [item("approval:hrd", "HRD xác nhận RTR", { done: true, via: "manual", by: "x" })] } };
+    ledger = { ...LEDGER, items: [ticked] };
+    mount("/lifecycle/grants?tab=reconcile");
+    await userEvent.selectOptions(await screen.findByRole("combobox", { name: /Loại cấp phát/ }), "replacement");
+    expect(calls("PUT")).toHaveLength(0);
+    const dlg = await screen.findByRole("dialog");
+    expect(within(dlg).getByText("Đổi loại sẽ xoá 1 mục đã xác nhận.")).toBeTruthy();
+    await userEvent.click(within(dlg).getByRole("button", { name: "Đổi loại" }));
+    await waitFor(() => expect(calls("PUT")).toHaveLength(1));
+  });
+
+  it("a frozen row shows its stored type name", async () => {
+    mount("/lifecycle/grants?tab=reconcile");
+    await screen.findAllByText("Laptop Dell");
+    expect(screen.getAllByText("Onboarding").length).toBeGreaterThan(0);
+  });
+
   it("shows the empty state", async () => {
-    ledger = { ...LEDGER, items: [], summary: { total: 0, complete: 0, missing: 0, unclassified: 0, unreconciled: 0 } };
+    ledger = { ...LEDGER, items: [], summary: { total: 0, complete: 0, missing: 0, unclassified: 0, unreconciled: 0, new_after_reconcile: 0 } };
     mount("/lifecycle/grants?tab=reconcile");
     expect(await screen.findByText("Chưa có lần bàn giao / thu hồi nào trong kỳ")).toBeTruthy();
   });

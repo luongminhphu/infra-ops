@@ -25,7 +25,7 @@ from app.core.timeutil import TZ, fmt_date
 from app.core.xlsx import header, safe
 from app.modules.lifecycle import grants
 from app.modules.lifecycle.grant_status import evaluate, requirements
-from app.modules.lifecycle.models import AssetMovement
+from app.modules.lifecycle.models import AssetMovement, SyncRun
 from app.modules.lifecycle.settings import MODULE_ID
 
 router = APIRouter(prefix="/grants", tags=["lifecycle"])
@@ -226,7 +226,12 @@ async def list_movements(
     summary = {"total": 0, "complete": 0, "missing": 0, "unclassified": 0, "unreconciled": 0}
     for r in rows:
         ev, type_name, _ = _view(r, policy, docs[r.id])
-        out = _movement_out(r, ev, docs[r.id], user, type_name)
+        doc = (
+            ((r.reconcile_snapshot or {}).get("documents") or {}).get(r.direction)
+            if ev["frozen"]
+            else docs[r.id]
+        )
+        out = _movement_out(r, ev, doc, user, type_name)
         unclassified = r.direction == "handover" and r.type_key is None
         summary["total"] += 1
         summary["complete" if ev["complete"] else "missing"] += 1
@@ -239,7 +244,21 @@ async def list_movements(
             or (status == "unreconciled" and r.reconciled_at is None)
         ):
             items.append(out)
-    return {"month": month, "items": items, "summary": summary, "truncated": truncated}
+    last_rec = max((r.reconciled_at for r in rows if r.reconciled_at), default=None)
+    summary["new_after_reconcile"] = (
+        sum(1 for r in rows if r.reconciled_at is None and r.created_at > last_rec) if last_rec else 0
+    )
+    last_run = await session.scalar(
+        select(SyncRun).where(SyncRun.finished_at.is_not(None)).order_by(SyncRun.started_at.desc()).limit(1)
+    )
+    ledger_warning = ((last_run.errors or {}).get("movements") if last_run else None) or None
+    return {
+        "month": month,
+        "items": items,
+        "summary": summary,
+        "truncated": truncated,
+        "ledger_warning": ledger_warning,
+    }
 
 
 async def _locked(session: AsyncSession, ids: list[int]) -> list[AssetMovement]:
@@ -283,7 +302,7 @@ async def set_type(
     changed = body.type_key != r.type_key
     if changed or r.type_auto:
         dropped = len(r.checks or {}) if changed else 0
-        before = {"type_key": r.type_key, "type_auto": r.type_auto}
+        before = {"type_key": r.type_key, "type_auto": r.type_auto, "checks": r.checks or {}}
         r.type_key, r.type_auto = body.type_key, False
         if changed:
             r.checks = {}

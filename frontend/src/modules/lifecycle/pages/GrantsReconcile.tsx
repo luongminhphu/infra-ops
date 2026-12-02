@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDownToLine, ArrowUpFromLine, ClipboardList, Download, ListChecks } from "lucide-react";
+import { ArrowDownToLine, ArrowUpFromLine, ClipboardList, Download, History, ListChecks, TriangleAlert } from "lucide-react";
 import { formatInTimeZone } from "date-fns-tz";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/core/api/client";
@@ -9,6 +9,7 @@ import { useAuth } from "@/core/auth/AuthProvider";
 import { cn } from "@/core/lib/cn";
 import { formatDate, TIME_ZONE } from "@/core/lib/format";
 import { Button } from "@/core/ui/button";
+import { ConfirmDialog } from "@/core/ui/confirm-dialog";
 import { Dialog } from "@/core/ui/dialog";
 import { EmptyState, ErrorState, LoadingRows, Mono, Panel } from "@/core/ui/feedback";
 import { Field, Input, Select, Textarea } from "@/core/ui/field";
@@ -35,8 +36,9 @@ interface Movement {
   source: "job" | "sync";
   request_ref: string | null;
   type_key: TypeKey | null;
+  type_name: string | null;
   type_auto: boolean;
-  status: { items: Item[]; complete: boolean; missing: number };
+  status: { items: Item[]; complete: boolean; missing: number; frozen: boolean };
   reconciled_by: string | null;
   reconciled_at: string | null;
   reconcile_note: string | null;
@@ -44,8 +46,9 @@ interface Movement {
 }
 interface Ledger {
   items: Movement[];
-  summary: { total: number; complete: number; missing: number; unclassified: number; unreconciled: number };
+  summary: { total: number; complete: number; missing: number; unclassified: number; unreconciled: number; new_after_reconcile: number };
   truncated: boolean;
+  ledger_warning: string | null;
 }
 
 const FILTERS = [
@@ -56,10 +59,10 @@ const FILTERS = [
 ] as const;
 
 function months(): string[] {
-  const now = new Date();
+  const [y, m] = formatInTimeZone(new Date(), TIME_ZONE, "yyyy-MM").split("-").map(Number) as [number, number];
   return Array.from({ length: 12 }, (_, i) => {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    const d = new Date(Date.UTC(y, m - 1 - i, 1));
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
   });
 }
 const monthLabel = (m: string) => `${m.slice(5)}/${m.slice(0, 4)}`;
@@ -93,6 +96,7 @@ export function GrantsReconcile({ types }: { types: GrantType[] }) {
   const [reconcileOpen, setReconcileOpen] = useState(false);
   const [undo, setUndo] = useState<Movement | null>(null);
   const [busy, setBusy] = useState(false);
+  const [retype, setRetype] = useState<{ row: Movement; type_key: string | null } | null>(null);
 
   const setType = useMutation({
     mutationFn: (v: { id: number; type_key: string | null }) =>
@@ -108,7 +112,10 @@ export function GrantsReconcile({ types }: { types: GrantType[] }) {
     setBusy(true);
     try {
       const res = await fetch(`${API}/movements/export?month=${month}`, { credentials: "same-origin" });
-      if (!res.ok) throw new Error("Không xuất được file. Thử lại sau.");
+      if (!res.ok) {
+        const err = ((await res.json().catch(() => undefined)) as { error?: { message?: string } } | undefined)?.error;
+        throw new Error(err?.message ?? "Không xuất được file. Thử lại sau.");
+      }
       const a = document.createElement("a");
       a.href = URL.createObjectURL(await res.blob());
       a.download = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? `cap-phat-${month.replace("-", "")}.xlsx`;
@@ -133,6 +140,11 @@ export function GrantsReconcile({ types }: { types: GrantType[] }) {
       return n;
     });
 
+  const changeType = (row: Movement, type_key: string | null) => {
+    if (row.status.items.some((i) => i.via === "manual")) setRetype({ row, type_key });
+    else setType.mutate({ id: row.id, type_key });
+  };
+
   const cards = d
     ? [
         ["Lần cấp / thu hồi trong kỳ", d.summary.total],
@@ -145,7 +157,7 @@ export function GrantsReconcile({ types }: { types: GrantType[] }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
+      <div className="flex min-w-0 flex-wrap items-end justify-between gap-3">
         <Field label="Kỳ" className="w-40">
           <Select value={month} onChange={(e) => { setParam("month", e.target.value, thisMonth); setPicked(new Set()); }}>
             {(months().includes(month) ? months() : [month, ...months()]).map((m) => (
@@ -171,6 +183,18 @@ export function GrantsReconcile({ types }: { types: GrantType[] }) {
               </div>
             ))}
           </dl>
+          {d.ledger_warning && (
+            <p role="status" className="flex items-start gap-2 rounded-md border border-waiting bg-waiting-soft p-3 text-sm text-waiting">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0">Lần đồng bộ gần nhất chưa ghi được sổ bàn giao: {d.ledger_warning}</span>
+            </p>
+          )}
+          {d.summary.new_after_reconcile > 0 && (
+            <p role="status" className="flex items-start gap-2 rounded-md border border-waiting bg-waiting-soft p-3 text-sm text-waiting">
+              <History className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0">Có {d.summary.new_after_reconcile} dòng mới sau lần đối soát gần nhất của kỳ này.</span>
+            </p>
+          )}
           {d.truncated && <p className="text-sm text-waiting">Kỳ này có quá nhiều dòng, chỉ hiển thị 2000 dòng đầu. Dùng Tải Excel để lấy đủ.</p>}
 
           <Panel
@@ -211,7 +235,7 @@ export function GrantsReconcile({ types }: { types: GrantType[] }) {
                 Sổ chỉ ghi từ khi cập nhật Phase 85; các lần bàn giao / thu hồi trước đó không có trong sổ.
               </EmptyState>
             ) : (
-              <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Danh sách đối soát">
+              <div className="relative overflow-x-auto" tabIndex={0} role="region" aria-label="Danh sách đối soát">
                 <table className="w-full min-w-[1100px] border-collapse text-sm">
                   <thead>
                     <tr className="bg-surface-2 text-left text-muted">
@@ -279,11 +303,13 @@ export function GrantsReconcile({ types }: { types: GrantType[] }) {
                                 aria-label={`Loại cấp phát: ${label}`}
                                 className="w-36"
                                 value={r.type_key ?? ""}
-                                onChange={(e) => setType.mutate({ id: r.id, type_key: e.target.value || null })}
+                                onChange={(e) => changeType(r, e.target.value || null)}
                               >
                                 <option value="">Chưa phân loại</option>
                                 {types.map((x) => <option key={x.key} value={x.key}>{x.name}</option>)}
                               </Select>
+                            ) : r.status.frozen ? (
+                              r.type_name ? <span className="font-medium">{r.type_name}</span> : <StatusBadge status="warning" label="Chưa phân loại" />
                             ) : t ? (
                               <TypeBadge t={t} />
                             ) : (
@@ -291,9 +317,10 @@ export function GrantsReconcile({ types }: { types: GrantType[] }) {
                             )}
                           </td>
                           <td className="p-2.5">
-                            <Button variant="link" aria-label={`Chi tiết ${label}`} onClick={() => setDetailId(r.id)}>
+                            <Button variant="link" onClick={() => setDetailId(r.id)}>
                               <span className="tabular">{ok}/{total}</span>
                               {r.direction === "handover" && !r.type_key ? " · chưa phân loại" : " · chi tiết"}
+                              <span className="sr-only">{` – ${label}`}</span>
                             </Button>
                           </td>
                           <td className="p-2.5">
@@ -320,6 +347,20 @@ export function GrantsReconcile({ types }: { types: GrantType[] }) {
         </>
       )}
 
+      {retype && (
+        <ConfirmDialog
+          open
+          onClose={() => setRetype(null)}
+          onConfirm={() => {
+            setType.mutate({ id: retype.row.id, type_key: retype.type_key });
+            setRetype(null);
+          }}
+          title="Đổi loại cấp phát"
+          confirmLabel="Đổi loại"
+        >
+          Đổi loại sẽ xoá {retype.row.status.items.filter((i) => i.via === "manual").length} mục đã xác nhận.
+        </ConfirmDialog>
+      )}
       {detail && <DetailDialog row={detail} canEdit={canClassify && !detail.reconciled_at} onChanged={refresh} onClose={() => setDetailId(null)} />}
       {reconcileOpen && (
         <ReconcileDialog
@@ -383,11 +424,11 @@ function ItemRow({ row, item, canEdit, onChanged }: { row: Movement; item: Item;
           <Field label={`Ghi chú: ${item.label}`} hint={needNote ? "Bắt buộc, ví dụ số ticket." : undefined} error="Cần ghi chú khi xác nhận tay mục tự động." showError={tried && needNote && !note.trim()} className="min-w-52 flex-1">
             <Input value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} />
           </Field>
-          <Button className="mt-6" loading={mut.isPending} aria-label={`Tick: ${item.label}`} onClick={tick}>Đã có</Button>
+          <Button className="mt-6" loading={mut.isPending} onClick={tick}>Đã có<span className="sr-only">{`: ${item.label}`}</span></Button>
         </div>
       )}
       {canEdit && item.via === "manual" && (
-        <Button size="sm" loading={mut.isPending} aria-label={`Bỏ tick: ${item.label}`} onClick={() => mut.mutate(false)}>Bỏ tick</Button>
+        <Button size="sm" loading={mut.isPending} onClick={() => mut.mutate(false)}>Bỏ tick<span className="sr-only">{`: ${item.label}`}</span></Button>
       )}
     </li>
   );
@@ -396,6 +437,12 @@ function ItemRow({ row, item, canEdit, onChanged }: { row: Movement; item: Item;
 function DetailDialog({ row, canEdit, onChanged, onClose }: { row: Movement; canEdit: boolean; onChanged: () => void; onClose: () => void }) {
   return (
     <Dialog open onClose={onClose} size="lg" title="Phê duyệt & bằng chứng" description={`${row.asset.name ?? row.asset.tag ?? ""} · ${formatDate(row.at)}`}>
+      {row.status.frozen && (
+        <p className="mb-2 flex items-center gap-1.5 text-sm text-muted">
+          <History className="size-4 shrink-0" aria-hidden="true" />
+          Trạng thái tại thời điểm đối soát
+        </p>
+      )}
       {row.direction === "handover" && !row.type_key ? (
         <p className="text-sm text-muted">Chưa phân loại: hãy chọn loại cấp phát ở danh sách để biết cần những mục nào.</p>
       ) : (

@@ -66,6 +66,15 @@ def _serve(routes: dict[str, respx.Route], rows: list[dict[str, Any]] | None) ->
     )
 
 
+async def _sync_scheduled() -> dict[str, Any]:
+    from datetime import date
+
+    from app.modules.lifecycle.sync import run_sync
+
+    async with get_sessionmaker()() as s:
+        return await run_sync(s, trigger="scheduled", today=date(2026, 11, 16))
+
+
 async def _rows(*ids: str) -> list[AssetMovement]:
     async with get_sessionmaker()() as s:
         return list(
@@ -179,17 +188,40 @@ async def test_mass_change_skips_ledger_and_retries(admin, configured, respx_moc
     routes = mock_systems(respx_mock)
     ids = [f"mvG{uuid.uuid4().hex[:5]}{i}" for i in range(22)]
     _serve(routes, [_raw(i, "u2") for i in ids])
-    await _sync()
+    await _sync_scheduled()
     _serve(routes, [_raw(i, "u1", "now") for i in ids])
-    res = await _sync()
+    res = await _sync_scheduled()
     assert "movements" not in res and res["status"] == "partial"
     assert await _rows(*ids) == []
     async with get_sessionmaker()() as s:
         run = await s.get(SyncRun, uuid.UUID(res["run_id"]))
         assert run.errors["movements"].startswith("Quá nhiều thay đổi")
+    # A manual run records past the threshold: the person pressing "Đồng bộ ngay" has seen the warning.
+    assert (await _sync())["movements"] == 44
     # Next run: only 2 assets differ from the (kept) baseline -> written.
-    _serve(routes, [_raw(i, "u1" if n < 2 else "u2", "now") for n, i in enumerate(ids)])
-    assert (await _sync())["movements"] == 4
+    _serve(routes, [_raw(i, "u1" if n >= 2 else "u2", "now") for n, i in enumerate(ids)])
+    assert (await _sync_scheduled())["movements"] == 4
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_changes_already_in_ledger_do_not_count_to_threshold(admin, configured, respx_mock) -> None:  # type: ignore[no-untyped-def]  # noqa: F811
+    routes = mock_systems(respx_mock)
+    ids = [f"mvJ{uuid.uuid4().hex[:5]}{i}" for i in range(22)]
+    _serve(routes, [_raw(i, "u2") for i in ids])
+    await _sync_scheduled()
+    async with get_sessionmaker()() as s:  # a Job already wrote these 22 swaps
+        for i in ids:
+            for direction, uid in (("return", "u2"), ("handover", "u1")):
+                await record_movement(
+                    s, direction=direction, asset={"id": i}, sdp_user_id=uid, employee_id=None,
+                    person_name=None, at=datetime.now(UTC), at_source="job", source="job",
+                )  # fmt: skip
+        await s.commit()
+    _serve(routes, [_raw(i, "u1", "now") for i in ids])
+    res = await _sync_scheduled()
+    assert res["movements"] == 0  # not skipped by the threshold, and no duplicate of the Job rows
+    async with get_sessionmaker()() as s:
+        assert "movements" not in (await s.get(SyncRun, uuid.UUID(res["run_id"]))).errors
 
 
 @respx.mock(assert_all_mocked=True, assert_all_called=False)

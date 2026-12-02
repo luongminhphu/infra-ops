@@ -24,7 +24,15 @@ from app.core.logging import get_logger
 from app.core.scheduler.service import get_task
 from app.core.timeutil import today_vn
 from app.modules.lifecycle import normalize
-from app.modules.lifecycle.models import AssetReturn, IssueAck, LifecycleRequest, ReconRow, Snapshot, SyncRun
+from app.modules.lifecycle.models import (
+    AssetMovement,
+    AssetReturn,
+    IssueAck,
+    LifecycleRequest,
+    ReconRow,
+    Snapshot,
+    SyncRun,
+)
 from app.modules.lifecycle.movements import diff_holders, record_movement
 from app.modules.lifecycle.parsing import parse_rtr_description
 from app.modules.lifecycle.queries import latest_run
@@ -255,12 +263,30 @@ async def record_sync_movements(
         return 0
     changes = diff_holders(prev, assets)
     shared = len({str(a["id"]) for a in assets} & prev.keys())
-    if len(changes) > 20 and len({str(a["id"]) for _, a, _, _ in changes}) > 0.3 * shared:
+    # Changes already in the ledger since the baseline (e.g. written by a Job) do not count to the threshold.
+    seen_q = select(AssetMovement.asset_id, AssetMovement.direction, AssetMovement.sdp_user_id).where(
+        AssetMovement.asset_id.in_({str(a["id"])[:64] for _, a, _, _ in changes})
+    )
+    if prev_started is not None:
+        seen_q = seen_q.where(AssetMovement.created_at >= prev_started)
+    seen = {tuple(r) for r in await session.execute(seen_q)}
+    fresh = [c for c in changes if (str(c[1]["id"])[:64], c[0], c[2]) not in seen]
+    # A manual run ("Đồng bộ ngay") records past the threshold: the person pressing it has seen the warning.
+    if (
+        run.trigger != "manual"
+        and len(fresh) > 20
+        and len({str(a["id"]) for _, a, _, _ in fresh}) > 0.3 * shared
+    ):
         raise LedgerTooManyChanges
     emp = {str(u["id"]): u.get("employee_id") or None for u in sdp_users}
     now = datetime.now(UTC)
     added = 0
-    for direction, a, uid, name in changes:
+    for (
+        direction,
+        a,
+        uid,
+        name,
+    ) in fresh:  # a change already in the ledger since the baseline (a Job wrote it) is skipped
         at, at_source = now, "detected"
         try:
             parsed = datetime.fromisoformat(a["updated_at"]) if a.get("updated_at") else None

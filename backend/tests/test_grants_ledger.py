@@ -13,7 +13,7 @@ from sqlalchemy import delete, select
 from app.core.audit.models import AuditLog
 from app.core.db import get_sessionmaker
 from app.core.documents.models import Document
-from app.modules.lifecycle.models import AssetMovement
+from app.modules.lifecycle.models import AssetMovement, SyncRun
 
 G = "/api/lifecycle/grants"
 M = "2031-03"
@@ -132,6 +132,7 @@ async def test_classify_tick_reconcile_flow(admin, client) -> None:  # type: ign
     await admin.put(f"{G}/movements/{rid}/type", json={"type_key": "adhoc"})
     cl = [a for a in await _audit("lifecycle.grant_classified") if a.target_id == str(rid)][-1]
     assert cl.after["checks_removed"] == 2
+    assert set(cl.before["checks"]) == {"evidence:handover_signed", "approval:it_manager"}
     # reconcile: missing rows need a note
     bad = await admin.post(f"{G}/reconcile", json={"ids": [rid], "note": " "})
     assert bad.status_code == 400 and bad.json()["error"]["details"]["ids"] == [rid]
@@ -245,3 +246,39 @@ async def test_old_document_is_not_reused_for_a_reissue(admin) -> None:  # type:
         rows = list((await s.scalars(select(AssetMovement).where(AssetMovement.asset_id == "glx8"))).all())
         got = await _documents(s, rows)
     assert got[h1] == "ZZ-BB-OLD" and got[h2] is None
+
+
+async def test_frozen_document_new_rows_and_ledger_warning(admin) -> None:  # type: ignore[no-untyped-def]
+    async with get_sessionmaker()() as s:
+        s.add(
+            Document(
+                kind="lifecycle.handover", module_id="lifecycle", status="signed", number="ZZ-BB-1",
+                subject_key=EMP, data={"assets": [{"sdp_asset_id": "glxw1"}]}, created_by="t",
+                signed_at=datetime(2031, 3, 5, tzinfo=UTC),
+            )
+        )  # fmt: skip
+        await s.commit()
+    first = await _add("glxw1", _at(), type_key="adhoc")
+    await admin.post(f"{G}/reconcile", json={"ids": [first], "note": "ok"})
+    late = await _add("glxw2", _at())
+    async with get_sessionmaker()() as s:
+        await s.execute(delete(Document).where(Document.subject_key == EMP))
+        run = SyncRun(
+            trigger="scheduled", status="partial", stats={}, notes=[],
+            errors={"movements": "Không ghi được sổ bàn giao – xem log."},
+            started_at=datetime(2099, 1, 1, tzinfo=UTC), finished_at=datetime(2099, 1, 1, tzinfo=UTC),
+        )  # fmt: skip
+        s.add(run)
+        await s.commit()
+        run_id = run.id
+    try:
+        j = (await admin.get(f"{G}/movements", params={"month": M})).json()
+    finally:
+        async with get_sessionmaker()() as s:
+            await s.execute(delete(SyncRun).where(SyncRun.id == run_id))
+            await s.commit()
+    by = {i["id"]: i for i in j["items"]}
+    assert by[first]["document_number"] == "ZZ-BB-1" and by[first]["type_name"]
+    assert by[late]["document_number"] is None
+    assert j["summary"]["new_after_reconcile"] == 1
+    assert j["ledger_warning"] == "Không ghi được sổ bàn giao – xem log."
