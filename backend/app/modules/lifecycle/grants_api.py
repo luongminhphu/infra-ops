@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, Response
 from openpyxl import Workbook
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit.service import record
@@ -26,7 +26,8 @@ from app.core.xlsx import header, safe
 from app.modules.lifecycle import grants
 from app.modules.lifecycle.grant_status import evaluate, requirements
 from app.modules.lifecycle.models import AssetMovement, SyncRun
-from app.modules.lifecycle.settings import MODULE_ID
+from app.modules.lifecycle.settings import MODULE_ID, MatrixDevice
+from app.modules.lifecycle.settings import load as load_lifecycle
 
 router = APIRouter(prefix="/grants", tags=["lifecycle"])
 view_perm = require("lifecycle.grant.view")
@@ -44,7 +45,12 @@ async def _out(session: AsyncSession) -> dict[str, Any]:
     u = await session.get(User, row.updated_by) if row and row.updated_by else None
     return {
         "policy": policy.model_dump(mode="json"),
-        "is_default": row is None,
+        # What is in use is the default: nothing saved, or a stored payload that no longer validates.
+        "is_default": row is None or policy == grants.default_policy(),
+        "devices": [
+            {"label": d.label, "product_types": d.product_types}
+            for d in grants.matrix_devices(await load_lifecycle(session))
+        ],
         "updated_at": row.updated_at if row else None,
         "updated_by": (u.display_name or u.upn) if u else None,
         "return_requirements": grants.RETURN_REQUIREMENTS,
@@ -133,6 +139,11 @@ async def _documents(session: AsyncSession, rows: list[AssetMovement]) -> dict[i
     return out
 
 
+def _classified(r: AssetMovement, policy: grants.GrantPolicy) -> bool:
+    """A reconciled row keeps the type it was closed with, even when the matrix no longer has that key."""
+    return r.type_key is not None if r.reconciled_at else grants.is_classified(policy, r.type_key)
+
+
 def _row_dict(r: AssetMovement) -> dict[str, Any]:
     return {"direction": r.direction, "type_key": r.type_key}
 
@@ -146,26 +157,39 @@ def _status(
         "handover_signed": doc if r.direction == "handover" else None,
         "return_signed": doc if r.direction == "return" else None,
     }
-    classified = r.direction == "return" or r.type_key is not None
+    classified = r.direction == "return" or grants.is_classified(policy, r.type_key)
     return reqs, evaluate(reqs, r.checks or {}, facts, classified=classified)
 
 
 def _view(
-    r: AssetMovement, policy: grants.GrantPolicy, doc: str | None
-) -> tuple[dict[str, Any], str | None, str | None]:
-    """(status, type name, Sổ TSCĐ text). A reconciled row shows its frozen snapshot: later policy edits or new
-    evidence never change a closed period."""
+    r: AssetMovement, policy: grants.GrantPolicy, doc: str | None, devices: list[MatrixDevice]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(status, info: type name / code, Sổ TSCĐ text, device group). A reconciled row shows its frozen snapshot:
+    later policy edits or new evidence never change a closed period."""
     snap = r.reconcile_snapshot if r.reconciled_at else None
     if snap and "complete" in snap:
         ev = {k: snap[k] for k in ("items", "complete", "missing")} | {"frozen": True}
-        return ev, snap.get("type_name"), snap.get("fa_impact")
-    ev = _status(r, policy, doc)[1] | {"frozen": False}
+        if "device_mismatch" in snap:
+            ev["device_mismatch"] = snap["device_mismatch"]
+        info = {k: snap.get(k) for k in ("type_name", "type_code", "fa_impact", "device")}
+        return ev, info
+    device = grants.device_for(r.product_type, devices, policy.value_devices)
+    ev = _status(r, policy, doc)[1] | {
+        "frozen": False,
+        "device_mismatch": grants.device_mismatch(policy, r.type_key, device),
+    }
     t = next((t for t in policy.types if t.key == r.type_key), None)
-    return ev, t.name if t else None, t.fa_impact if t else None
+    info = {
+        "type_name": t.name if t else None,
+        "type_code": t.code if t else None,
+        "fa_impact": t.fa_impact if t else None,
+        "device": device,
+    }
+    return ev, info
 
 
 def _movement_out(
-    r: AssetMovement, ev: dict[str, Any], doc: str | None, user: CurrentUser, type_name: str | None
+    r: AssetMovement, ev: dict[str, Any], doc: str | None, user: CurrentUser, info: dict[str, Any]
 ) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": r.id,
@@ -184,7 +208,9 @@ def _movement_out(
         "source": r.source,
         "request_ref": r.request_ref,
         "type_key": r.type_key,
-        "type_name": type_name,
+        "type_name": info["type_name"],
+        "type_code": info["type_code"],
+        "device": info["device"],
         "type_auto": r.type_auto,
         "status": ev,
         "reconciled_by": r.reconciled_by,
@@ -221,18 +247,19 @@ async def list_movements(
     truncated = len(rows) > LIST_LIMIT
     rows = rows[:LIST_LIMIT]
     policy = await grants.load(session)
+    devices = grants.matrix_devices(await load_lifecycle(session))
     docs = await _documents(session, rows)
     items: list[dict[str, Any]] = []
     summary = {"total": 0, "complete": 0, "missing": 0, "unclassified": 0, "unreconciled": 0}
     for r in rows:
-        ev, type_name, _ = _view(r, policy, docs[r.id])
+        ev, info = _view(r, policy, docs[r.id], devices)
         doc = (
             ((r.reconcile_snapshot or {}).get("documents") or {}).get(r.direction)
             if ev["frozen"]
             else docs[r.id]
         )
-        out = _movement_out(r, ev, doc, user, type_name)
-        unclassified = r.direction == "handover" and r.type_key is None
+        out = _movement_out(r, ev, doc, user, info)
+        unclassified = r.direction == "handover" and not _classified(r, policy)
         summary["total"] += 1
         summary["complete" if ev["complete"] else "missing"] += 1
         summary["unclassified"] += unclassified
@@ -296,7 +323,7 @@ async def set_type(
     (r,) = await _locked(session, [movement_id])
     if r.direction != "handover":
         raise AppError("Chỉ phân loại được lần bàn giao.", code="grant_not_handover")
-    if body.type_key is not None and body.type_key not in grants.TYPE_KEYS:
+    if body.type_key is not None and not grants.is_classified(await grants.load(session), body.type_key):
         raise AppError("Loại cấp phát không hợp lệ.", code="grant_bad_type")
     _not_reconciled(r)
     changed = body.type_key != r.type_key
@@ -386,6 +413,7 @@ async def reconcile(
     if not rows:  # everything was already reconciled: nothing changes, nothing to audit
         return {"reconciled": 0, "missing_rows": 0}
     policy = await grants.load(session)
+    devices = grants.matrix_devices(await load_lifecycle(session))
     docs = await _documents(session, rows)
     evals = {r.id: _status(r, policy, docs[r.id])[1] for r in rows}
     gaps = [r.id for r in rows if not evals[r.id]["complete"]]
@@ -400,10 +428,15 @@ async def reconcile(
     months = {r.at.astimezone(TZ).strftime("%Y-%m") for r in rows}
     for r in rows:
         r.reconciled_by, r.reconciled_at, r.reconcile_note = user.upn, now, note
+        t = next((t for t in policy.types if t.key == r.type_key), None)
+        device = grants.device_for(r.product_type, devices, policy.value_devices)
         r.reconcile_snapshot = {
             "type_key": r.type_key,
-            "type_name": next((t.name for t in policy.types if t.key == r.type_key), None),
-            "fa_impact": next((t.fa_impact for t in policy.types if t.key == r.type_key), None),
+            "type_name": t.name if t else None,
+            "type_code": t.code if t else None,
+            "fa_impact": t.fa_impact if t else None,
+            "device": device,
+            "device_mismatch": grants.device_mismatch(policy, r.type_key, device),
             "request_ref": r.request_ref,
             "complete": evals[r.id]["complete"],
             "missing": evals[r.id]["missing"],
@@ -460,6 +493,10 @@ async def unreconcile(
     }
     r.reconciled_by = r.reconciled_at = r.reconcile_snapshot = None
     r.reconcile_note = ""
+    cleared = r.type_key is not None and not grants.is_classified(await grants.load(session), r.type_key)
+    if cleared:  # the matrix dropped this situation: back to unclassified, old ticks no longer apply
+        before["type_key"], before["checks"] = r.type_key, r.checks or {}
+        r.type_key, r.type_auto, r.checks = None, False, {}
     await record(
         session,
         actor=user.actor,
@@ -469,7 +506,7 @@ async def unreconcile(
         target_id=str(r.id),
         target_label=r.asset_tag or r.asset_name,
         before=before,
-        after={"reason": body.note.strip()},
+        after={"reason": body.note.strip(), "type_cleared": cleared},
     )
     await session.commit()
     return {"id": r.id}
@@ -485,6 +522,7 @@ async def export_movements(
     if len(rows) > EXPORT_LIMIT:
         raise AppError(f"Quá {EXPORT_LIMIT} dòng, không xuất được tháng này.", code="grant_export_too_large")
     policy = await grants.load(session)
+    devices = grants.matrix_devices(await load_lifecycle(session))
     docs = await _documents(session, rows)
     wb = Workbook()
     ws = wb.active
@@ -492,13 +530,13 @@ async def export_movements(
     ws.title = "Cấp phát"
     header(
         ws,
-        ["Ngày", "Hướng", "Loại", "Tài sản", "Asset tag", "Mã TSCĐ", "Mã NV", "Người", "Nguồn", "Request",
+        ["Ngày", "Hướng", "Loại", "Nhóm thiết bị", "Lệch nhóm", "Tài sản", "Asset tag", "Mã TSCĐ", "Mã NV", "Người", "Nguồn", "Request",
          "Phê duyệt + bằng chứng", "Sổ TSCĐ", "Đã đối soát", "Ghi chú"],
-        [12, 10, 14, 28, 14, 14, 10, 24, 14, 12, 44, 40, 28, 40],
+        [12, 10, 30, 16, 12, 28, 14, 14, 10, 24, 14, 12, 44, 40, 28, 40],
     )  # fmt: skip
     for r in rows:
-        ev, type_name, fa_impact = _view(r, policy, docs[r.id])
-        if r.direction == "handover" and not r.type_key:
+        ev, info = _view(r, policy, docs[r.id], devices)
+        if r.direction == "handover" and not _classified(r, policy):
             state = "Chưa phân loại"
         elif ev["complete"]:
             state = "Đủ"
@@ -507,9 +545,11 @@ async def export_movements(
         ws.append(
             [safe(v) for v in (
                 fmt_date(r.at), "Bàn giao" if r.direction == "handover" else "Thu hồi",
-                type_name or "", r.asset_name or "", r.asset_tag or "", r.fa_code or "",
+                f"{info['type_code']} · {info['type_name']}" if info["type_name"] else "",
+                (info["device"] or {}).get("name", ""), "Lệch" if ev.get("device_mismatch") else "",
+                r.asset_name or "", r.asset_tag or "", r.fa_code or "",
                 r.employee_id or "", r.person_name or "", "Job" if r.source == "job" else "Đồng bộ SDP",
-                r.request_ref or "", state, fa_impact or "",
+                r.request_ref or "", state, info["fa_impact"] or "",
                 f"{r.reconciled_by}, {fmt_date(r.reconciled_at)}" if r.reconciled_at else "",
                 r.reconcile_note,
             )]
@@ -539,11 +579,16 @@ async def next_action(session: AsyncSession, user: Any) -> list[dict[str, Any]]:
     """One item while handovers of this or last month are still unclassified."""
     now = datetime.now(TZ)
     start = datetime(now.year - (now.month == 1), (now.month - 2) % 12 + 1, 1, tzinfo=TZ)
+    keys = [t.key for t in (await grants.load(session)).types]
     n, oldest = (
         await session.execute(
             select(func.count(), func.min(AssetMovement.at)).where(
                 AssetMovement.direction == "handover",
-                AssetMovement.type_key.is_(None),
+                # same rule as `_classified`: a reconciled row keeps its closed type
+                or_(
+                    AssetMovement.type_key.is_(None),
+                    (AssetMovement.reconciled_at.is_(None)) & AssetMovement.type_key.not_in(keys),
+                ),
                 AssetMovement.at >= start,
             )
         )

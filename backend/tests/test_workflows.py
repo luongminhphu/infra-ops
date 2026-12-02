@@ -430,8 +430,8 @@ async def test_onboard_end_to_end(admin, systems) -> None:  # type: ignore[no-un
     ):  # the handover ledger got one row per assigned asset (via the engine)
         led = (await s.scalars(select(AssetMovement).where(AssetMovement.job_id == uuid.UUID(j["id"])))).all()
     assert sorted((r.asset_id, r.direction, r.type_key, r.source) for r in led) == [
-        ("5001", "handover", "onboarding", "job"),
-        ("5003", "handover", "onboarding", "job"),
+        ("5001", "handover", "a1_stock", "job"),
+        ("5003", "handover", "a1_stock", "job"),
     ]
 
     # Manual step verifies BioStar: no credential yet → refused, then enrolled → accepted

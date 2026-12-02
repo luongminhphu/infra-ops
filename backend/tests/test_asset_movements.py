@@ -77,12 +77,12 @@ async def test_record_movement_rules() -> None:
         assert await _rec(s, "mv1", "handover", "u1") is not None
         assert await _rec(s, "mv1", "handover", "u1") is None  # same direction + user: nothing
         up = await _rec(
-            s, "mv1", "handover", "u1", "job", job_id=job.id, request_ref="9001", type_key="onboarding"
+            s, "mv1", "handover", "u1", "job", job_id=job.id, request_ref="9001", type_key="a1_stock"
         )
         assert up is not None and (up.source, up.job_id, up.type_key, up.type_auto) == (
             "job",
             job.id,
-            "onboarding",
+            "a1_stock",
             True,
         )
         assert len(await _rows(s, "mv1")) == 1
@@ -95,7 +95,7 @@ async def test_record_movement_rules() -> None:
         first = await _rec(s, "mv3", "handover", "u1")
         assert first is not None
         first.type_key, first.reconciled_at = None, NOW
-        assert await _rec(s, "mv3", "handover", "u1", "job", job_id=job.id, type_key="onboarding") is None
+        assert await _rec(s, "mv3", "handover", "u1", "job", job_id=job.id, type_key="a1_stock") is None
         assert first.type_key is None and first.source == "sync"  # reconciled rows are never edited
         assert await _rec(s, "mv3", "handover", "u2") is not None
         await s.rollback()
@@ -244,8 +244,8 @@ async def test_assign_assets_ledger(monkeypatch) -> None:  # type: ignore[no-unt
         assert [
             (r.asset_id, r.direction, r.type_key, r.employee_id, r.sdp_user_id, r.request_ref) for r in rows
         ] == [
-            ("as1", "handover", "onboarding", "003551", "u1", "REQ-9"),
-            ("as2", "handover", "onboarding", "003551", "u1", "REQ-9"),
+            ("as1", "handover", "a1_stock", "003551", "u1", "REQ-9"),
+            ("as2", "handover", "a1_stock", "003551", "u1", "REQ-9"),
         ]
         assert rows[0].fa_code == "FA-9" and rows[0].job_id == job.id and rows[0].source == "job"
         # retry (output kept, then output lost): still two rows

@@ -473,7 +473,7 @@ async def _record_movements(
                     source="job",
                     job_id=job.id,
                     request_ref=str(ctx.params.get("request_display_id") or job.external_ref or "") or None,
-                    type_key="onboarding"
+                    type_key="a1_stock"
                     if direction == "handover" and ctx.params.get("kind") == "onboard"
                     else None,
                 )

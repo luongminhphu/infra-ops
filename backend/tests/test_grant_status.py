@@ -21,12 +21,12 @@ def test_unclassified_handover_has_no_requirements_and_is_incomplete() -> None:
 
 
 def test_auto_via_fact_and_manual_tick() -> None:
-    reqs = requirements(P, {"direction": "handover", "type_key": "onboarding"})
-    assert [r["key"] for r in reqs][:2] == ["approval:hrd", "approval:it_manager"]
+    reqs = requirements(P, {"direction": "handover", "type_key": "a2_purchase"})
+    assert [r["key"] for r in reqs][:2] == ["approval:head_of_it", "approval:fad"]
     ev = evaluate(reqs, {}, {**FACTS, "request": True, "handover_signed": "BB-1"})
     items = _by_key(ev)
     assert items["evidence:rtr"]["via"] == "auto" and items["evidence:handover_signed"]["via"] == "auto"
-    assert items["approval:hrd"]["via"] == "none" and ev["missing"] == 3  # hrd, it_manager, asset_tag
+    assert items["approval:head_of_it"]["via"] == "none" and ev["missing"] == 3  # head_of_it, fad, stock_in
     ticks = {k: {"by": "a@x", "at": "t", "note": "n", "manual": True} for k in items}
     ev = evaluate(reqs, ticks, FACTS)  # no facts: everything done by hand
     assert ev["complete"] and _by_key(ev)["evidence:rtr"]["via"] == "manual"
@@ -34,7 +34,7 @@ def test_auto_via_fact_and_manual_tick() -> None:
 
 
 def test_orphan_check_is_ignored() -> None:
-    reqs = requirements(P, {"direction": "handover", "type_key": "replacement"})
+    reqs = requirements(P, {"direction": "handover", "type_key": "b1_adhoc_value"})
     ev = evaluate(reqs, {"evidence:gone": {"by": "x"}}, FACTS)
     assert "evidence:gone" not in _by_key(ev) and ev["missing"] == len(reqs)
 
@@ -44,3 +44,7 @@ def test_return_requires_signed_return() -> None:
     assert [(r["key"], r["auto"]) for r in reqs] == [("evidence:return_signed", "return_signed")]
     assert evaluate(reqs, {}, {**FACTS, "return_signed": "TH-1"})["complete"]
     assert not evaluate(reqs, {}, FACTS)["complete"]
+
+
+def test_type_removed_from_the_matrix_has_no_requirements() -> None:
+    assert requirements(P, {"direction": "handover", "type_key": "onboarding"}) == []

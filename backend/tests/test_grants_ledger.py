@@ -91,25 +91,31 @@ async def test_month_boundary_and_job_visibility(admin, client) -> None:  # type
 async def test_permissions(admin, client) -> None:  # type: ignore[no-untyped-def]
     rid = await _add("glx3", _at())
     await _login(admin, client, "gl-viewer@test.local", "viewer")
-    assert (await client.put(f"{G}/movements/{rid}/type", json={"type_key": "adhoc"})).status_code == 403
+    assert (
+        await client.put(f"{G}/movements/{rid}/type", json={"type_key": "b1_adhoc_value"})
+    ).status_code == 403
     assert (
         await client.put(f"{G}/movements/{rid}/checks/approval:it_manager", json={"done": True})
     ).status_code == 403
     await _login(admin, client, "gl-op@test.local", "operator")
     assert (await client.post(f"{G}/reconcile", json={"ids": [rid], "note": "x"})).status_code == 403
     assert (await client.post(f"{G}/movements/{rid}/unreconcile", json={"note": "x"})).status_code == 403
-    assert (await client.put(f"{G}/movements/{rid}/type", json={"type_key": "adhoc"})).status_code == 200
+    assert (
+        await client.put(f"{G}/movements/{rid}/type", json={"type_key": "b1_adhoc_value"})
+    ).status_code == 200
 
 
 async def test_classify_tick_reconcile_flow(admin, client) -> None:  # type: ignore[no-untyped-def]
     rid = await _add("glx4", _at(), request_ref="77")
-    r = await admin.put(f"{G}/movements/{rid}/type", json={"type_key": "onboarding"})
+    r = await admin.put(f"{G}/movements/{rid}/type", json={"type_key": "a1_stock"})
     assert r.status_code == 200 and r.json()["type_auto"] is False
     assert (await admin.put(f"{G}/movements/{rid}/type", json={"type_key": "nope"})).status_code == 400
+    # a Phase 85 key is no longer in the matrix
+    assert (await admin.put(f"{G}/movements/{rid}/type", json={"type_key": "adhoc"})).status_code == 400
     # auto item (RTR via request_ref) is already done; asset_tag is manual-only
     st = (await admin.get(f"{G}/movements", params={"month": M})).json()["items"][0]["status"]
     by = {i["key"]: i for i in st["items"]}
-    assert by["evidence:rtr"]["via"] == "auto" and by["approval:hrd"]["via"] == "none"
+    assert by["evidence:rtr"]["via"] == "auto" and by["evidence:asset_tag"]["via"] == "none"
     assert (await admin.put(f"{G}/movements/{rid}/checks/bogus:x", json={"done": True})).status_code == 400
     # manual tick of an auto item needs a note
     assert (
@@ -119,20 +125,20 @@ async def test_classify_tick_reconcile_flow(admin, client) -> None:  # type: ign
         f"{G}/movements/{rid}/checks/evidence:handover_signed", json={"done": True, "note": "ticket 5"}
     )
     assert ok.status_code == 200
-    await admin.put(f"{G}/movements/{rid}/checks/approval:hrd", json={"done": True})
-    await admin.put(f"{G}/movements/{rid}/checks/approval:hrd", json={"done": False})  # untick
+    await admin.put(f"{G}/movements/{rid}/checks/evidence:asset_tag", json={"done": True})
+    await admin.put(f"{G}/movements/{rid}/checks/evidence:asset_tag", json={"done": False})  # untick
     assert (
-        "approval:hrd"
-        not in (
-            await admin.put(f"{G}/movements/{rid}/checks/approval:it_manager", json={"done": True})
-        ).json()["checks"]
+        "evidence:asset_tag"
+        in (await admin.put(f"{G}/movements/{rid}/checks/evidence:asset_tag", json={"done": True})).json()[
+            "checks"
+        ]
     )
     assert len(await _audit("lifecycle.grant_check_set")) >= 4
     # changing type drops the checks
-    await admin.put(f"{G}/movements/{rid}/type", json={"type_key": "adhoc"})
+    await admin.put(f"{G}/movements/{rid}/type", json={"type_key": "b1_adhoc_value"})
     cl = [a for a in await _audit("lifecycle.grant_classified") if a.target_id == str(rid)][-1]
     assert cl.after["checks_removed"] == 2
-    assert set(cl.before["checks"]) == {"evidence:handover_signed", "approval:it_manager"}
+    assert set(cl.before["checks"]) == {"evidence:handover_signed", "evidence:asset_tag"}
     # reconcile: missing rows need a note
     bad = await admin.post(f"{G}/reconcile", json={"ids": [rid], "note": " "})
     assert bad.status_code == 400 and bad.json()["error"]["details"]["ids"] == [rid]
@@ -140,23 +146,29 @@ async def test_classify_tick_reconcile_flow(admin, client) -> None:  # type: ign
     assert r.json() == {"reconciled": 1, "missing_rows": 1}
     async with get_sessionmaker()() as s:
         row = await s.get(AssetMovement, rid)
-        assert row.reconciled_by == "admin@test.local" and row.reconcile_snapshot["type_key"] == "adhoc"
-    assert (await admin.put(f"{G}/movements/{rid}/type", json={"type_key": "exception"})).status_code == 409
-    c = await admin.put(f"{G}/movements/{rid}/checks/approval:it_manager", json={"done": True})
+        assert (
+            row.reconciled_by == "admin@test.local" and row.reconcile_snapshot["type_key"] == "b1_adhoc_value"
+        )
+    assert (
+        await admin.put(f"{G}/movements/{rid}/type", json={"type_key": "c1_exception_value"})
+    ).status_code == 409
+    c = await admin.put(f"{G}/movements/{rid}/checks/approval:function_head", json={"done": True})
     assert c.status_code == 409 and c.json()["error"]["code"] == "grant_reconciled"
     assert (await admin.post(f"{G}/reconcile", json={"ids": [rid], "note": "again"})).json()[
         "reconciled"
     ] == 0
     assert (await admin.post(f"{G}/movements/{rid}/unreconcile", json={"note": ""})).status_code == 422
     assert (await admin.post(f"{G}/movements/{rid}/unreconcile", json={"note": "sai"})).status_code == 200
-    assert (await admin.put(f"{G}/movements/{rid}/type", json={"type_key": "exception"})).status_code == 200
+    assert (
+        await admin.put(f"{G}/movements/{rid}/type", json={"type_key": "c1_exception_value"})
+    ).status_code == 200
     un = (await _audit("lifecycle.grant_unreconciled"))[-1]
-    assert un.before["reconcile_snapshot"]["type_key"] == "adhoc"
+    assert un.before["reconcile_snapshot"]["type_key"] == "b1_adhoc_value"
     assert (await _audit("lifecycle.grant_reconciled"))[-1].after["missing_rows"] == 1
 
 
 async def test_signed_document_makes_auto_item_done(admin) -> None:  # type: ignore[no-untyped-def]
-    rid = await _add("glx5", _at(), type_key="adhoc")
+    rid = await _add("glx5", _at(), type_key="b1_adhoc_value")
     ret = await _add("glx5", _at(11), "return")
     async with get_sessionmaker()() as s:
         for kind, number, st in (
@@ -177,13 +189,15 @@ async def test_signed_document_makes_auto_item_done(admin) -> None:  # type: ign
 
 
 async def test_export_and_next_action(admin, client) -> None:  # type: ignore[no-untyped-def]
-    await _add("glx6", _at(), type_key="adhoc")
+    await _add("glx6", _at(), type_key="b1_adhoc_value", product_type="Laptop")
     r = await admin.get(f"{G}/movements/export", params={"month": M})
     assert r.status_code == 200
     ws = load_workbook(io.BytesIO(r.content)).active
     rows = list(ws.iter_rows(values_only=True))
-    assert rows[0][0] == "Ngày" and rows[1][0] == "10/03/2031" and rows[1][2] == "Bổ sung"
-    assert rows[1][7] == "'=Bình" and str(rows[1][10]).startswith("Thiếu")
+    assert rows[0][0] == "Ngày" and rows[1][0] == "10/03/2031"
+    assert rows[1][2] == "B1 · Bổ sung thiết bị giá trị lớn"
+    assert rows[0][3:5] == ("Nhóm thiết bị", "Lệch nhóm") and rows[1][3:5] == ("Laptop", None)
+    assert rows[1][9] == "'=Bình" and str(rows[1][12]).startswith("Thiếu")
     assert (await _audit("lifecycle.grant_exported"))[-1].after == {"rows": 1}
     # next action: only for someone who may classify, only while something is unclassified
     now = datetime.now(UTC)
@@ -204,7 +218,7 @@ async def test_export_and_next_action(admin, client) -> None:  # type: ignore[no
 
 
 async def test_reconcile_many_rows_audit_and_frozen_status(admin) -> None:  # type: ignore[no-untyped-def]
-    ids = [await _add(f"glxb{i}", _at(), type_key="adhoc") for i in range(120)]
+    ids = [await _add(f"glxb{i}", _at(), type_key="b1_adhoc_value") for i in range(120)]
     r = await admin.post(f"{G}/reconcile", json={"ids": ids, "note": "bulk"})
     assert r.status_code == 200, r.text
     a = next(x for x in await _audit("lifecycle.grant_reconciled") if ids[0] in x.after["ids"])
@@ -231,9 +245,9 @@ async def test_reconcile_many_rows_audit_and_frozen_status(admin) -> None:  # ty
 async def test_old_document_is_not_reused_for_a_reissue(admin) -> None:  # type: ignore[no-untyped-def]
     from app.modules.lifecycle.grants_api import _documents
 
-    h1 = await _add("glx8", datetime(2031, 1, 10, 5, tzinfo=UTC), type_key="adhoc")
+    h1 = await _add("glx8", datetime(2031, 1, 10, 5, tzinfo=UTC), type_key="b1_adhoc_value")
     await _add("glx8", datetime(2031, 2, 10, 5, tzinfo=UTC), "return")
-    h2 = await _add("glx8", datetime(2031, 6, 10, 5, tzinfo=UTC), type_key="adhoc")
+    h2 = await _add("glx8", datetime(2031, 6, 10, 5, tzinfo=UTC), type_key="b1_adhoc_value")
     async with get_sessionmaker()() as s:
         s.add(
             Document(
@@ -258,7 +272,7 @@ async def test_frozen_document_new_rows_and_ledger_warning(admin) -> None:  # ty
             )
         )  # fmt: skip
         await s.commit()
-    first = await _add("glxw1", _at(), type_key="adhoc")
+    first = await _add("glxw1", _at(), type_key="b1_adhoc_value")
     await admin.post(f"{G}/reconcile", json={"ids": [first], "note": "ok"})
     late = await _add("glxw2", _at())
     async with get_sessionmaker()() as s:
@@ -282,3 +296,48 @@ async def test_frozen_document_new_rows_and_ledger_warning(admin) -> None:  # ty
     assert by[late]["document_number"] is None
     assert j["summary"]["new_after_reconcile"] == 1
     assert j["ledger_warning"] == "Không ghi được sổ bàn giao – xem log."
+
+
+async def test_device_group_mismatch_and_snapshot(admin) -> None:  # type: ignore[no-untyped-def]
+    ok = await _add("glxd1", _at(), type_key="b1_adhoc_value", product_type="Laptop")
+    bad = await _add("glxd2", _at(), type_key="b2_adhoc_standard", product_type="laptop")  # case folded
+    unk = await _add("glxd3", _at(), type_key="b2_adhoc_standard")  # product type unknown
+    items = {i["id"]: i for i in (await admin.get(f"{G}/movements", params={"month": M})).json()["items"]}
+    assert items[ok]["device"] == {"key": "Laptop", "name": "Laptop", "valuable": True}
+    assert items[ok]["status"]["device_mismatch"] is False and items[ok]["type_code"] == "B1"
+    assert items[bad]["status"]["device_mismatch"] is True
+    assert items[unk]["device"] is None and items[unk]["status"]["device_mismatch"] is False
+    await admin.post(f"{G}/reconcile", json={"ids": [bad], "note": "ok"})
+    async with get_sessionmaker()() as s:
+        snap = (await s.get(AssetMovement, bad)).reconcile_snapshot
+    assert (
+        snap["device"]["name"] == "Laptop" and snap["device_mismatch"] is True and snap["type_code"] == "B2"
+    )
+    j = (await admin.get(f"{G}/movements", params={"month": M})).json()["items"]
+    frozen = next(i for i in j if i["id"] == bad)
+    assert frozen["status"]["frozen"] and frozen["status"]["device_mismatch"] is True
+    assert frozen["device"]["name"] == "Laptop" and frozen["type_code"] == "B2"
+
+
+async def test_policy_devices_listed(admin) -> None:  # type: ignore[no-untyped-def]
+    j = (await admin.get(f"{G}/policy")).json()
+    assert {"label", "product_types"} <= set(j["devices"][0])
+
+
+async def test_removed_type_is_unclassified_and_unreconcile_clears_it(admin) -> None:  # type: ignore[no-untyped-def]
+    rid = await _add("glxo1", _at(), type_key="adhoc", checks={"approval:x": {"by": "a"}})
+    j = (await admin.get(f"{G}/movements", params={"month": M})).json()
+    row = next(i for i in j["items"] if i["id"] == rid)
+    assert (
+        row["status"]["complete"] is False and row["type_name"] is None and j["summary"]["unclassified"] == 1
+    )
+    assert (await admin.get(f"{G}/movements", params={"month": M, "status": "unclassified"})).json()["items"]
+    done = await _add(
+        "glxo2", _at(), type_key="exception", reconciled_by="x", reconciled_at=datetime(2031, 4, 1, tzinfo=UTC),
+        checks={"approval:y": {"by": "a"}},
+    )  # fmt: skip
+    assert (await admin.post(f"{G}/movements/{done}/unreconcile", json={"note": "sai"})).status_code == 200
+    async with get_sessionmaker()() as s:
+        r = await s.get(AssetMovement, done)
+        assert (r.type_key, r.checks, r.type_auto) == (None, {}, False)
+    assert (await _audit("lifecycle.grant_unreconciled"))[-1].before["type_key"] == "exception"
