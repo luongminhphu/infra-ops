@@ -61,6 +61,7 @@ async def test_put_roundtrip_and_audit(admin) -> None:  # type: ignore[no-untype
     j = (await admin.get(P)).json()
     assert j["is_default"] is False
     assert j["policy"]["types"][0]["name"] == "Onboarding mới"
+    assert j["updated_by"] == "admin"  # a name, never the user UUID
     assert j["policy"]["types"][0]["approvals"][-1]["key"] == "ceo"
     audit = (await admin.get("/api/core/audit", params={"action": "settings.updated"})).json()
     assert any(i["target_id"] == f"lifecycle.{grants.SETTINGS_KEY}" for i in audit["items"])

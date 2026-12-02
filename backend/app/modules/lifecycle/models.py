@@ -337,8 +337,12 @@ class AssetMovement(Base):
     __table_args__ = (
         CheckConstraint("direction in ('handover','return')", name="ck_lifecycle_asset_movement_direction"),
         CheckConstraint("source in ('job','sync')", name="ck_lifecycle_asset_movement_source"),
+        CheckConstraint(
+            "at_source in ('job','sdp_updated','detected')", name="ck_lifecycle_asset_movement_at_source"
+        ),
         Index("ix_lifecycle_asset_movement_asset", "asset_id", "created_at"),
         Index("ix_lifecycle_asset_movement_at", "at"),
+        Index("ix_lifecycle_asset_movement_job", "job_id"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -366,4 +370,6 @@ class AssetMovement(Base):
     reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reconcile_note: Mapped[str] = mapped_column(String(1000), nullable=False, default="", server_default="")
     reconcile_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

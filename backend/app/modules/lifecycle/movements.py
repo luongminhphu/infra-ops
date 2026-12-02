@@ -6,10 +6,14 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.lifecycle.models import AssetMovement
+
+
+def _cut(v: Any, n: int) -> str | None:
+    return None if v is None else str(v)[:n]
 
 
 async def record_movement(
@@ -34,32 +38,49 @@ async def record_movement(
     commit: the caller's transaction owns it, so a retried step that rolled back leaves no row and one that
     committed finds its own row and inserts nothing. Select-then-insert; the caller holds the Job row lock.
     """
+    asset_id = str(asset["id"])[:64]
+    sdp_user_id = _cut(sdp_user_id, 64)
+    # One writer per asset at a time (Job step vs sync), so select-then-insert cannot double-insert.
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"lifecycle_asset_movement:{asset_id}"}
+    )
     last = await session.scalar(
         select(AssetMovement)
-        .where(AssetMovement.asset_id == str(asset["id"]))
+        .where(AssetMovement.asset_id == asset_id)
         .order_by(AssetMovement.created_at.desc(), AssetMovement.id.desc())
         .limit(1)
     )
+    fields = {
+        "asset_name": _cut(asset.get("name"), 256),
+        "asset_tag": _cut(asset.get("tag"), 128),
+        "product_type": _cut(asset.get("product_type"), 128),
+        "fa_code": _cut(asset.get("fa_code"), 128),
+        "employee_id": _cut(employee_id, 32),
+        "person_name": _cut(person_name, 256),
+    }
+    request_ref = _cut(request_ref, 64)
     if last is not None and last.direction == direction and last.sdp_user_id == sdp_user_id:
+        if last.reconciled_at is not None:
+            return None  # a reconciled period is never edited
         if last.source == "sync" and source == "job":
             last.source, last.job_id, last.request_ref = "job", job_id, request_ref
-            if type_key and last.type_key is None and last.reconciled_at is None:
+            for k, v in fields.items():
+                if getattr(last, k) is None:
+                    setattr(last, k, v)
+            if type_key and last.type_key is None:
                 last.type_key, last.type_auto = type_key, True
             await session.flush()
             return last
-        return None
+        # A different Job issuing the asset again is a real new grant; anything else is the same event.
+        if not (source == "job" and last.source == "job" and last.job_id != job_id):
+            return None
     row = AssetMovement(
         at=at,
         at_source=at_source,
         direction=direction,
-        asset_id=str(asset["id"]),
-        asset_name=asset.get("name"),
-        asset_tag=asset.get("tag"),
-        product_type=asset.get("product_type"),
-        fa_code=asset.get("fa_code"),
+        asset_id=asset_id,
+        **fields,
         sdp_user_id=sdp_user_id,
-        employee_id=employee_id,
-        person_name=person_name,
         source=source,
         job_id=job_id,
         sync_run_id=sync_run_id,

@@ -44,14 +44,18 @@ def upgrade() -> None:
         sa.Column("reconciled_at", sa.DateTime(timezone=True)),
         sa.Column("reconcile_note", sa.String(1000), nullable=False, server_default=""),
         sa.Column("reconcile_snapshot", postgresql.JSONB()),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now()),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
         sa.CheckConstraint(
             "direction in ('handover','return')", name="ck_lifecycle_asset_movement_direction"
         ),
         sa.CheckConstraint("source in ('job','sync')", name="ck_lifecycle_asset_movement_source"),
+        sa.CheckConstraint(
+            "at_source in ('job','sdp_updated','detected')", name="ck_lifecycle_asset_movement_at_source"
+        ),
     )
     op.create_index("ix_lifecycle_asset_movement_asset", T, ["asset_id", "created_at"])
     op.create_index("ix_lifecycle_asset_movement_at", T, ["at"])
+    op.create_index("ix_lifecycle_asset_movement_job", T, ["job_id"])
 
 
 def downgrade() -> None:

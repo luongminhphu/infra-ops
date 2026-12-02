@@ -95,9 +95,86 @@ async def test_record_movement_rules() -> None:
         first = await _rec(s, "mv3", "handover", "u1")
         assert first is not None
         first.type_key, first.reconciled_at = None, NOW
-        up = await _rec(s, "mv3", "handover", "u1", "job", job_id=job.id, type_key="onboarding")
-        assert up is first and up.type_key is None and up.source == "job"
+        assert await _rec(s, "mv3", "handover", "u1", "job", job_id=job.id, type_key="onboarding") is None
+        assert first.type_key is None and first.source == "sync"  # reconciled rows are never edited
         assert await _rec(s, "mv3", "handover", "u2") is not None
+        await s.rollback()
+
+
+async def test_record_movement_upgrade_fills_gaps_and_reissue_by_other_job() -> None:
+    async with get_sessionmaker()() as s:
+        j1, j2 = await _job(s), await _job(s)
+        row = await record_movement(
+            s,
+            direction="handover",
+            asset={"id": "mv4"},
+            sdp_user_id="u1",
+            employee_id=None,
+            person_name=None,
+            at=NOW,
+            at_source="detected",
+            source="sync",
+        )
+        assert row is not None and row.employee_id is None and row.asset_tag is None
+        up = await _rec(s, "mv4", "handover", "u1", "job", job_id=j1.id)
+        assert up is row and (up.employee_id, up.person_name, up.asset_tag, up.product_type) == (
+            "003551",
+            "Bình",
+            "Tmv4",
+            "Laptop",
+        )
+        assert await _rec(s, "mv4", "handover", "u1", "job", job_id=j1.id) is None  # same Job: same event
+        assert await _rec(s, "mv4", "handover", "u1", "sync") is None
+        assert await _rec(s, "mv4", "handover", "u1", "job", job_id=j2.id) is not None  # another Job reissued
+        assert len(await _rows(s, "mv4")) == 2
+        await s.rollback()
+
+
+async def test_record_movement_truncates_long_strings() -> None:
+    async with get_sessionmaker()() as s:
+        row = await record_movement(
+            s,
+            direction="return",
+            asset={"id": "mv5", "name": "n" * 400, "tag": "t" * 300, "product_type": "p" * 300},
+            sdp_user_id="u" * 100,
+            employee_id="9" * 50,
+            person_name="x" * 400,
+            at=NOW,
+            at_source="detected",
+            source="sync",
+            request_ref="r" * 100,
+        )
+        assert row is not None
+        assert (len(row.asset_name or ""), len(row.asset_tag or ""), len(row.sdp_user_id or "")) == (
+            256,
+            128,
+            64,
+        )
+        assert (len(row.employee_id or ""), len(row.person_name or ""), len(row.request_ref or "")) == (
+            32,
+            256,
+            64,
+        )
+        await s.rollback()
+
+
+async def test_ledger_failure_does_not_fail_the_step(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    async def boom(*a: object, **k: object) -> None:
+        raise ValueError("secret-ish detail")
+
+    monkeypatch.setattr(workflows, "record_movement", boom)
+    _patch(monkeypatch, _Sdp({"bm1": _raw("bm1", "In Store")}))
+    async with get_sessionmaker()() as s:
+        job = await _job(s, dry_run=False)
+        job.params = {"kind": "onboard", "sdp_user_id": "u1", "assets": [_asset("bm1")]}
+        ctx = SimpleNamespace(
+            session=s,
+            job=job,
+            params=job.params,
+            outputs={},
+            step=SimpleNamespace(output=None, before_state=None),
+        )
+        assert (await workflows.assign_assets(ctx)).status == "done"  # type: ignore[arg-type]
         await s.rollback()
 
 
@@ -217,4 +294,29 @@ async def test_return_assets_ledger(monkeypatch) -> None:  # type: ignore[no-unt
         assert [(r.asset_id, r.direction, r.sdp_user_id, r.type_key) for r in got] == [
             ("rt1", "return", "u1", None)
         ]
+        await s.rollback()
+
+
+async def test_preassigned_asset_uses_sdp_updated_time(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    sdp = _Sdp(
+        {
+            "q1": _raw("q1", "In Use", "u1", last_updated_time={"value": "1700000000000"}),
+            "q2": _raw("q2", "In Store"),
+        }
+    )
+    _patch(monkeypatch, sdp)
+    async with get_sessionmaker()() as s:
+        job = await _job(s, dry_run=False)
+        job.params = {"kind": "onboard", "sdp_user_id": "u1", "assets": [_asset("q1"), _asset("q2")]}
+        ctx = SimpleNamespace(
+            session=s,
+            job=job,
+            params=job.params,
+            outputs={},
+            step=SimpleNamespace(output=None, before_state=None),
+        )
+        assert (await workflows.assign_assets(ctx)).status == "done"  # type: ignore[arg-type]
+        q1, q2 = await _rows(s, "q")
+        assert (q1.at_source, q1.at.year, q1.at.month) == ("sdp_updated", 2023, 11)
+        assert q2.at_source == "job"
         await s.rollback()

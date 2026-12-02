@@ -446,25 +446,39 @@ async def _record_movements(
     if job is None or job.dry_run or dryrun.active() is not None or ctx.session is None:
         return
     name = _emp(ctx).get("full_name") or ctx.params.get("sdp_user_name")
+    now = datetime.now(UTC)
     for a, uid, cur in rows:
         udf = (cur or {}).get("udf") or {}
         fa = udf.get(s.asset_fa_code_field) if s.asset_fa_code_field else None
-        await record_movement(
-            ctx.session,
-            direction=direction,
-            asset={**a, "fa_code": str(fa) if fa not in (None, "") else None},
-            sdp_user_id=uid,
-            employee_id=job.subject_key,
-            person_name=name,
-            at=datetime.now(UTC),
-            at_source="job",
-            source="job",
-            job_id=job.id,
-            request_ref=str(ctx.params.get("request_display_id") or job.external_ref or "") or None,
-            type_key="onboarding"
-            if direction == "handover" and ctx.params.get("kind") == "onboard"
-            else None,
-        )
+        at, at_source = now, "job"
+        if a.get("note") == "đã gán sẵn":  # not assigned by this step: SDP's own change time, when it has one
+            try:
+                parsed = datetime.fromisoformat(cur["updated_at"]) if (cur or {}).get("updated_at") else None
+            except ValueError:
+                parsed = None
+            if parsed is not None and parsed <= now:
+                at, at_source = parsed, "sdp_updated"
+        try:
+            # Savepoint: a ledger failure must never fail or poison the step that really wrote to SDP.
+            async with ctx.session.begin_nested():
+                await record_movement(
+                    ctx.session,
+                    direction=direction,
+                    asset={**a, "fa_code": str(fa) if fa not in (None, "") else None},
+                    sdp_user_id=uid,
+                    employee_id=job.subject_key,
+                    person_name=name,
+                    at=at,
+                    at_source=at_source,
+                    source="job",
+                    job_id=job.id,
+                    request_ref=str(ctx.params.get("request_display_id") or job.external_ref or "") or None,
+                    type_key="onboarding"
+                    if direction == "handover" and ctx.params.get("kind") == "onboard"
+                    else None,
+                )
+        except Exception as exc:
+            log.warning("handover ledger write failed for asset %s: %s", a.get("id"), type(exc).__name__)
 
 
 # ------------------------------------------------------------------ onboard
