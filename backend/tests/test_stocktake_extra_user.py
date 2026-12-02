@@ -73,7 +73,11 @@ async def test_extra_stores_the_looked_up_user_and_search_hides_email(admin, cli
     async with get_sessionmaker()() as s:
         log = await s.scalar(
             select(AuditLog).where(
-                AuditLog.action == "lifecycle.stocktake_extra_added", AuditLog.target_id == sid
+                AuditLog.action == "lifecycle.stocktake_extra_added",
+                AuditLog.target_id == sid,
+                AuditLog.target_label.endswith(
+                    "Laptop lạ"
+                ),  # several extras: pick this one, not the first row
             )
         )
     assert log.after["employee_id"] == "003551" and log.after["user_name"] == "Nguyễn Văn An"
