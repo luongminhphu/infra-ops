@@ -2146,3 +2146,48 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
   - Mã mục đã xoá có thể được dùng lại khi thêm mục cùng tên.
   - Snapshot của lần đồng bộ làm mốc được giữ đủ mọi hệ thống.
   - Ngưỡng 20 / 30% và giờ cập nhật SDP khi đổi người dùng mới chỉ thử với dữ liệu giả, chưa thử với SDP thật.
+
+## 86. Ma trận cấp phát tài sản theo tình huống A–B–C, cấu hình được (02/12/2026)
+
+- **Thay 6 loại của §85** bằng ma trận theo yêu cầu người dùng. Bỏ Điều chuyển, Thay thế…; dòng sổ của các trường hợp đó IT phân loại vào tình huống phù hợp, hoặc thêm tình huống mới.
+- **Danh mục thiết bị:** đồng bộ hợp nhất với các cột của **Ma trận cấp phát thiết bị** (Cấu hình module), không có danh sách riêng. Ma trận mẫu có 9 cột, gồm cả Headset. Ma trận cấp phát chỉ đánh dấu cột nào là "giá trị lớn" (mặc định PC, Laptop), còn lại là "thông thường". "Trong chuẩn / ngoài chuẩn" tham chiếu tiêu chuẩn cấp bậc của ma trận đó. Đổi tên cột ở Cấu hình module thì trang cảnh báo nhãn giá trị lớn không còn khớp.
+- **Tình huống mặc định:**
+
+  | Mã | Tình huống | Điều kiện | Phê duyệt |
+  |---|---|---|---|
+  | A1 | Onboard, còn tồn kho | | Không cần phê duyệt mua sắm |
+  | A2 | Onboard, hết kho | | Head of IT |
+  | B1 | Adhoc trong chuẩn | Thiết bị giá trị lớn | Function Head → Head of IT |
+  | B2 | Adhoc trong chuẩn | Nhóm thông thường | Line Manager hoặc Function Head → Head of IT |
+  | C1 | Exception ngoài chuẩn | Thiết bị giá trị lớn | MD → Head of IT |
+  | C2 | Exception ngoài chuẩn | Nhóm thông thường | Function Head → Head of IT |
+  | C3 | Tận dụng laptop cũ | User chưa đạt chuẩn laptop | Head of IT xác nhận (giả định đã được người dùng duyệt) |
+
+  - **Tối đa 2 cấp duyệt** mỗi tình huống (chặn ở API và màn Sửa ma trận). FAD không phải cấp duyệt: "FAD rà soát ngân sách, xác nhận thanh toán" là một bước quy trình của A2, B và C.
+  - A2 cụ thể: IT Helpdesk đăng ký PO, gom PO tổng trình Head of IT duyệt, FAD rà soát ngân sách / xác nhận thanh toán, nhận hàng NCC, nhập kho SDP, cấp phát, ký biên bản.
+  - B và C: nếu người yêu cầu là Function Head hoặc MD thì tự phê duyệt; IT xác nhận mục duyệt kèm ghi chú (app không biết chức danh người yêu cầu).
+  - C3: laptop cũ không còn đạt chuẩn Man trở lên, không nâng cấp cấu hình.
+- **Cấu hình được theo thực tế vận hành** (setting `grant_policy`, quyền `lifecycle.grant.manage`):
+  - Ngữ cảnh A/B/C, câu hỏi điều kiện ("Có/Không"; câu "thiết bị giá trị lớn" tự trả lời theo loại thiết bị) và tình huống (mã hiển thị, ngữ cảnh, điều kiện, phê duyệt theo thứ tự, ghi chú tự phê duyệt, các bước quy trình, bằng chứng, nguồn, sổ TSCĐ…).
+  - Một yêu cầu thuộc tình huống **đầu tiên** khớp mọi điều kiện (thứ tự trong danh sách); tình huống không có điều kiện chỉ gán tay.
+  - Editor cảnh báo tình huống bị che (một tình huống đứng trước luôn khớp trước), chặn mã trùng, hỏi lại khi xoá tình huống đã lưu. Sau khi lưu, app báo số dòng chưa đối soát đang dùng tình huống vừa xoá.
+  - Tình huống `a1_stock` là tình huống Job onboard tự gán; xoá nó thì dòng do Job ghi thành chưa phân loại. A2 nhận hàng làm hàng In Store trên SDP; app chỉ thấy hàng In Store, nên IT đổi A1 → A2 khi máy vừa mua.
+- **Trang Ma trận cấp phát tài sản:**
+  - Danh mục thiết bị.
+  - **Sơ đồ phân loại đồ hoạ** dựng từ dữ liệu: mỗi ngữ cảnh A/B/C là một làn (thẻ đầu làn ghi khi nào áp dụng; điều kiện chung của làn không lặp lại), trong làn chỉ còn câu hỏi phân biệt tình huống (đánh số ①②) và thẻ tình huống cùng một hàng đáy. Rê chuột / focus một làn làm nổi làn đó và mờ các làn khác; làn của tình huống đang chọn luôn nổi (tắt chuyển động khi hệ điều hành bật giảm chuyển động). Bấm thẻ để xem quy trình dạng bước, phê duyệt, bằng chứng.
+  - Phân loại nhanh hỏi tuần tự. Câu giá trị lớn chọn được thiết bị để tự trả lời.
+- **Đối soát:**
+  - Loại chọn theo nhóm A/B/C.
+  - Mỗi dòng hiện nhóm thiết bị: Giá trị lớn / Thông thường / Chưa xác định nhóm, khi loại SDP không khớp cột nào; app không tự coi là thông thường.
+  - Cờ "Lệch nhóm thiết bị" khi tình huống trái với thiết bị (không chặn).
+  - Ảnh chụp đối soát lưu thêm mã tình huống, nhóm thiết bị và cờ lệch.
+  - Khoá tình huống không còn trong ma trận không bao giờ tính "đủ": phải phân loại lại; khi đối soát / bỏ đối soát thì về chưa phân loại.
+- **Chuyển đổi dữ liệu** (migration lifecycle 0014):
+  - Dòng chưa đối soát: Onboarding → A1 (giữ xác nhận). Các loại cũ khác → chưa phân loại, xoá xác nhận.
+  - Dòng đã đối soát giữ khoá cũ và ảnh chụp. Bỏ đối soát dòng Onboarding cũ thì sang A1, giữ xác nhận.
+  - Downgrade map ngược (A → Onboarding, B → Bổ sung, C1/C2 → Ngoại lệ, C3 → Tận dụng) và không khôi phục xác nhận đã xoá.
+  - Ma trận §85 đã chỉnh tay được thay bằng mặc định mới.
+- **Giới hạn:**
+  - Chưa tự nhận A2 từ luồng nhận hàng.
+  - "Trong chuẩn" do IT trả lời; app chưa tự tính từ số thiết bị đang giữ.
+  - Chưa thử với SDP thật.

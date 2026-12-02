@@ -14,8 +14,8 @@ import { Dialog } from "@/core/ui/dialog";
 import { EmptyState, ErrorState, LoadingRows, Mono, Panel } from "@/core/ui/feedback";
 import { Field, Input, Select, Textarea } from "@/core/ui/field";
 import { StatusBadge } from "@/core/ui/status";
-import { API, type GrantType, type TypeKey } from "./grantsShared";
-import { TypeBadge } from "./GrantsMatrix";
+import { API, GONE_LABEL, NEUTRAL_TONE, toneOf, type GrantPolicy } from "./grantsShared";
+import { DeviceTag, TypeBadge } from "./GrantsMatrix";
 
 interface Item {
   key: string;
@@ -35,10 +35,12 @@ interface Movement {
   person_name: string | null;
   source: "job" | "sync";
   request_ref: string | null;
-  type_key: TypeKey | null;
+  type_key: string | null;
   type_name: string | null;
+  type_code: string | null;
+  device: { key: string; name: string; valuable: boolean } | null;
   type_auto: boolean;
-  status: { items: Item[]; complete: boolean; missing: number; frozen: boolean };
+  status: { items: Item[]; complete: boolean; missing: number; frozen: boolean; device_mismatch?: boolean };
   reconciled_by: string | null;
   reconciled_at: string | null;
   reconcile_note: string | null;
@@ -67,7 +69,7 @@ function months(): string[] {
 }
 const monthLabel = (m: string) => `${m.slice(5)}/${m.slice(0, 4)}`;
 
-export function GrantsReconcile({ types }: { types: GrantType[] }) {
+export function GrantsReconcile({ policy }: { policy: GrantPolicy }) {
   const { can } = useAuth();
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
@@ -84,7 +86,7 @@ export function GrantsReconcile({ types }: { types: GrantType[] }) {
     }, { replace: true });
   const canClassify = can("lifecycle.grant.classify");
   const canReconcile = can("lifecycle.grant.reconcile");
-  const typeName = new Map(types.map((t) => [t.key, t]));
+  const typeByKey = new Map(policy.types.map((t) => [t.key, t]));
 
   const qs = `month=${month}&status=${status}${direction ? `&direction=${direction}` : ""}`;
   const key = ["lifecycle", "grants", "movements", qs];
@@ -256,7 +258,7 @@ export function GrantsReconcile({ types }: { types: GrantType[] }) {
                   </thead>
                   <tbody>
                     {rows.map((r) => {
-                      const t = r.type_key ? typeName.get(r.type_key) : undefined;
+                      const t = r.type_key ? typeByKey.get(r.type_key) : undefined;
                       const total = r.status.items.length;
                       const ok = r.status.items.filter((i) => i.done).length;
                       const label = r.asset.name ?? r.asset.tag ?? r.asset.id;
@@ -286,6 +288,12 @@ export function GrantsReconcile({ types }: { types: GrantType[] }) {
                               {r.asset.tag && <Mono>{r.asset.tag}</Mono>}
                               {r.asset.fa_code && <> · <Mono>{r.asset.fa_code}</Mono></>}
                             </span>
+                            {r.direction === "handover" && (
+                              <span className="mt-0.5 block">
+                                <DeviceTag valuable={r.device ? r.device.valuable : null} />
+                                {r.device && <span className="ml-1 text-xs text-muted">{r.device.name}</span>}
+                              </span>
+                            )}
                           </td>
                           <td className="p-2.5">
                             {r.source === "job" ? (
@@ -301,19 +309,38 @@ export function GrantsReconcile({ types }: { types: GrantType[] }) {
                             ) : canClassify && !r.reconciled_at ? (
                               <Select
                                 aria-label={`Loại cấp phát: ${label}`}
-                                className="w-36"
-                                value={r.type_key ?? ""}
+                                className="w-52"
+                                value={t ? r.type_key! : ""}
                                 onChange={(e) => changeType(r, e.target.value || null)}
                               >
-                                <option value="">Chưa phân loại</option>
-                                {types.map((x) => <option key={x.key} value={x.key}>{x.name}</option>)}
+                                <option value="">{r.type_key && !t ? GONE_LABEL : "Chưa phân loại"}</option>
+                                {policy.contexts.map((c) => (
+                                  <optgroup key={c.key} label={c.name}>
+                                    {policy.types.filter((x) => x.context === c.key).map((x) => <option key={x.key} value={x.key}>{x.code} · {x.name}</option>)}
+                                  </optgroup>
+                                ))}
                               </Select>
-                            ) : r.status.frozen ? (
-                              r.type_name ? <span className="font-medium">{r.type_name}</span> : <StatusBadge status="warning" label="Chưa phân loại" />
-                            ) : t ? (
-                              <TypeBadge t={t} />
                             ) : (
-                              <StatusBadge status="warning" label="Chưa phân loại" />
+                              <>
+                                {r.status.frozen ? (
+                                  r.type_name ? (
+                                    <TypeBadge code={r.type_code} name={r.type_name} tone={toneOf(policy.contexts, t?.context)} />
+                                  ) : (
+                                    <StatusBadge status="warning" label="Chưa phân loại" />
+                                  )
+                                ) : t ? (
+                                  <TypeBadge code={t.code} name={t.name} tone={toneOf(policy.contexts, t.context)} />
+                                ) : r.type_key ? (
+                                  <TypeBadge name={GONE_LABEL} tone={NEUTRAL_TONE} />
+                                ) : (
+                                  <StatusBadge status="warning" label="Chưa phân loại" />
+                                )}
+                              </>
+                            )}
+                            {r.status.device_mismatch && (
+                              <span className="mt-1 block">
+                                <StatusBadge status="mismatch" label="Lệch nhóm thiết bị" />
+                              </span>
                             )}
                           </td>
                           <td className="p-2.5">
