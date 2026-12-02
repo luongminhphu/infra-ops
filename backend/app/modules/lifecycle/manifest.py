@@ -30,6 +30,8 @@ from app.modules.lifecycle.attendance_api import router as attendance_router
 from app.modules.lifecycle.documents import HANDOVER, RETURN
 from app.modules.lifecycle.documents_api import router as documents_router
 from app.modules.lifecycle.facts import FACTS
+from app.modules.lifecycle.grants_api import next_action as grants_action
+from app.modules.lifecycle.grants_api import router as grants_router
 from app.modules.lifecycle.inventory_api import router as inventory_router
 from app.modules.lifecycle.jobs_api import router as jobs_router
 from app.modules.lifecycle.offboard_review import next_action as offboard_review_action
@@ -184,6 +186,18 @@ manifest = ModuleManifest(
             "Xem/nhập số liệu tài chính kiểm kê (nguyên giá, giá trị còn lại)",
             ("manager", "supervisor"),
         ),
+        Permission(
+            "lifecycle.grant.view",
+            "Xem ma trận loại cấp phát và đối soát cấp phát",
+            ("manager", "supervisor", "operator", "viewer"),
+        ),
+        Permission("lifecycle.grant.manage", "Sửa ma trận loại cấp phát", ("manager",)),
+        Permission(
+            "lifecycle.grant.classify",
+            "Phân loại lần cấp phát, xác nhận phê duyệt / bằng chứng",
+            ("manager", "supervisor", "operator"),
+        ),
+        Permission("lifecycle.grant.reconcile", "Đánh dấu đã đối soát cấp phát (Finance)", ("manager",)),
         # Administrator has every permission; only Managers among the other roles may dispose.
         Permission(
             "lifecycle.stock.dispose", "Thanh lý tài sản (trạng thái Disposed) trên SDP", ("manager",)
@@ -199,6 +213,7 @@ manifest = ModuleManifest(
         offboard_review_router,
         stocktake_router,
         sdp_ids_router,
+        grants_router,
     ],
     workflows=[
         ONBOARD,
@@ -218,6 +233,9 @@ manifest = ModuleManifest(
             "Đối soát theo Mã NV", "/lifecycle/reconciliation", "git-compare-arrows", RECON_VIEW, NAV_WORK
         ),
         NavItem("Kho thiết bị", "/lifecycle/stock", "package", "lifecycle.job.view", NAV_ASSETS),
+        NavItem(
+            "Ma trận loại cấp phát", "/lifecycle/grants", "layout-grid", "lifecycle.grant.view", NAV_ASSETS
+        ),
         NavItem("Biên bản", "/lifecycle/documents", "file-text", "lifecycle.documents.view", NAV_ASSETS),
         NavItem(
             "Báo cáo chấm công", "/lifecycle/attendance", "clock", "lifecycle.attendance.export", NAV_REVIEWS
@@ -273,6 +291,7 @@ manifest = ModuleManifest(
             "lifecycle.offboard_review", "lifecycle.offboard_review.export", offboard_review_action
         ),
         NextActionSource("lifecycle.stocktake", "lifecycle.stocktake.count", stocktake_action),
+        NextActionSource("lifecycle.grants", "lifecycle.grant.classify", grants_action),
         NextActionSource(
             "lifecycle.attendance_drafts", "lifecycle.attendance.send", attendance_drafts.next_action
         ),

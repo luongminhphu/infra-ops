@@ -8,6 +8,7 @@ import { DocumentsPage } from "./pages/DocumentsPage";
 import { DryRunsPage } from "./pages/DryRunsPage";
 import { DryRunReportPage } from "./pages/DryRunReportPage";
 import { FlowsPage } from "./pages/FlowsPage";
+import { GrantsPage } from "./pages/GrantsPage";
 import { StockPage } from "./pages/StockPage";
 import { JobPage } from "./pages/JobPage";
 import { JobsPage } from "./pages/JobsPage";
@@ -34,6 +35,7 @@ export const lifecycleModule: FrontendModule = {
     { path: "lifecycle/inventory", element: <Navigate to="/lifecycle/stock?tab=onboard" replace /> },
     { path: "lifecycle/stock", element: <RequirePermission permission="lifecycle.job.view"><StockPage /></RequirePermission> },
     { path: "lifecycle/jobs/:id", element: <RequirePermission permission="lifecycle.job.view"><JobPage /></RequirePermission> },
+    { path: "lifecycle/grants", element: <RequirePermission permission="lifecycle.grant.view"><GrantsPage /></RequirePermission> },
     { path: "lifecycle/reconciliation", element: <RequirePermission permission="lifecycle.reconciliation.view"><ReconciliationPage /></RequirePermission> },
     { path: "lifecycle/sdp-missing-ids", element: <Navigate to="/lifecycle/reconciliation?tab=sdp-missing-ids" replace /> },
     { path: "lifecycle/requests", element: <RequirePermission permission="lifecycle.reconciliation.view"><RequestsPage /></RequirePermission> },

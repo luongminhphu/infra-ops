@@ -19,7 +19,7 @@ from app.core.audit.service import Actor
 from app.core.db import get_sessionmaker
 from app.core.workflow.engine import pump, today_vn
 from app.core.workflow.models import Job
-from app.modules.lifecycle.models import LifecycleRequest
+from app.modules.lifecycle.models import AssetMovement, LifecycleRequest
 
 SDP = "https://sdp-wf.test.local"
 BS = "https://bs-wf.test.local"
@@ -425,6 +425,14 @@ async def test_onboard_end_to_end(admin, systems) -> None:  # type: ignore[no-un
     assert before["5001"]["state"] == "In Store" and before["5003"]["state"] == "In Store"
     assert systems.assets["5003"]["state"]["name"] == "In Use"
     assert j["status"] == "waiting" and j["current_step"] == "biostar_enroll"
+    async with (
+        get_sessionmaker()() as s
+    ):  # the handover ledger got one row per assigned asset (via the engine)
+        led = (await s.scalars(select(AssetMovement).where(AssetMovement.job_id == uuid.UUID(j["id"])))).all()
+    assert sorted((r.asset_id, r.direction, r.type_key, r.source) for r in led) == [
+        ("5001", "handover", "onboarding", "job"),
+        ("5003", "handover", "onboarding", "job"),
+    ]
 
     # Manual step verifies BioStar: no credential yet → refused, then enrolled → accepted
     refused = await admin.post(f"/api/core/jobs/{j['id']}/steps/biostar_enroll/complete", json={"data": {}})

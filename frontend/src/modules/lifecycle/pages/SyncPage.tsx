@@ -118,7 +118,7 @@ export function SyncPage() {
                       {/* One line per failed source; the full message (often long) on demand. */}
                       {Object.entries(r.errors ?? {}).map(([k, v]) => (
                         <details key={k}>
-                          <summary className="inline-flex min-h-6 cursor-pointer items-center py-0.5 text-failed"><span className="font-medium">{SOURCE_LABEL[k] ?? k}</span>: không đọc được</summary>
+                          <summary className="inline-flex min-h-6 cursor-pointer items-center py-0.5 text-failed"><span className="font-medium">{k === "movements" ? "Sổ bàn giao" : (SOURCE_LABEL[k] ?? k)}</span>: {k === "movements" ? "lỗi ghi sổ" : "không đọc được"}</summary>
                           <p className="mt-1 break-words text-ink">{v}</p>
                         </details>
                       ))}

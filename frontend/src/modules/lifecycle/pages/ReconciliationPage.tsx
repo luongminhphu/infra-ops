@@ -55,7 +55,7 @@ function PanelSheet({ children, onClose }: { children: React.ReactNode; onClose:
 
 function SyncBanner({ data }: { data: ReconResponse }) {
   const run = data.run!;
-  const failed = Object.keys(run.errors ?? {});
+  const failed = Object.keys(run.errors ?? {}).filter((k) => k !== "movements"); // ledger errors are not a source read
   return (
     <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted">
       <span>

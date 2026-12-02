@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -323,3 +324,52 @@ class AttendanceDraft(UUIDPk, Base):
     sent_by: Mapped[str | None] = mapped_column(String(320))
     sent_via: Mapped[str | None] = mapped_column(String(8))  # smtp | eml | manual
     rejected: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+
+
+class AssetMovement(Base):
+    """Handover ledger: one row per asset going to / coming back from a person (Phase 85).
+
+    Written by the Job asset steps (source "job") and by the SDP sync when the user of an asset changes outside a
+    Job (source "sync"); `record_movement` keeps the two from double-counting.
+    """
+
+    __tablename__ = "lifecycle_asset_movement"
+    __table_args__ = (
+        CheckConstraint("direction in ('handover','return')", name="ck_lifecycle_asset_movement_direction"),
+        CheckConstraint("source in ('job','sync')", name="ck_lifecycle_asset_movement_source"),
+        CheckConstraint(
+            "at_source in ('job','sdp_updated','detected')", name="ck_lifecycle_asset_movement_at_source"
+        ),
+        Index("ix_lifecycle_asset_movement_asset", "asset_id", "created_at"),
+        Index("ix_lifecycle_asset_movement_at", "at"),
+        Index("ix_lifecycle_asset_movement_job", "job_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    at_source: Mapped[str] = mapped_column(String(16), nullable=False)  # job | sdp_updated | detected
+    direction: Mapped[str] = mapped_column(String(8), nullable=False)  # handover | return
+    asset_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    asset_name: Mapped[str | None] = mapped_column(String(256))
+    asset_tag: Mapped[str | None] = mapped_column(String(128))
+    product_type: Mapped[str | None] = mapped_column(String(128))
+    fa_code: Mapped[str | None] = mapped_column(String(128))
+    sdp_user_id: Mapped[str | None] = mapped_column(String(64))
+    employee_id: Mapped[str | None] = mapped_column(String(32))
+    person_name: Mapped[str | None] = mapped_column(String(256))
+    source: Mapped[str] = mapped_column(String(8), nullable=False)  # job | sync
+    job_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("core_job.id", ondelete="SET NULL")
+    )
+    sync_run_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    request_ref: Mapped[str | None] = mapped_column(String(64))
+    type_key: Mapped[str | None] = mapped_column(String(32))
+    type_auto: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    checks: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict, server_default="{}")
+    reconciled_by: Mapped[str | None] = mapped_column(String(320))
+    reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reconcile_note: Mapped[str] = mapped_column(String(1000), nullable=False, default="", server_default="")
+    reconcile_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

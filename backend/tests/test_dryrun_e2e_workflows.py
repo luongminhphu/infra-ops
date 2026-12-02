@@ -29,7 +29,7 @@ from app.core.documents.models import Document
 from app.core.timeutil import today_vn
 from app.core.workflow import engine
 from app.core.workflow.models import Job, JobEvent
-from app.modules.lifecycle.models import LifecycleRequest
+from app.modules.lifecycle.models import AssetMovement, LifecycleRequest
 from app.modules.lifecycle.settings import AllocationMatrix, MatrixLevel, OuRule
 from tests.test_dryrun_api import SUP, URL, _put_settings, env  # noqa: F401  (fixture)
 from tests.test_dryrun_e2e_title_change import tidy  # noqa: F401  (fixture)
@@ -247,6 +247,7 @@ async def world(env, admin, client, respx_mock, systems, fake_ps, monkeypatch): 
                 (await s.scalars(select(Job.id))).all()
             ),  # the dry-run filter hides dry Jobs: only real ones
             docs=await s.scalar(select(func.count()).select_from(Document)),
+            movements=await s.scalar(select(func.count()).select_from(AssetMovement)),
         )
     return SimpleNamespace(sup=sup, admin=admin, entra=entra, ldap=Ldap, ps=FakePS, sdp=systems, http=respx_mock, before=before)  # fmt: skip
 
@@ -335,6 +336,9 @@ async def assert_nothing_real(w, jid: str) -> None:  # type: ignore[no-untyped-d
     async with get_sessionmaker()() as s:
         assert set((await s.scalars(select(Job.id))).all()) == w.before.jobs  # no real Job appeared
         assert await s.scalar(select(func.count()).select_from(Document)) == w.before.docs  # no Document
+        assert (
+            await s.scalar(select(func.count()).select_from(AssetMovement)) == w.before.movements
+        )  # no ledger
         others = (await s.scalars(select(Job.id).where(Job.dry_run.is_(True), Job.id != jid).execution_options(include_dry_run=True))).all()  # fmt: skip
         assert others == []  # no dry-run child Job either
         msgs = list(await s.scalars(select(JobEvent.message).where(JobEvent.job_id == jid)))

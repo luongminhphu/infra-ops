@@ -10,7 +10,7 @@ import asyncio
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import Select, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit.service import Actor, record
@@ -24,7 +24,16 @@ from app.core.logging import get_logger
 from app.core.scheduler.service import get_task
 from app.core.timeutil import today_vn
 from app.modules.lifecycle import normalize
-from app.modules.lifecycle.models import AssetReturn, IssueAck, LifecycleRequest, ReconRow, Snapshot, SyncRun
+from app.modules.lifecycle.models import (
+    AssetMovement,
+    AssetReturn,
+    IssueAck,
+    LifecycleRequest,
+    ReconRow,
+    Snapshot,
+    SyncRun,
+)
+from app.modules.lifecycle.movements import diff_holders, record_movement
 from app.modules.lifecycle.parsing import parse_rtr_description
 from app.modules.lifecycle.queries import latest_run
 from app.modules.lifecycle.reconcile import reconcile
@@ -206,6 +215,100 @@ async def track_returns(
         if a.get("state") == settings.asset_state_in_store and before.get("user_id") and aid not in marks:
             session.add(AssetReturn(asset_id=aid, from_user=before.get("user_name"), source="sync"))
             added += 1
+    return added
+
+
+def _asset_runs() -> Select[Any]:
+    return (
+        select(Snapshot.run_id, SyncRun.started_at)
+        .join(SyncRun, SyncRun.id == Snapshot.run_id)
+        .where(
+            Snapshot.system == "sdp_asset",
+            SyncRun.finished_at.is_not(None),
+            SyncRun.status.in_(["success", "partial"]),
+        )
+        .order_by(SyncRun.started_at.desc())
+        .limit(1)
+    )
+
+
+async def baseline_assets(session: AsyncSession) -> tuple[dict[str, dict[str, Any]], datetime | None]:
+    """Asset snapshots + start time of the baseline run: the newest data run with asset snapshots whose ledger
+    step finished (`stats.movements` set); before any such run exists, the newest run with asset snapshots."""
+    found = (await session.execute(_asset_runs().where(SyncRun.stats.has_key("movements")))).first() or (
+        await session.execute(_asset_runs())
+    ).first()
+    if found is None:
+        return {}, None
+    rows = await session.scalars(
+        select(Snapshot).where(Snapshot.run_id == found.run_id, Snapshot.system == "sdp_asset")
+    )
+    return {s.external_id: s.data for s in rows.all()}, found.started_at
+
+
+class LedgerTooManyChanges(Exception):
+    """Mass holder change in one run (SDP data fault?): the ledger is skipped and retried against the old baseline."""
+
+
+async def record_sync_movements(
+    session: AsyncSession,
+    run: SyncRun,
+    assets: list[dict[str, Any]],
+    sdp_users: list[dict[str, Any]],
+    settings: LifecycleSettings,
+) -> int:
+    """Handover ledger rows for holder changes since the last asset snapshot (changes made outside a Job)."""
+    prev, prev_started = await baseline_assets(session)
+    if not prev:
+        return 0
+    changes = diff_holders(prev, assets)
+    shared = len({str(a["id"]) for a in assets} & prev.keys())
+    # Changes already in the ledger since the baseline (e.g. written by a Job) do not count to the threshold.
+    seen_q = select(AssetMovement.asset_id, AssetMovement.direction, AssetMovement.sdp_user_id).where(
+        AssetMovement.asset_id.in_({str(a["id"])[:64] for _, a, _, _ in changes})
+    )
+    if prev_started is not None:
+        seen_q = seen_q.where(AssetMovement.created_at >= prev_started)
+    seen = {tuple(r) for r in await session.execute(seen_q)}
+    fresh = [c for c in changes if (str(c[1]["id"])[:64], c[0], c[2]) not in seen]
+    # A manual run ("Đồng bộ ngay") records past the threshold: the person pressing it has seen the warning.
+    if (
+        run.trigger != "manual"
+        and len(fresh) > 20
+        and len({str(a["id"]) for _, a, _, _ in fresh}) > 0.3 * shared
+    ):
+        raise LedgerTooManyChanges
+    emp = {str(u["id"]): u.get("employee_id") or None for u in sdp_users}
+    now = datetime.now(UTC)
+    added = 0
+    for (
+        direction,
+        a,
+        uid,
+        name,
+    ) in fresh:  # a change already in the ledger since the baseline (a Job wrote it) is skipped
+        at, at_source = now, "detected"
+        try:
+            parsed = datetime.fromisoformat(a["updated_at"]) if a.get("updated_at") else None
+        except ValueError:
+            parsed = None
+        # an update before the baseline run was already seen by it: this change is only now detected
+        if parsed is not None and (prev_started is None or parsed >= prev_started) and parsed <= now:
+            at, at_source = parsed, "sdp_updated"
+        fa = (a.get("udf") or {}).get(settings.asset_fa_code_field) if settings.asset_fa_code_field else None
+        row = await record_movement(
+            session,
+            direction=direction,
+            asset={**a, "tag": a.get("asset_tag"), "fa_code": str(fa) if fa not in (None, "") else None},
+            sdp_user_id=uid,
+            employee_id=emp.get(uid) if uid else None,
+            person_name=name,
+            at=at,
+            at_source=at_source,
+            source="sync",
+            sync_run_id=run.id,
+        )
+        added += row is not None
     return added
 
 
@@ -498,6 +601,17 @@ async def _sync(
         from app.modules.lifecycle.assignment import sync_assignees
 
         stats["jobs_reassigned"] = await sync_assignees(session)
+    if sources["assets"]:
+        try:  # the ledger must never break the sync; a savepoint keeps the main transaction clean
+            async with session.begin_nested():
+                stats["movements"] = await record_sync_movements(session, run, assets, sdp_users, settings)
+        except LedgerTooManyChanges:
+            errors["movements"] = (
+                "Quá nhiều thay đổi người giữ trong một lần đồng bộ – bỏ qua ghi sổ, kiểm tra SDP."
+            )
+        except Exception:
+            log.exception("ledger_failed", run_id=str(run.id))
+            errors["movements"] = "Không ghi được sổ bàn giao – xem log."
     run.stats = stats
     run.errors = errors
     run.notes = result.notes
@@ -517,7 +631,18 @@ async def _sync(
         .order_by(SyncRun.started_at.desc())
         .limit(2)
     )
-    await session.execute(delete(Snapshot).where(Snapshot.run_id != run.id, Snapshot.run_id.not_in(keep)))
+    # Also the newest run with asset snapshots: the baseline of the handover ledger, even after several runs
+    # that failed the asset read.
+    keep_assets = select(_asset_runs().subquery().c.run_id)
+    keep_ledger = select(_asset_runs().where(SyncRun.stats.has_key("movements")).subquery().c.run_id)
+    await session.execute(
+        delete(Snapshot).where(
+            Snapshot.run_id != run.id,
+            Snapshot.run_id.not_in(keep),
+            Snapshot.run_id.not_in(keep_assets),
+            Snapshot.run_id.not_in(keep_ledger),
+        )
+    )
     cutoff = datetime.now(UTC) - timedelta(days=settings.snapshot_retention_days)
     old_runs = select(SyncRun.id).where(SyncRun.started_at < cutoff)
     await session.execute(delete(ReconRow).where(ReconRow.run_id.in_(old_runs)))
