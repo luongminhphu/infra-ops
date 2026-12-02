@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import unicodedata
 import uuid
 from datetime import UTC, date, datetime
 from typing import Any, Literal
@@ -121,6 +122,7 @@ def _stocktake_out(s: Stocktake) -> dict[str, Any]:
         "created_at": s.created_at.isoformat() if s.created_at else None,
         "closed_by": s.closed_by,
         "closed_at": s.closed_at.isoformat() if s.closed_at else None,
+        "deletable": s.status != "closed" and s.record_document_id is None,
     }
 
 
@@ -375,6 +377,53 @@ async def create_stocktake(
     )
     await session.commit()
     return {**_stocktake_out(s), "book": len(seen)}
+
+
+@router.delete("/stocktakes/{stocktake_id}", status_code=204)
+async def delete_stocktake(
+    stocktake_id: uuid.UUID,
+    confirm_name: str = Query(...),
+    user: CurrentUser = Depends(require("lifecycle.stocktake.delete")),
+    session: AsyncSession = Depends(get_session),
+) -> Response:
+    """Remove a stocktake opened by mistake (not closed, no record yet). Zones, items and register rows cascade."""
+    s = await _get(session, stocktake_id, lock=True)
+    if not _stocktake_out(s)["deletable"]:
+        raise Conflict("Kỳ đã đóng hoặc đã có biên bản, không xoá được.", code="stocktake_not_deletable")
+    nfc = lambda t: unicodedata.normalize("NFC", t).strip()  # noqa: E731
+    if nfc(confirm_name) != nfc(s.name):
+        raise AppError("Tên kỳ nhập lại không khớp.", code="stocktake_confirm_mismatch")
+    counts = dict(
+        (
+            await session.execute(
+                select(StocktakeItem.count, func.count())
+                .where(StocktakeItem.stocktake_id == s.id)
+                .group_by(StocktakeItem.count)
+            )
+        ).all()
+    )
+    await record(
+        session,
+        actor=user.actor,
+        module_id=MODULE_ID,
+        action="lifecycle.stocktake_deleted",
+        target_type="stocktake",
+        target_id=str(s.id),
+        target_label=s.name,
+        before={
+            "name": s.name,
+            "cutoff": s.cutoff.isoformat(),
+            "status": s.status,
+            "created_by": s.created_by,
+            "items": sum(counts.values()),
+            "counted": counts,
+            "extras": counts.get("extra", 0),
+            "registers": list(s.fa_registers),
+        },
+    )
+    await session.delete(s)
+    await session.commit()
+    return Response(status_code=204)
 
 
 @router.get("/stocktakes/{stocktake_id}")

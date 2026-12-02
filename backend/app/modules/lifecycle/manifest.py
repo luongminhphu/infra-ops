@@ -175,6 +175,11 @@ manifest = ModuleManifest(
             ("manager", "supervisor"),
         ),
         Permission(
+            "lifecycle.stocktake.delete",
+            "Xoá kỳ kiểm kê mở nhầm (chưa đóng, chưa có biên bản)",
+            (),
+        ),
+        Permission(
             "lifecycle.stocktake.finance",
             "Xem/nhập số liệu tài chính kiểm kê (nguyên giá, giá trị còn lại)",
             ("manager", "supervisor"),
