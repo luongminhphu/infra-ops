@@ -2086,3 +2086,63 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
   - Sửa người dùng của tài sản ngoài sổ đã thêm (hiện phải xoá rồi thêm lại).
   - Tự xếp khu theo người dùng khi thêm không chọn khu.
   - Hộp thoại xoá hiện số đã kiểm.
+
+## 85. Ma trận loại cấp phát và đối soát cấp phát với Finance (02/12/2026)
+
+- **Trang mới** Công cụ › Thiết bị & biên bản › **Ma trận loại cấp phát** (`/lifecycle/grants`) cho IT Helpdesk và Finance, gồm 3 tab.
+  - **Ma trận:** 6 loại cấp phát:
+    - Onboarding;
+    - Điều chuyển;
+    - Bổ sung (Adhoc);
+    - Thay thế;
+    - Tận dụng (Utilization);
+    - Ngoại lệ (Exception).
+
+    Mỗi loại có người nhận, người yêu cầu, phạm vi, căn cứ, các cấp phê duyệt với điều kiện nâng cấp, nguồn thiết bị, tác động sổ TSCĐ và bằng chứng bắt buộc. Có 3 góc nhìn: Tất cả / IT Helpdesk / Finance. Manager sửa ma trận trong app (setting `grant_policy`, có audit). Mã mục phê duyệt và bằng chứng giữ nguyên khi đổi nhãn.
+  - **Phân loại nhanh:** 5 câu Có/Không → loại, người duyệt và checklist bằng chứng (sao chép được).
+  - **Đối soát:** mọi lần bàn giao / thu hồi trong kỳ (tháng theo giờ Việt Nam). Mỗi dòng có loại, trạng thái phê duyệt và bằng chứng, sổ TSCĐ, và đã đối soát chưa. Có Excel cho FAD.
+- **So với bản nháp của người dùng:**
+  - Tách người nhận khỏi người yêu cầu.
+  - Tách Điều chuyển khỏi Onboarding, và Thay thế khỏi Bổ sung, vì sổ TSCĐ và bằng chứng của chúng khác nhau.
+  - Giám đốc IT chỉ duyệt khi phải mua mới hoặc vượt ngưỡng.
+  - Ngoại lệ: IT đánh giá trước Giám đốc điều hành và có thời hạn xem lại.
+  - Thêm cột Nguồn và Sổ TSCĐ.
+  - Thiết bị cụ thể theo cấp bậc vẫn ở Ma trận cấp phát thiết bị (§60).
+- **Quyền:**
+
+  | Quyền | Mặc định | Dùng để |
+  |---|---|---|
+  | `lifecycle.grant.view` | Manager, Supervisor, Operator, Viewer | Xem cả 3 tab |
+  | `lifecycle.grant.manage` | Manager | Sửa ma trận |
+  | `lifecycle.grant.classify` | Manager, Supervisor, Operator | Phân loại, xác nhận phê duyệt / bằng chứng |
+  | `lifecycle.grant.reconcile` | Manager | Đã đối soát |
+
+  `reconcile` không cấp cho Viewer vì người đăng nhập SSO lần đầu tự nhận Viewer. Admin gán quyền này cho role của Finance ở Người dùng & quyền. Số Job và số biên bản chỉ hiện với người có `lifecycle.job.view_all`.
+- **Sổ bàn giao** (bảng `lifecycle_asset_movement`) ghi từ khi cập nhật phiên bản, không có lịch sử trước đó.
+  - **Nguồn ghi:**
+    - Bước "Gán tài sản" (Onboard → loại Onboarding) và "Thu hồi tài sản" (Offboard) của Job, kể cả tài sản đã gán sẵn trên SDP. Job chạy thử không ghi.
+    - Đồng bộ SDP khi người giữ của một máy đổi ngoài Job: chỉ so máy có ở cả hai lần đọc; A→B ghi thu hồi A + bàn giao B.
+  - **Chống trùng:** khoá theo máy. Dòng mới nhất cùng hướng và cùng người thì không ghi lại. Job gặp dòng do đồng bộ ghi thì cập nhật dòng đó (trừ dòng đã đối soát).
+  - **Mốc so sánh** là lần đồng bộ gần nhất đã ghi sổ xong, và luôn được giữ khi dọn snapshot.
+  - **Thời điểm** là giờ cập nhật trên SDP nếu nằm sau mốc so sánh, ngược lại là lúc phát hiện.
+  - **Chốt an toàn:** hơn 20 máy và hơn 30% số máy đổi người trong một lần đồng bộ (sau khi trừ thay đổi đã có trong sổ) thì không ghi và báo lỗi ở trang Đồng bộ và Đối soát. Lần sau so lại với mốc cũ. Khi thay đổi là thật, IT kiểm tra SDP rồi bấm "Đồng bộ ngay" (chạy tay) để ghi.
+  - **Lỗi ghi sổ** không làm hỏng bước Job hay lần đồng bộ: lỗi chỉ ghi log, trang Đồng bộ hiện "Sổ bàn giao: lỗi ghi sổ".
+- **Trạng thái dòng:** đủ khi mọi mục phê duyệt và bằng chứng của loại được xác nhận.
+  - Mục tự động đạt khi app thấy được: Job tạo từ request (RTR / quyết định), hoặc biên bản bàn giao / thu hồi **đã ký** cùng mã NV có chứa máy đó và ký sau lần ngược chiều gần nhất của máy.
+  - IT có thể xác nhận tay mọi mục. Xác nhận tay mục tự động bắt buộc ghi chú.
+  - Đổi loại xoá các mục đã xác nhận: hỏi lại trước, audit giữ bản cũ.
+  - Dòng thu hồi chỉ cần biên bản thu hồi đã ký.
+- **Đối soát (Finance):**
+  - Chọn nhiều dòng rồi "Đánh dấu đã đối soát". Dòng còn thiếu chỉ đối soát được khi có ghi chú.
+  - App lưu ảnh chụp lúc đối soát (loại, từng mục, biên bản, sổ TSCĐ). Danh sách và Excel của dòng đã đối soát luôn đọc ảnh chụp này, nên sửa ma trận hay huỷ biên bản sau đó không đổi kỳ đã chốt.
+  - Muốn sửa phải "Bỏ đối soát" (ghi chú bắt buộc, có audit).
+  - Trang cảnh báo khi có dòng mới sau lần đối soát gần nhất của kỳ.
+  - "Việc tiếp theo" nhắc IT khi có lần cấp chưa phân loại trong tháng này và tháng trước.
+- **Giới hạn / Deferred:**
+  - Không đọc phê duyệt trên SDP; IT xác nhận tay kèm số ticket.
+  - Máy mới xuất hiện / biến mất trên SDP chưa vào sổ.
+  - Thay thế ghi thành hai dòng rời (thu hồi + bàn giao), chưa ghép cặp.
+  - Biên bản ký cho lần cấp lại có thể thoả cả dòng cũ chưa đối soát cùng người.
+  - Mã mục đã xoá có thể được dùng lại khi thêm mục cùng tên.
+  - Snapshot của lần đồng bộ làm mốc được giữ đủ mọi hệ thống.
+  - Ngưỡng 20 / 30% và giờ cập nhật SDP khi đổi người dùng mới chỉ thử với dữ liệu giả, chưa thử với SDP thật.
