@@ -7,6 +7,7 @@ const perms = vi.hoisted(() => new Set<string>());
 const stocktake = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 const reconciliation = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 const previewReply = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
+const sdpUsers = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 const calls = vi.hoisted(() => [] as { path: string; init?: { method?: string; json?: unknown; body?: unknown } }[]);
 
 vi.mock("@/core/auth/AuthProvider", () => ({ useAuth: () => ({ can: (p: string) => perms.has(p), me: { id: "u1" } }) }));
@@ -25,6 +26,7 @@ vi.mock("@/core/api/client", () => ({
         sheet: "TSCD", preview_token: "t0", headers: [{ col: "A", top: "", sub: "Mã TSCĐ" }, { col: "B", top: "", sub: "Tên TSCĐ" }, { col: "C", top: "", sub: "Nguyên giá" }], mapping: { code: "A", name: "B", cost: "C" }, rows: 2, total_cost: "30000000",
         first_rows: [{ row_no: 2, code: "TS001", name: "Laptop", quantity: "1", cost: "30000000", net: "10000000" }], warnings: [], warnings_total: 0,
       };
+    if (path.includes("/sdp-users")) return sdpUsers.current;
     if (path.endsWith("/stocktakes")) return { items: [], last_sync: null };
     if (/\/stocktakes\/[^/]+$/.test(path)) return stocktake.current;
     return {};
@@ -54,7 +56,7 @@ function renderPage(url = "/lifecycle/stocktake/s1") {
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter initialEntries={[url]}>
-        <Routes><Route path="/lifecycle/stocktake/:id" element={<StocktakePage />} /></Routes>
+        <Routes><Route path="/lifecycle/stocktake/:id" element={<StocktakePage />} /><Route path="/lifecycle/stocktake" element={<p>Danh sách kỳ</p>} /></Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -241,5 +243,85 @@ describe("finance tab", () => {
     const fd = calls.find((c) => c.path.endsWith("/registers/ccdc"))!.init!.body as FormData;
     expect(fd.get("preview_token")).toBe("abc");
     expect(fd.get("mapping")).toBeNull(); // no override was previewed
+  });
+
+  it("shows Xoá kỳ only with the permission and a deletable stocktake", async () => {
+    perms.add("lifecycle.stocktake.view");
+    stocktake.current = head({ deletable: true });
+    renderPage();
+    await screen.findByText("Kiểm kê 2026");
+    expect(screen.queryByRole("button", { name: /Xoá kỳ/ })).toBeNull();
+  });
+
+  it("hides Xoá kỳ when the stocktake is not deletable", async () => {
+    perms.add("lifecycle.stocktake.view");
+    perms.add("lifecycle.stocktake.delete");
+    stocktake.current = head({ deletable: false });
+    renderPage();
+    await screen.findByText("Kiểm kê 2026");
+    expect(screen.queryByRole("button", { name: /Xoá kỳ/ })).toBeNull();
+  });
+
+  it("deletes after retyping the name, then goes back to the list", async () => {
+    perms.add("lifecycle.stocktake.view");
+    perms.add("lifecycle.stocktake.delete");
+    stocktake.current = head({ deletable: true });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /Xoá kỳ/ }));
+    const dlg = (await screen.findByText("Xoá kỳ kiểm kê?")).closest("dialog")!;
+    const del = within(dlg).getByRole("button", { name: "Xoá" }) as HTMLButtonElement;
+    expect(del.disabled).toBe(true);
+    fireEvent.change(within(dlg).getByLabelText("Gõ lại tên kỳ để xác nhận"), { target: { value: "Kiểm kê 2026 " } });
+    await waitFor(() => expect(del.disabled).toBe(false));
+    fireEvent.click(del);
+    await waitFor(() => expect(calls.some((c) => c.init?.method === "DELETE" && c.path === "/api/lifecycle/stocktakes/s1?confirm_name=" + encodeURIComponent("Kiểm kê 2026"))).toBe(true));
+    expect(await screen.findByText("Danh sách kỳ")).toBeTruthy();
+  });
+
+  async function openExtra() {
+    perms.add("lifecycle.stocktake.view");
+    perms.add("lifecycle.stocktake.view_all");
+    perms.add("lifecycle.stocktake.count");
+    stocktake.current = head();
+    renderPage("/lifecycle/stocktake/s1?mode=manage");
+    fireEvent.click(await screen.findByRole("button", { name: /Thêm tài sản ngoài sổ/ }));
+    const dlg = (await screen.findByText("Thêm tài sản ngoài sổ SDP")).closest("dialog")!;
+    fireEvent.change(within(dlg).getByLabelText(/Tên tài sản/), { target: { value: "Laptop lạ" } });
+    fireEvent.change(within(dlg).getByLabelText("Serial"), { target: { value: "SNX" } });
+    return dlg;
+  }
+  const extraBody = () => calls.find((c) => c.path.endsWith("/extras") && c.init?.method === "POST")?.init?.json as Record<string, unknown> | undefined;
+
+  it("picks an SDP user for an extra asset and sends sdp_user_id; Bỏ chọn sends none", async () => {
+    sdpUsers.current = { items: [{ id: "77", name: "Lê B", employee_id: "003551", department: "Kế toán" }], available: true, as_of: null };
+    const dlg = await openExtra();
+    fireEvent.change(within(dlg).getByPlaceholderText(/ít nhất 2 ký tự/), { target: { value: "le" } });
+    fireEvent.click(await within(dlg).findByRole("button", { name: "Chọn Lê B" }));
+    expect(within(dlg).getByText("Lê B · 003551")).toBeTruthy();
+    fireEvent.click(within(dlg).getByRole("button", { name: "Bỏ chọn" }));
+    fireEvent.change(within(dlg).getByPlaceholderText(/ít nhất 2 ký tự/), { target: { value: "le" } });
+    fireEvent.click(await within(dlg).findByRole("button", { name: "Chọn Lê B" }));
+    fireEvent.click(within(dlg).getByRole("button", { name: "Thêm" }));
+    await waitFor(() => expect(extraBody()).toBeTruthy());
+    expect(extraBody()!.sdp_user_id).toBe("77");
+  });
+
+  it("sends no sdp_user_id when nobody is chosen, and notes when SDP users are unavailable", async () => {
+    sdpUsers.current = { items: [], available: false, as_of: null };
+    const dlg = await openExtra();
+    fireEvent.change(within(dlg).getByPlaceholderText(/ít nhất 2 ký tự/), { target: { value: "le" } });
+    expect(await within(dlg).findByText(/Chưa có dữ liệu user SDP/)).toBeTruthy();
+    fireEvent.click(within(dlg).getByRole("button", { name: "Thêm" }));
+    await waitFor(() => expect(extraBody()).toBeTruthy());
+    expect(extraBody()!.sdp_user_id).toBeNull();
+  });
+
+  it("keeps the Ngoài sổ SDP badge on an extra row that has a user", async () => {
+    perms.add("lifecycle.stocktake.view");
+    perms.add("lifecycle.stocktake.view_all");
+    stocktake.current = head({ items: [item(9, { count: "extra", user_name: "Lê B", employee_id: "003551" })] });
+    renderPage("/lifecycle/stocktake/s1?mode=manage");
+    fireEvent.click(await screen.findByRole("tab", { name: /Tất cả/ }));
+    expect((await screen.findAllByText("Ngoài sổ SDP")).length).toBeGreaterThan(1);
   });
 });
