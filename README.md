@@ -283,6 +283,7 @@ Test không bao giờ gọi hệ thống thật: SDP/BioStar được mock bằn
 | 81 | Dọn dẹp: xoá file trong storage, chọn kết nối dùng chung, tự dọn Job chạy thử (14/30 ngày), khoá chống bấm đúp đề xuất mua, UI nhỏ | Xong |
 | 82 | Nhóm chấm công theo cây nhóm BioStar: nhóm cha gồm nhóm con, mỗi người một nhóm, chọn trên cây | Xong, chưa thử BioStar thật |
 | 83 | Cấu hình SMTP dùng chung (Hệ thống › Cấu hình SMTP): kiểm tra từng bước, gửi thư thử, tên người gửi, kiểm tra chứng chỉ TLS; thư tóm tắt và email chấm công dùng chung | Xong, chưa thử máy chủ SMTP thật |
+| 84 | Kiểm kê: Administrator xoá kỳ mở nhầm (chưa đóng, chưa có biên bản); tài sản ngoài sổ SDP gắn được user SDP | Xong |
 
 ## Đăng nhập
 

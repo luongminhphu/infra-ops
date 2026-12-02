@@ -77,6 +77,8 @@ async def test_extra_stores_the_looked_up_user_and_search_hides_email(admin, cli
             )
         )
     assert log.after["employee_id"] == "003551" and log.after["user_name"] == "Nguyễn Văn An"
+    spaces = await admin.post(f"{base}/extras", json={"name": "Máy", "serial": "S9", "sdp_user_id": " "})
+    assert spaces.status_code == 201 and spaces.json()["user_name"] is None
 
     # Search: operator with a zone; matches name / employee id / department, never e-mail.
     await _user(admin, "operator", "xu-op@test.local")

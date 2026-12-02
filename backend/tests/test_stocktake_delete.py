@@ -29,8 +29,12 @@ async def _make(status: str = "counting", record: bool = False) -> str:
         )
         s.add(st)
         await s.flush()
-        s.add(StocktakeZone(stocktake_id=st.id, name="Tầng 1", position=0))
-        s.add(StocktakeItem(stocktake_id=st.id, name="LT", count="found"))
+        zone = StocktakeZone(stocktake_id=st.id, name="Tầng 1", position=0)
+        s.add(zone)
+        await s.flush()
+        s.add(
+            StocktakeItem(stocktake_id=st.id, name="LT", count="found", zone_id=zone.id)
+        )  # SET NULL + CASCADE
         s.add(StocktakeItem(stocktake_id=st.id, name="Lạ", count="extra"))
         s.add(FaRegisterRow(stocktake_id=st.id, kind="tscd", row_no=1, code="TS1", cost=Decimal(1)))
         await s.commit()

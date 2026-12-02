@@ -11,7 +11,7 @@ from datetime import UTC, date, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -384,7 +384,7 @@ async def create_stocktake(
 @router.delete("/stocktakes/{stocktake_id}", status_code=204)
 async def delete_stocktake(
     stocktake_id: uuid.UUID,
-    confirm_name: str = Query(...),
+    confirm_name: str = Query(..., max_length=200),
     user: CurrentUser = Depends(require("lifecycle.stocktake.delete")),
     session: AsyncSession = Depends(get_session),
 ) -> Response:
@@ -634,6 +634,11 @@ class ExtraIn(BaseModel):
     zone_id: uuid.UUID | None = None  # required without view_all: the zone being walked
     sdp_user_id: str | None = Field(None, max_length=64)  # the person using it ("" = nobody)
 
+    @field_validator("sdp_user_id")
+    @classmethod
+    def _blank_is_none(cls, v: str | None) -> str | None:
+        return (v or "").strip() or None
+
 
 async def _sdp_user_run(session: AsyncSession) -> SyncRun | None:
     """Newest finished run that still holds SDP users (a partial run may lack them, retention may drop them)."""
@@ -678,8 +683,8 @@ async def search_sdp_users(
             "employee_id": sn.data.get("employee_id"),
             "department": sn.data.get("department"),
         }
-        for sn in snaps
-        if needle in fold(f"{sn.data.get('name')} {sn.data.get('employee_id')} {sn.data.get('department')}")
+        for sn in sorted(snaps, key=lambda sn: fold(sn.data.get("name") or ""))
+        if needle in fold(" ".join(sn.data.get(k) or "" for k in ("name", "employee_id", "department")))
     ][:20]
     when = run.finished_at or run.started_at
     return {"items": items, "available": True, "as_of": when.isoformat() if when else None}
