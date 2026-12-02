@@ -64,17 +64,19 @@ export interface Tone {
   fg: string;
   bg: string;
   ring: string;
+  /** Lane highlight on hover / keyboard focus (literal classes so Tailwind generates them). */
+  lane: string;
 }
 /** Colour follows the context (by its order); the code badge and labels carry the meaning, so colour is never the only cue. */
 const TONES: Tone[] = [
-  { fg: "text-progress", bg: "bg-progress-soft", ring: "border-progress" },
-  { fg: "text-done", bg: "bg-done-soft", ring: "border-done" },
-  { fg: "text-failed", bg: "bg-failed-soft", ring: "border-failed" },
-  { fg: "text-mismatch", bg: "bg-mismatch-soft", ring: "border-mismatch" },
-  { fg: "text-waiting", bg: "bg-waiting-soft", ring: "border-waiting" },
-  { fg: "text-skipped", bg: "bg-skipped-soft", ring: "border-skipped" },
+  { fg: "text-progress", bg: "bg-progress-soft", ring: "border-progress", lane: "hover:border-progress focus-within:border-progress" },
+  { fg: "text-done", bg: "bg-done-soft", ring: "border-done", lane: "hover:border-done focus-within:border-done" },
+  { fg: "text-failed", bg: "bg-failed-soft", ring: "border-failed", lane: "hover:border-failed focus-within:border-failed" },
+  { fg: "text-mismatch", bg: "bg-mismatch-soft", ring: "border-mismatch", lane: "hover:border-mismatch focus-within:border-mismatch" },
+  { fg: "text-waiting", bg: "bg-waiting-soft", ring: "border-waiting", lane: "hover:border-waiting focus-within:border-waiting" },
+  { fg: "text-skipped", bg: "bg-skipped-soft", ring: "border-skipped", lane: "hover:border-skipped focus-within:border-skipped" },
 ];
-export const NEUTRAL_TONE: Tone = { fg: "text-muted", bg: "bg-surface-2", ring: "border-line-strong" };
+export const NEUTRAL_TONE: Tone = { fg: "text-muted", bg: "bg-surface-2", ring: "border-line-strong", lane: "hover:border-line-strong focus-within:border-line-strong" };
 export const toneOf = (contexts: GrantContext[], key: string | undefined): Tone => {
   const i = contexts.findIndex((c) => c.key === key);
   return i < 0 ? NEUTRAL_TONE : TONES[i % TONES.length]!;

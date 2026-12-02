@@ -2173,7 +2173,7 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
   - Tình huống `a1_stock` là tình huống Job onboard tự gán; xoá nó thì dòng do Job ghi thành chưa phân loại. A2 nhận hàng làm hàng In Store trên SDP; app chỉ thấy hàng In Store, nên IT đổi A1 → A2 khi máy vừa mua.
 - **Trang Ma trận cấp phát tài sản:**
   - Danh mục thiết bị.
-  - **Sơ đồ phân loại đồ hoạ** dựng từ dữ liệu: câu hỏi gốc, làn theo ngữ cảnh, câu hỏi đánh số, thẻ tình huống. Bấm thẻ để xem quy trình dạng bước, phê duyệt, bằng chứng.
+  - **Sơ đồ phân loại đồ hoạ** dựng từ dữ liệu: mỗi ngữ cảnh A/B/C là một làn (thẻ đầu làn ghi khi nào áp dụng; điều kiện chung của làn không lặp lại), trong làn chỉ còn câu hỏi phân biệt tình huống (đánh số ①②) và thẻ tình huống cùng một hàng đáy. Rê chuột / focus một làn làm nổi làn đó và mờ các làn khác; làn của tình huống đang chọn luôn nổi (tắt chuyển động khi hệ điều hành bật giảm chuyển động). Bấm thẻ để xem quy trình dạng bước, phê duyệt, bằng chứng.
   - Phân loại nhanh hỏi tuần tự. Câu giá trị lớn chọn được thiết bị để tự trả lời.
 - **Đối soát:**
   - Loại chọn theo nhóm A/B/C.

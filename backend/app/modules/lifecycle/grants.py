@@ -123,9 +123,9 @@ _OUT_NOTE = "Ngoài tiêu chuẩn ma trận phân cấp nhân viên."
 
 def default_contexts() -> list[dict[str, str]]:
     return [
-        {"key": "a", "name": "Onboard", "summary": "Theo RTR + tiêu chuẩn cấp bậc"},
-        {"key": "b", "name": "Adhoc", "summary": "Cấp thêm, vẫn trong chuẩn"},
-        {"key": "c", "name": "Exception", "summary": "Ngoài tiêu chuẩn cấp bậc"},
+        {"key": "a", "name": "Onboard", "summary": "Cấp cho nhân sự mới theo RTR, theo tiêu chuẩn cấp bậc"},
+        {"key": "b", "name": "Adhoc", "summary": "Cấp thêm cho nhân viên đang làm, vẫn trong tiêu chuẩn cấp bậc"},
+        {"key": "c", "name": "Exception", "summary": "Cấp ngoài tiêu chuẩn cấp bậc của nhân viên"},
     ]
 
 

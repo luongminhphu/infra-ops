@@ -6,12 +6,11 @@ const same = (a: GrantCondition, b: GrantCondition) => a.question === b.question
 const yn = (b: boolean) => (b ? "Có" : "Không");
 const NUM = ["①", "②", "③", "④", "⑤", "⑥"];
 
-/** Decision diagram built from the data: a root question, one lane per context, then the situations of the lane. */
+/** Decision diagram built from the data: one lane per context (its summary says when it applies), then the questions
+ * that tell the situations of that lane apart. Conditions shared by the whole lane define the context, so they are not repeated. */
 export function GrantsTree({ policy, selected, onSelect }: { policy: GrantPolicy; selected: string; onSelect: (key: string) => void }) {
   const shadow = shadowedBy(policy.types);
   const text = new Map(policy.questions.map((q) => [q.key, q]));
-  const rootKey = policy.types.find((t) => t.when.length > 0)?.when[0]!.question;
-  const root = rootKey ? text.get(rootKey) : undefined;
   const lanes = policy.contexts
     .map((c) => {
       const ts = policy.types.filter((t) => t.context === c.key);
@@ -25,30 +24,28 @@ export function GrantsTree({ policy, selected, onSelect }: { policy: GrantPolicy
   const maxAsked = Math.max(0, ...lanes.map((l) => l.asked.length));
   return (
     <div className="space-y-3">
-      {root && (
-        <div className="flex justify-center">
-          <div className="max-w-lg rounded-md border-2 border-primary bg-surface-2 px-4 py-2.5 text-center">
-            <span className="block text-xs text-muted">Câu hỏi 1</span>
-            <strong className="font-semibold">{root.text}</strong>
-          </div>
-        </div>
-      )}
       <div
-        className="grid grid-cols-1 items-stretch gap-4 lg:[grid-template-columns:var(--lanes)]"
+        className="group/lanes grid grid-cols-1 items-stretch gap-4 lg:[grid-template-columns:var(--lanes)]"
         style={{ "--lanes": lanes.map((l) => `minmax(0,${l.ts.length}fr)`).join(" ") } as React.CSSProperties}
       >
-        {lanes.map(({ c, ts, common, own, asked }) => {
+        {lanes.map(({ c, ts, own, asked }) => {
           const tone = toneOf(policy.contexts, c.key);
           return (
-            <div key={c.key} role="group" aria-label={`Làn ${c.name}`} className="flex min-w-0 flex-col gap-2">
-              <div className="flex min-h-12 items-end justify-center">
-                {common.length > 0 && (
-                  <span className="rounded-full border border-line-strong bg-surface px-2.5 py-0.5 text-center text-xs font-medium">
-                    {common.map((w) => (w.question === rootKey ? yn(w.answer) : `${yn(w.answer)}: ${text.get(w.question)?.text ?? w.question}`)).join(" · ")}
-                  </span>
-                )}
-              </div>
-              <div className={cn("flex min-h-14 items-center gap-2.5 rounded-md px-3 py-2", tone.bg)}>
+            <div
+              key={c.key}
+              role="group"
+              aria-label={`Làn ${c.name}`}
+              className={cn(
+                // A lane is a tinted swimlane; hovering / focusing one lifts it and dims the others (selected lane stays lit).
+                "flex min-w-0 flex-col gap-2 rounded-lg border-2 bg-surface-2 p-2.5 motion-safe:transition-[opacity,border-color,box-shadow] motion-safe:duration-200",
+                "hover:shadow-md focus-within:shadow-md",
+                tone.lane,
+                ts.some((t) => t.key === selected)
+                  ? cn(tone.ring, "shadow-sm")
+                  : "border-transparent lg:group-hover/lanes:[&:not(:hover):not(:focus-within)]:opacity-55",
+              )}
+            >
+              <div className={cn("flex min-h-16 items-center gap-2.5 rounded-md px-3 py-2", tone.bg)}>
                 <span aria-hidden="true" className={cn("flex size-7 shrink-0 items-center justify-center rounded-sm border bg-surface font-semibold", tone.fg, tone.ring)}>
                   {c.key.slice(0, 1).toUpperCase()}
                 </span>
