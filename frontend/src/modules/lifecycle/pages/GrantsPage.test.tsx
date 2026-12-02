@@ -40,7 +40,7 @@ const POLICY: GrantPolicy = {
   ],
   types: [
     mk("a1", "A1", "a", "Cấp từ kho", [["new_hire", true], ["in_stock", true]], []),
-    mk("a2", "A2", "a", "Mua mới Onboard", [["new_hire", true], ["in_stock", false]], ["Head of IT duyệt", "FAD duyệt"]),
+    mk("a2", "A2", "a", "Mua mới Onboard", [["new_hire", true], ["in_stock", false]], ["Head of IT duyệt"]),
     mk("b1", "B1", "b", "Bổ sung giá trị lớn", [["new_hire", false], ["within_standard", true], ["valuable", true]], ["Function Head"]),
     mk("b2", "B2", "b", "Bổ sung thông thường", [["new_hire", false], ["within_standard", true], ["valuable", false]], ["Line Manager"]),
     mk("c3", "C3", "c", "Tận dụng laptop cũ", [["new_hire", false], ["within_standard", false], ["laptop_unqualified", true]], ["Head of IT xác nhận"]),
@@ -123,7 +123,6 @@ describe("Matrix tab", () => {
     expect(screen.getByRole("button", { name: /A2.*Mua mới Onboard/ }).getAttribute("aria-pressed")).toBe("true");
     const flow = screen.getByRole("list", { name: "Quy trình" });
     expect(within(flow).getByText("Head of IT duyệt")).toBeTruthy();
-    expect(screen.getByText("FAD duyệt")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: /A1.*Cấp từ kho/ }));
     expect(screen.getByText("Không cần phê duyệt mua sắm")).toBeTruthy();
   });

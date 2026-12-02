@@ -275,7 +275,7 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
           </fieldset>
 
           <fieldset className="space-y-2">
-            <legend className="text-sm font-medium">Phê duyệt (theo thứ tự; để trống = không cần phê duyệt mua sắm)</legend>
+            <legend className="text-sm font-medium">Phê duyệt (tối đa 2 cấp, theo thứ tự; để trống = không cần phê duyệt mua sắm). FAD rà soát ngân sách / xác nhận thanh toán là một bước quy trình, không phải cấp duyệt.</legend>
             {t.approvals.map((a, i) => (
               <div key={a.key || `n${i}`} className="flex items-start gap-1">
                 <Field label={`Phê duyệt ${i + 1}`} className="flex-1" error={REQ} showError={nameErr(a.label)}>
@@ -287,7 +287,7 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
                 </span>
               </div>
             ))}
-            {t.approvals.length < 6 && (
+            {t.approvals.length < 2 && (
               <Button size="sm" onClick={() => patchType({ approvals: [...t.approvals, { key: "", label: "" }] })}>
                 <Plus className="size-4" aria-hidden="true" />
                 Thêm phê duyệt

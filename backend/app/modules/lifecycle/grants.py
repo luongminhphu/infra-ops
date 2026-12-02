@@ -63,7 +63,9 @@ class GrantType(_Model):
     context: str = Field(pattern=SLUG.pattern)
     name: str = Field(min_length=1, max_length=80)
     when: list[GrantCondition] = Field(default_factory=list, max_length=6)
-    approvals: list[GrantApproval] = Field(default_factory=list, max_length=6)
+    approvals: list[GrantApproval] = Field(
+        default_factory=list, max_length=2
+    )  # at most two approval levels; FAD only reviews budget
     self_approval: str = Field("", max_length=300)
     steps: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(
         default_factory=list, max_length=15
@@ -113,7 +115,7 @@ def _t(
 
 _HANDOVER = ("handover_signed", "Biên bản bàn giao đã ký", "handover_signed")
 _HEAD_IT = ("head_of_it", "Head of IT duyệt")
-_FAD = ("fad", "FAD rà soát chi phí")
+_FAD_STEP = "FAD rà soát ngân sách, xác nhận thanh toán"
 _BUY = ["Nhận hàng NCC", "Nhập kho SDP", "Cấp phát + cập nhật SDP", "Ký biên bản bàn giao"]
 _SELF = "Người yêu cầu là Function Head hoặc MD → tự phê duyệt (IT xác nhận kèm ghi chú)."
 _TICKET = ("ticket", "Ticket SDP", "none")
@@ -124,7 +126,11 @@ _OUT_NOTE = "Ngoài tiêu chuẩn ma trận phân cấp nhân viên."
 def default_contexts() -> list[dict[str, str]]:
     return [
         {"key": "a", "name": "Onboard", "summary": "Cấp cho nhân sự mới theo RTR, theo tiêu chuẩn cấp bậc"},
-        {"key": "b", "name": "Adhoc", "summary": "Cấp thêm cho nhân viên đang làm, vẫn trong tiêu chuẩn cấp bậc"},
+        {
+            "key": "b",
+            "name": "Adhoc",
+            "summary": "Cấp thêm cho nhân viên đang làm, vẫn trong tiêu chuẩn cấp bậc",
+        },
         {"key": "c", "name": "Exception", "summary": "Cấp ngoài tiêu chuẩn cấp bậc của nhân viên"},
     ]
 
@@ -153,27 +159,28 @@ def default_types() -> list[dict]:  # type: ignore[type-arg]
            basis="RTR đã duyệt + chuẩn cấp bậc theo chức danh", source="Kho, ưu tiên máy thu hồi",
            fa_impact="Lấy kho: đổi người dùng"),
         _t("a2_purchase", "A2", "a", "Mua mới cho Onboard", [("new_hire", True), ("in_stock", False)],
-           [_HEAD_IT, ("fad", "FAD duyệt (quy trình mua sắm)")],
+           [_HEAD_IT],
            [("rtr", "RTR hợp lệ + ngày bắt đầu", "request"), ("stock_in", "Phiếu nhập kho SDP", "none"),
             _HANDOVER],
-           ["Nhận RTR trên SDP", "Kiểm tra kho", "IT Helpdesk đăng ký PO", "Gom PO tổng trình duyệt", *_BUY],
-           note="PO gom theo đợt rồi trình Head of IT và FAD.", requester="HRD (RTR trên SDP)",
+           ["Nhận RTR trên SDP", "Kiểm tra kho", "IT Helpdesk đăng ký PO", "Gom PO tổng trình Head of IT duyệt",
+            _FAD_STEP, *_BUY],
+           note="PO gom theo đợt trình Head of IT duyệt; FAD rà soát ngân sách và xác nhận thanh toán (không phải cấp duyệt).", requester="HRD (RTR trên SDP)",
            basis="RTR đã duyệt + chuẩn cấp bậc theo chức danh", source="Mua mới theo quy trình mua sắm",
            fa_impact="Mua mới: ghi tăng"),
         _t("b1_adhoc_value", "B1", "b", "Bổ sung thiết bị giá trị lớn",
            [("new_hire", False), ("within_standard", True), ("valuable", True)],
-           [("function_head", "Function Head duyệt (chủ chi phí phòng ban)"), _HEAD_IT, _FAD],
+           [("function_head", "Function Head duyệt (chủ chi phí phòng ban)"), _HEAD_IT],
            [_TICKET, _HANDOVER],
-           ["Ticket SDP", "IT kiểm tra chuẩn cấp bậc", "Function Head duyệt", _HEAD_IT[1], _FAD[1], *_BUY],
+           ["Ticket SDP", "IT kiểm tra chuẩn cấp bậc", "Function Head duyệt", _HEAD_IT[1], _FAD_STEP, *_BUY],
            self_approval=_SELF, note=_STANDARD_NOTE, requester="Nhân viên hoặc Trưởng phòng (ticket SDP)",
            basis="Nhu cầu công việc; IT đối chiếu chuẩn còn thiếu", source="Kho → mua mới",
            fa_impact="Mua mới: ghi tăng, chi phí của phòng ban yêu cầu"),
         _t("b2_adhoc_standard", "B2", "b", "Bổ sung thiết bị thông thường",
            [("new_hire", False), ("within_standard", True), ("valuable", False)],
-           [("line_or_function_head", "Line Manager hoặc Function Head duyệt"), _HEAD_IT, _FAD],
+           [("line_or_function_head", "Line Manager hoặc Function Head duyệt"), _HEAD_IT],
            [_TICKET, _HANDOVER],
            ["Ticket SDP", "IT kiểm tra chuẩn cấp bậc", "Line Manager / Function Head duyệt", _HEAD_IT[1],
-            _FAD[1], *_BUY],
+            _FAD_STEP, *_BUY],
            self_approval=_SELF, note=_STANDARD_NOTE, requester="Nhân viên hoặc Trưởng phòng (ticket SDP)",
            basis="Nhu cầu công việc; IT đối chiếu chuẩn còn thiếu", source="Kho → mua mới",
            fa_impact="Mua mới: ghi tăng, chi phí của phòng ban yêu cầu"),
@@ -189,18 +196,18 @@ def default_types() -> list[dict]:  # type: ignore[type-arg]
            source="Chỉ máy cũ thu hồi trong kho", fa_impact="Đổi người dùng; thường đã hết khấu hao"),
         _t("c1_exception_value", "C1", "c", "Ngoại lệ thiết bị giá trị lớn",
            [("new_hire", False), ("within_standard", False), ("laptop_unqualified", False), ("valuable", True)],
-           [("md", "Managing Director (MD) duyệt"), _HEAD_IT, _FAD],
+           [("md", "Managing Director (MD) duyệt"), _HEAD_IT],
            [("ticket", "Ticket + giải trình ngoại lệ", "none"), _HANDOVER],
-           ["Ticket SDP + giải trình", "MD duyệt", _HEAD_IT[1], _FAD[1], *_BUY],
+           ["Ticket SDP + giải trình", "MD duyệt", _HEAD_IT[1], _FAD_STEP, *_BUY],
            self_approval="Người yêu cầu là MD → tự phê duyệt (IT xác nhận kèm ghi chú).", note=_OUT_NOTE,
            requester="Nhân viên, Trưởng phòng, Giám đốc (ticket SDP)",
            basis="Giải trình nhu cầu + đánh giá tác động chi phí", source="Thường mua mới",
            fa_impact="Ghi tăng; ghi rõ phần vượt chuẩn và trung tâm chi phí"),
         _t("c2_exception_standard", "C2", "c", "Ngoại lệ thiết bị thông thường",
            [("new_hire", False), ("within_standard", False), ("laptop_unqualified", False), ("valuable", False)],
-           [("function_head", "Function Head duyệt (chủ chi phí phòng ban)"), _HEAD_IT, _FAD],
+           [("function_head", "Function Head duyệt (chủ chi phí phòng ban)"), _HEAD_IT],
            [("ticket", "Ticket + giải trình ngoại lệ", "none"), _HANDOVER],
-           ["Ticket SDP + giải trình", "Function Head duyệt", _HEAD_IT[1], _FAD[1], *_BUY],
+           ["Ticket SDP + giải trình", "Function Head duyệt", _HEAD_IT[1], _FAD_STEP, *_BUY],
            self_approval=_SELF, note=_OUT_NOTE, requester="Nhân viên, Trưởng phòng, Giám đốc (ticket SDP)",
            basis="Giải trình nhu cầu + đánh giá tác động chi phí", source="Thường mua mới",
            fa_impact="Ghi tăng; ghi rõ phần vượt chuẩn và trung tâm chi phí"),

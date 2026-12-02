@@ -2156,14 +2156,15 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
   | Mã | Tình huống | Điều kiện | Phê duyệt |
   |---|---|---|---|
   | A1 | Onboard, còn tồn kho | | Không cần phê duyệt mua sắm |
-  | A2 | Onboard, hết kho | | Head of IT + FAD theo quy trình mua sắm |
-  | B1 | Adhoc trong chuẩn | Thiết bị giá trị lớn | Function Head → Head of IT → FAD |
-  | B2 | Adhoc trong chuẩn | Nhóm thông thường | Line Manager hoặc Function Head → Head of IT → FAD |
-  | C1 | Exception ngoài chuẩn | Thiết bị giá trị lớn | MD → Head of IT → FAD |
-  | C2 | Exception ngoài chuẩn | Nhóm thông thường | Function Head → Head of IT → FAD |
+  | A2 | Onboard, hết kho | | Head of IT |
+  | B1 | Adhoc trong chuẩn | Thiết bị giá trị lớn | Function Head → Head of IT |
+  | B2 | Adhoc trong chuẩn | Nhóm thông thường | Line Manager hoặc Function Head → Head of IT |
+  | C1 | Exception ngoài chuẩn | Thiết bị giá trị lớn | MD → Head of IT |
+  | C2 | Exception ngoài chuẩn | Nhóm thông thường | Function Head → Head of IT |
   | C3 | Tận dụng laptop cũ | User chưa đạt chuẩn laptop | Head of IT xác nhận (giả định đã được người dùng duyệt) |
 
-  - A2 cụ thể: IT Helpdesk đăng ký PO, gom PO tổng trình Head of IT + FAD, nhận hàng NCC, nhập kho SDP, cấp phát, ký biên bản.
+  - **Tối đa 2 cấp duyệt** mỗi tình huống (chặn ở API và màn Sửa ma trận). FAD không phải cấp duyệt: "FAD rà soát ngân sách, xác nhận thanh toán" là một bước quy trình của A2, B và C.
+  - A2 cụ thể: IT Helpdesk đăng ký PO, gom PO tổng trình Head of IT duyệt, FAD rà soát ngân sách / xác nhận thanh toán, nhận hàng NCC, nhập kho SDP, cấp phát, ký biên bản.
   - B và C: nếu người yêu cầu là Function Head hoặc MD thì tự phê duyệt; IT xác nhận mục duyệt kèm ghi chú (app không biết chức danh người yêu cầu).
   - C3: laptop cũ không còn đạt chuẩn Man trở lên, không nâng cấp cấu hình.
 - **Cấu hình được theo thực tế vận hành** (setting `grant_policy`, quyền `lifecycle.grant.manage`):
