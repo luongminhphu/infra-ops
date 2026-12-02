@@ -233,6 +233,9 @@ manifest = ModuleManifest(
             "Đối soát theo Mã NV", "/lifecycle/reconciliation", "git-compare-arrows", RECON_VIEW, NAV_WORK
         ),
         NavItem("Kho thiết bị", "/lifecycle/stock", "package", "lifecycle.job.view", NAV_ASSETS),
+        NavItem(
+            "Ma trận loại cấp phát", "/lifecycle/grants", "layout-grid", "lifecycle.grant.view", NAV_ASSETS
+        ),
         NavItem("Biên bản", "/lifecycle/documents", "file-text", "lifecycle.documents.view", NAV_ASSETS),
         NavItem(
             "Báo cáo chấm công", "/lifecycle/attendance", "clock", "lifecycle.attendance.export", NAV_REVIEWS
