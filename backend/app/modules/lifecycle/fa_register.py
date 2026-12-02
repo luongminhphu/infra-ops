@@ -438,6 +438,20 @@ def _line(kind: str, rs: list[dict[str, Any]], items: list[dict[str, Any]]) -> d
     return ln
 
 
+def _where(i: dict[str, Any]) -> str:
+    """Where an item sits: the zone it was found in for an extra (its user's department says nothing about
+    the place), otherwise the department of its SDP user, then the zone."""
+    first, second = (
+        (i.get("zone"), i.get("department"))
+        if i.get("count") == "extra"
+        else (
+            i.get("department"),
+            i.get("zone"),
+        )
+    )
+    return first or second or ""
+
+
 def _one_asset(rs: list[dict[str, Any]]) -> bool:
     """Several rows under one code with no quantity are the parts of ONE asset (an upgrade), not N units."""
     return len(rs) > 1 and all(r.get("quantity") is None for r in rs)
@@ -454,7 +468,7 @@ def _line_core(kind: str, rs: list[dict[str, Any]], items: list[dict[str, Any]])
         )
     )
     book = _triple(book_qty, _sum([r.get("cost") for r in rs]), _sum([r.get("net") for r in rs]))
-    place = first.get("department") or next((i.get("department") or i.get("zone") for i in items if i.get("department") or i.get("zone")), "")  # fmt: skip
+    place = first.get("department") or next((w for i in items if (w := _where(i))), "")
     line: dict[str, Any] = {
         "kind": kind,
         "code": first["code"],
@@ -534,7 +548,7 @@ def reconcile_registers(
             "asset_tag": i.get("asset_tag") or "",
             "serial": i.get("serial") or "",
             "fa_code": i.get("fa_code") or "",
-            "place": i.get("department") or i.get("zone") or "",
+            "place": _where(i),
             "count": i.get("count"),
             "qty": 1 if i.get("count") in ("found", "extra") else 0,
         }

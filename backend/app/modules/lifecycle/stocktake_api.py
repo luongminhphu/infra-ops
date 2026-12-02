@@ -42,7 +42,9 @@ from app.modules.lifecycle.models import (
     StocktakeArea,
     StocktakeItem,
     StocktakeZone,
+    SyncRun,
 )
+from app.modules.lifecycle.parsing import fold
 from app.modules.lifecycle.queries import latest_run
 from app.modules.lifecycle.settings import MODULE_ID
 from app.modules.lifecycle.settings import load as load_settings
@@ -630,6 +632,57 @@ class ExtraIn(BaseModel):
     seen_at: str = Field("", max_length=256)
     note: str = Field("", max_length=1000)
     zone_id: uuid.UUID | None = None  # required without view_all: the zone being walked
+    sdp_user_id: str | None = Field(None, max_length=64)  # the person using it ("" = nobody)
+
+
+async def _sdp_user_run(session: AsyncSession) -> SyncRun | None:
+    """Newest finished run that still holds SDP users (a partial run may lack them, retention may drop them)."""
+    return await session.scalar(
+        select(SyncRun)
+        .where(
+            SyncRun.finished_at.is_not(None),
+            SyncRun.status.in_(["success", "partial"]),
+            select(Snapshot.id).where(Snapshot.run_id == SyncRun.id, Snapshot.system == "sdp_user").exists(),
+        )
+        .order_by(SyncRun.started_at.desc())
+        .limit(1)
+    )
+
+
+@router.get("/stocktakes/{stocktake_id}/sdp-users")
+async def search_sdp_users(
+    stocktake_id: uuid.UUID,
+    q: str = Query(..., min_length=2, max_length=100),
+    user: CurrentUser = Depends(count_perm),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Find the SDP user of an asset found on site. Name, employee id and department only (no e-mail), and
+    only for someone who counts: with no view_all that means holding a zone of this stocktake."""
+    s = await _get(session, stocktake_id)
+    _open_for_count(s)
+    if not user.has("lifecycle.stocktake.view_all") and not await _my_zone_ids(session, user, s.id):
+        raise PermissionDenied("Bạn chưa được giao khu nào trong kỳ kiểm kê này.")
+    run = await _sdp_user_run(session)
+    if run is None:
+        return {"items": [], "available": False, "as_of": None}
+    needle = fold(q)
+    snaps = (
+        await session.scalars(
+            select(Snapshot).where(Snapshot.run_id == run.id, Snapshot.system == "sdp_user")
+        )
+    ).all()
+    items = [
+        {
+            "id": sn.external_id,
+            "name": sn.data.get("name"),
+            "employee_id": sn.data.get("employee_id"),
+            "department": sn.data.get("department"),
+        }
+        for sn in snaps
+        if needle in fold(f"{sn.data.get('name')} {sn.data.get('employee_id')} {sn.data.get('department')}")
+    ][:20]
+    when = run.finished_at or run.started_at
+    return {"items": items, "available": True, "as_of": when.isoformat() if when else None}
 
 
 @router.post("/stocktakes/{stocktake_id}/extras", status_code=201)
@@ -643,6 +696,24 @@ async def add_extra(
     s = await _get(session, stocktake_id, lock=True)
     _open_for_count(s)
     zone = await _walked_zone(session, user, s, body.zone_id)
+    person: Snapshot | None = None
+    if body.sdp_user_id:  # looked up server-side: never trust the name the client sends
+        run = await _sdp_user_run(session)
+        if run is None:
+            raise AppError(
+                "Chưa có dữ liệu user SDP (đồng bộ SDP chưa đọc được danh sách user).",
+                code="sdp_users_unavailable",
+            )
+        person = await session.scalar(
+            select(Snapshot).where(
+                Snapshot.run_id == run.id,
+                Snapshot.system == "sdp_user",
+                Snapshot.external_id == body.sdp_user_id,
+            )
+        )
+        if person is None:
+            raise AppError("Không tìm thấy user SDP đã chọn – tìm lại.", code="extra_bad_user")
+    pd = person.data if person else {}
     if not (body.serial.strip() or body.asset_tag.strip() or body.fa_code.strip()):
         raise AppError(
             "Nhập ít nhất serial, asset tag hoặc mã TSCĐ để nhận diện tài sản.", code="extra_no_code"
@@ -665,6 +736,10 @@ async def add_extra(
         asset_tag=body.asset_tag.strip() or None,
         fa_code=body.fa_code.strip() or None,
         zone_id=zone.id if zone else None,
+        user_name=pd.get("name"),
+        user_email=pd.get("email"),
+        employee_id=str(pd["employee_id"]) if pd.get("employee_id") else None,
+        department=pd.get("department"),
         count="extra",
         condition=body.condition,
         seen_at=body.seen_at.strip(),
@@ -682,7 +757,13 @@ async def add_extra(
         target_type="stocktake",
         target_id=str(s.id),
         target_label=f"{s.name} · {item.name}",
-        after={"serial": item.serial, "asset_tag": item.asset_tag, "fa_code": item.fa_code},
+        after={
+            "serial": item.serial,
+            "asset_tag": item.asset_tag,
+            "fa_code": item.fa_code,
+            "employee_id": item.employee_id,
+            "user_name": item.user_name,
+        },
     )
     await session.commit()
     return _item_out(item, s.rules_version)
