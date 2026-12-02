@@ -10,7 +10,7 @@ import asyncio
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import Select, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit.service import Actor, record
@@ -210,10 +210,9 @@ async def track_returns(
     return added
 
 
-async def baseline_assets(session: AsyncSession) -> dict[str, dict[str, Any]]:
-    """Asset snapshots of the newest data run that HAS any (a partial run that failed the asset read has none)."""
-    run_id = await session.scalar(
-        select(Snapshot.run_id)
+def _asset_runs() -> Select[Any]:
+    return (
+        select(Snapshot.run_id, SyncRun.started_at)
         .join(SyncRun, SyncRun.id == Snapshot.run_id)
         .where(
             Snapshot.system == "sdp_asset",
@@ -223,12 +222,24 @@ async def baseline_assets(session: AsyncSession) -> dict[str, dict[str, Any]]:
         .order_by(SyncRun.started_at.desc())
         .limit(1)
     )
-    if run_id is None:
-        return {}
+
+
+async def baseline_assets(session: AsyncSession) -> tuple[dict[str, dict[str, Any]], datetime | None]:
+    """Asset snapshots + start time of the baseline run: the newest data run with asset snapshots whose ledger
+    step finished (`stats.movements` set); before any such run exists, the newest run with asset snapshots."""
+    found = (await session.execute(_asset_runs().where(SyncRun.stats.has_key("movements")))).first() or (
+        await session.execute(_asset_runs())
+    ).first()
+    if found is None:
+        return {}, None
     rows = await session.scalars(
-        select(Snapshot).where(Snapshot.run_id == run_id, Snapshot.system == "sdp_asset")
+        select(Snapshot).where(Snapshot.run_id == found.run_id, Snapshot.system == "sdp_asset")
     )
-    return {s.external_id: s.data for s in rows.all()}
+    return {s.external_id: s.data for s in rows.all()}, found.started_at
+
+
+class LedgerTooManyChanges(Exception):
+    """Mass holder change in one run (SDP data fault?): the ledger is skipped and retried against the old baseline."""
 
 
 async def record_sync_movements(
@@ -239,19 +250,24 @@ async def record_sync_movements(
     settings: LifecycleSettings,
 ) -> int:
     """Handover ledger rows for holder changes since the last asset snapshot (changes made outside a Job)."""
-    prev = await baseline_assets(session)
+    prev, prev_started = await baseline_assets(session)
     if not prev:
         return 0
+    changes = diff_holders(prev, assets)
+    shared = len({str(a["id"]) for a in assets} & prev.keys())
+    if len(changes) > 20 and len({str(a["id"]) for _, a, _, _ in changes}) > 0.3 * shared:
+        raise LedgerTooManyChanges
     emp = {str(u["id"]): u.get("employee_id") or None for u in sdp_users}
     now = datetime.now(UTC)
     added = 0
-    for direction, a, uid, name in diff_holders(prev, assets):
+    for direction, a, uid, name in changes:
         at, at_source = now, "detected"
         try:
             parsed = datetime.fromisoformat(a["updated_at"]) if a.get("updated_at") else None
         except ValueError:
             parsed = None
-        if parsed is not None and parsed <= now:
+        # an update before the baseline run was already seen by it: this change is only now detected
+        if parsed is not None and (prev_started is None or parsed >= prev_started) and parsed <= now:
             at, at_source = parsed, "sdp_updated"
         fa = (a.get("udf") or {}).get(settings.asset_fa_code_field) if settings.asset_fa_code_field else None
         row = await record_movement(
@@ -490,11 +506,6 @@ async def _sync(
     bs_users = normalize.merge_biostar_users(read_users)
     if sources["assets"]:
         stats["assets_returned"] = await track_returns(session, assets, settings)
-        try:  # the ledger must never break the sync; a savepoint keeps the main transaction clean
-            async with session.begin_nested():
-                stats["movements"] = await record_sync_movements(session, run, assets, sdp_users, settings)
-        except Exception as exc:
-            errors["movements"] = _err(exc)
 
     for system, items, key in (
         ("sdp_user", sdp_users, "id"),
@@ -564,6 +575,17 @@ async def _sync(
         from app.modules.lifecycle.assignment import sync_assignees
 
         stats["jobs_reassigned"] = await sync_assignees(session)
+    if sources["assets"]:
+        try:  # the ledger must never break the sync; a savepoint keeps the main transaction clean
+            async with session.begin_nested():
+                stats["movements"] = await record_sync_movements(session, run, assets, sdp_users, settings)
+        except LedgerTooManyChanges:
+            errors["movements"] = (
+                "Quá nhiều thay đổi người giữ trong một lần đồng bộ – bỏ qua ghi sổ, kiểm tra SDP."
+            )
+        except Exception:
+            log.exception("ledger_failed", run_id=str(run.id))
+            errors["movements"] = "Không ghi được sổ bàn giao – xem log."
     run.stats = stats
     run.errors = errors
     run.notes = result.notes
@@ -585,16 +607,14 @@ async def _sync(
     )
     # Also the newest run with asset snapshots: the baseline of the handover ledger, even after several runs
     # that failed the asset read.
-    keep_assets = (
-        select(Snapshot.run_id)
-        .join(SyncRun, SyncRun.id == Snapshot.run_id)
-        .where(Snapshot.system == "sdp_asset")
-        .order_by(SyncRun.started_at.desc())
-        .limit(1)
-    )
+    keep_assets = select(_asset_runs().subquery().c.run_id)
+    keep_ledger = select(_asset_runs().where(SyncRun.stats.has_key("movements")).subquery().c.run_id)
     await session.execute(
         delete(Snapshot).where(
-            Snapshot.run_id != run.id, Snapshot.run_id.not_in(keep), Snapshot.run_id.not_in(keep_assets)
+            Snapshot.run_id != run.id,
+            Snapshot.run_id.not_in(keep),
+            Snapshot.run_id.not_in(keep_assets),
+            Snapshot.run_id.not_in(keep_ledger),
         )
     )
     cutoff = datetime.now(UTC) - timedelta(days=settings.snapshot_retention_days)

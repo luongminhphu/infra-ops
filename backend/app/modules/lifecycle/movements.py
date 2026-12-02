@@ -49,6 +49,7 @@ async def record_movement(
         .where(AssetMovement.asset_id == asset_id)
         .order_by(AssetMovement.created_at.desc(), AssetMovement.id.desc())
         .limit(1)
+        .with_for_update()
     )
     fields = {
         "asset_name": _cut(asset.get("name"), 256),

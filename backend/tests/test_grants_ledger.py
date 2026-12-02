@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 from datetime import UTC, datetime
 
 import pytest
@@ -68,7 +69,9 @@ def _at(d: int = 10) -> datetime:
 
 async def _audit(action: str) -> list[AuditLog]:
     async with get_sessionmaker()() as s:
-        return list((await s.scalars(select(AuditLog).where(AuditLog.action == action))).all())
+        return list(
+            (await s.scalars(select(AuditLog).where(AuditLog.action == action).order_by(AuditLog.id))).all()
+        )
 
 
 async def test_month_boundary_and_job_visibility(admin, client) -> None:  # type: ignore[no-untyped-def]
@@ -190,3 +193,55 @@ async def test_export_and_next_action(admin, client) -> None:  # type: ignore[no
     await _login(admin, client, "gl-viewer@test.local", "viewer")
     items = (await client.get("/api/core/me/next")).json().get("items", [])
     assert not any(i["key"] == "lifecycle.grants.unclassified" for i in items)
+    await _login(admin, client, "gl-op@test.local", "operator")
+    hrefs = [
+        i["href"]
+        for i in (await client.get("/api/core/me/next")).json()["items"]
+        if i["key"] == "lifecycle.grants.unclassified"
+    ]
+    assert re.search(r"&month=\d{4}-\d{2}$", hrefs[0])
+
+
+async def test_reconcile_many_rows_audit_and_frozen_status(admin) -> None:  # type: ignore[no-untyped-def]
+    ids = [await _add(f"glxb{i}", _at(), type_key="adhoc") for i in range(120)]
+    r = await admin.post(f"{G}/reconcile", json={"ids": ids, "note": "bulk"})
+    assert r.status_code == 200, r.text
+    a = next(x for x in await _audit("lifecycle.grant_reconciled") if ids[0] in x.after["ids"])
+    assert a.target_id == M and len(a.after["ids"]) == 120 and str(ids[0]) in a.after["snapshots"]
+
+    def get(items: list[dict]) -> dict:  # type: ignore[type-arg]
+        return next(i for i in items if i["id"] == ids[0])
+
+    before = get((await admin.get(f"{G}/movements", params={"month": M})).json()["items"])["status"]
+    assert before["frozen"] is True
+    async with get_sessionmaker()() as s:  # new evidence after the period was closed
+        s.add(
+            Document(
+                kind="lifecycle.handover", module_id="lifecycle", status="signed", number="ZZ-BB-9",
+                subject_key=EMP, data={"assets": [{"sdp_asset_id": "glxb0"}]}, created_by="t",
+                signed_at=datetime(2031, 3, 20, tzinfo=UTC),
+            )
+        )  # fmt: skip
+        await s.commit()
+    after = get((await admin.get(f"{G}/movements", params={"month": M})).json()["items"])["status"]
+    assert after == before
+
+
+async def test_old_document_is_not_reused_for_a_reissue(admin) -> None:  # type: ignore[no-untyped-def]
+    from app.modules.lifecycle.grants_api import _documents
+
+    h1 = await _add("glx8", datetime(2031, 1, 10, 5, tzinfo=UTC), type_key="adhoc")
+    await _add("glx8", datetime(2031, 2, 10, 5, tzinfo=UTC), "return")
+    h2 = await _add("glx8", datetime(2031, 6, 10, 5, tzinfo=UTC), type_key="adhoc")
+    async with get_sessionmaker()() as s:
+        s.add(
+            Document(
+                kind="lifecycle.handover", module_id="lifecycle", status="signed", number="ZZ-BB-OLD",
+                subject_key=EMP, data={"assets": [{"sdp_asset_id": "glx8"}]}, created_by="t",
+                signed_at=datetime(2031, 1, 11, tzinfo=UTC),
+            )
+        )  # fmt: skip
+        await s.commit()
+        rows = list((await s.scalars(select(AssetMovement).where(AssetMovement.asset_id == "glx8"))).all())
+        got = await _documents(s, rows)
+    assert got[h1] == "ZZ-BB-OLD" and got[h2] is None

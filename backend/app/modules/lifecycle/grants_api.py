@@ -85,7 +85,10 @@ def _month_range(month: str | None) -> tuple[datetime, datetime]:
 
 
 async def _documents(session: AsyncSession, rows: list[AssetMovement]) -> dict[int, str | None]:
-    """Signed biên bản per row id: one query for every employee on the page, matched in Python by asset."""
+    """Signed biên bản per row id: one query for every employee on the page, matched in Python by asset.
+
+    A document only counts when signed at/after the asset's previous opposite-direction row (a re-issue in
+    June must not reuse January's biên bản)."""
     emp = {r.employee_id for r in rows if r.employee_id}
     docs = (
         (
@@ -102,12 +105,32 @@ async def _documents(session: AsyncSession, rows: list[AssetMovement]) -> dict[i
         if emp
         else []
     )
-    index: dict[tuple[str, str, str], str | None] = {}
+    index: dict[tuple[str, str, str], list[tuple[datetime, str | None]]] = {}
     for d in docs:
+        when = d.signed_at or d.finalized_at or d.created_at
         for a in (d.data or {}).get("assets") or []:
             if isinstance(a, dict) and a.get("sdp_asset_id"):
-                index[(d.kind, d.subject_key or "", str(a["sdp_asset_id"]))] = d.number
-    return {r.id: index.get((KIND[r.direction], r.employee_id or "", r.asset_id)) for r in rows}
+                index.setdefault((d.kind, d.subject_key or "", str(a["sdp_asset_id"])), []).append(
+                    (when, d.number)
+                )
+    history: dict[str, list[tuple[datetime, int, str]]] = {}
+    if index:
+        for aid, at, mid, direction in await session.execute(
+            select(AssetMovement.asset_id, AssetMovement.at, AssetMovement.id, AssetMovement.direction).where(
+                AssetMovement.asset_id.in_({r.asset_id for r in rows})
+            )
+        ):
+            history.setdefault(aid, []).append((at, mid, direction))
+    out: dict[int, str | None] = {}
+    for r in rows:
+        cands = index.get((KIND[r.direction], r.employee_id or "", r.asset_id), [])
+        prior = [
+            at for at, mid, d in history.get(r.asset_id, []) if d != r.direction and (at, mid) < (r.at, r.id)
+        ]
+        floor = max(prior, default=None)
+        ok = [n for when, n in cands if floor is None or when >= floor]
+        out[r.id] = ok[-1] if ok else None
+    return out
 
 
 def _row_dict(r: AssetMovement) -> dict[str, Any]:
@@ -127,8 +150,22 @@ def _status(
     return reqs, evaluate(reqs, r.checks or {}, facts, classified=classified)
 
 
+def _view(
+    r: AssetMovement, policy: grants.GrantPolicy, doc: str | None
+) -> tuple[dict[str, Any], str | None, str | None]:
+    """(status, type name, Sổ TSCĐ text). A reconciled row shows its frozen snapshot: later policy edits or new
+    evidence never change a closed period."""
+    snap = r.reconcile_snapshot if r.reconciled_at else None
+    if snap and "complete" in snap:
+        ev = {k: snap[k] for k in ("items", "complete", "missing")} | {"frozen": True}
+        return ev, snap.get("type_name"), snap.get("fa_impact")
+    ev = _status(r, policy, doc)[1] | {"frozen": False}
+    t = next((t for t in policy.types if t.key == r.type_key), None)
+    return ev, t.name if t else None, t.fa_impact if t else None
+
+
 def _movement_out(
-    r: AssetMovement, ev: dict[str, Any], doc: str | None, user: CurrentUser, types: dict[str, str]
+    r: AssetMovement, ev: dict[str, Any], doc: str | None, user: CurrentUser, type_name: str | None
 ) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": r.id,
@@ -147,7 +184,7 @@ def _movement_out(
         "source": r.source,
         "request_ref": r.request_ref,
         "type_key": r.type_key,
-        "type_name": types.get(r.type_key or ""),
+        "type_name": type_name,
         "type_auto": r.type_auto,
         "status": ev,
         "reconciled_by": r.reconciled_by,
@@ -184,13 +221,12 @@ async def list_movements(
     truncated = len(rows) > LIST_LIMIT
     rows = rows[:LIST_LIMIT]
     policy = await grants.load(session)
-    types = {t.key: t.name for t in policy.types}
     docs = await _documents(session, rows)
     items: list[dict[str, Any]] = []
     summary = {"total": 0, "complete": 0, "missing": 0, "unclassified": 0, "unreconciled": 0}
     for r in rows:
-        _, ev = _status(r, policy, docs[r.id])
-        out = _movement_out(r, ev, docs[r.id], user, types)
+        ev, type_name, _ = _view(r, policy, docs[r.id])
+        out = _movement_out(r, ev, docs[r.id], user, type_name)
         unclassified = r.direction == "handover" and r.type_key is None
         summary["total"] += 1
         summary["complete" if ev["complete"] else "missing"] += 1
@@ -342,10 +378,16 @@ async def reconcile(
             details={"ids": gaps},
         )
     now = datetime.now(TZ)
+    months = {r.at.astimezone(TZ).strftime("%Y-%m") for r in rows}
     for r in rows:
         r.reconciled_by, r.reconciled_at, r.reconcile_note = user.upn, now, note
         r.reconcile_snapshot = {
             "type_key": r.type_key,
+            "type_name": next((t.name for t in policy.types if t.key == r.type_key), None),
+            "fa_impact": next((t.fa_impact for t in policy.types if t.key == r.type_key), None),
+            "request_ref": r.request_ref,
+            "complete": evals[r.id]["complete"],
+            "missing": evals[r.id]["missing"],
             "items": evals[r.id]["items"],
             "documents": {r.direction: docs[r.id]},
         }
@@ -355,9 +397,21 @@ async def reconcile(
         module_id=MODULE_ID,
         action="lifecycle.grant_reconciled",
         target_type="asset_movement",
-        target_id=",".join(str(r.id) for r in rows),
+        target_id=months.pop()
+        if len(months) == 1
+        else None,  # ids can exceed the column: they are in `after`
         target_label=f"{len(rows)} dòng",
-        after={"ids": [r.id for r in rows], "missing_rows": len(gaps), "note": note},
+        after={
+            "ids": [r.id for r in rows],
+            "missing_rows": len(gaps),
+            "note": note,
+            "snapshots": {
+                str(r.id): {k: r.reconcile_snapshot[k] for k in ("type_key", "complete", "missing")}
+                | {"document": docs[r.id]}
+                for r in rows
+                if r.reconcile_snapshot
+            },
+        },
     )
     await session.commit()
     return {"reconciled": len(rows), "missing_rows": len(gaps)}
@@ -412,7 +466,6 @@ async def export_movements(
     if len(rows) > EXPORT_LIMIT:
         raise AppError(f"Quá {EXPORT_LIMIT} dòng, không xuất được tháng này.", code="grant_export_too_large")
     policy = await grants.load(session)
-    types = {t.key: t for t in policy.types}
     docs = await _documents(session, rows)
     wb = Workbook()
     ws = wb.active
@@ -425,9 +478,8 @@ async def export_movements(
         [12, 10, 14, 28, 14, 14, 10, 24, 14, 12, 44, 40, 28, 40],
     )  # fmt: skip
     for r in rows:
-        _, ev = _status(r, policy, docs[r.id])
-        t = types.get(r.type_key or "")
-        if r.direction == "handover" and not t:
+        ev, type_name, fa_impact = _view(r, policy, docs[r.id])
+        if r.direction == "handover" and not r.type_key:
             state = "Chưa phân loại"
         elif ev["complete"]:
             state = "Đủ"
@@ -436,9 +488,9 @@ async def export_movements(
         ws.append(
             [safe(v) for v in (
                 fmt_date(r.at), "Bàn giao" if r.direction == "handover" else "Thu hồi",
-                t.name if t else "", r.asset_name or "", r.asset_tag or "", r.fa_code or "",
+                type_name or "", r.asset_name or "", r.asset_tag or "", r.fa_code or "",
                 r.employee_id or "", r.person_name or "", "Job" if r.source == "job" else "Đồng bộ SDP",
-                r.request_ref or "", state, t.fa_impact if t else "",
+                r.request_ref or "", state, fa_impact or "",
                 f"{r.reconciled_by}, {fmt_date(r.reconciled_at)}" if r.reconciled_at else "",
                 r.reconcile_note,
             )]
@@ -468,13 +520,15 @@ async def next_action(session: AsyncSession, user: Any) -> list[dict[str, Any]]:
     """One item while handovers of this or last month are still unclassified."""
     now = datetime.now(TZ)
     start = datetime(now.year - (now.month == 1), (now.month - 2) % 12 + 1, 1, tzinfo=TZ)
-    n = await session.scalar(
-        select(func.count())
-        .select_from(AssetMovement)
-        .where(
-            AssetMovement.direction == "handover", AssetMovement.type_key.is_(None), AssetMovement.at >= start
+    n, oldest = (
+        await session.execute(
+            select(func.count(), func.min(AssetMovement.at)).where(
+                AssetMovement.direction == "handover",
+                AssetMovement.type_key.is_(None),
+                AssetMovement.at >= start,
+            )
         )
-    )
+    ).one()
     if not n:
         return []
     return [
@@ -485,7 +539,7 @@ async def next_action(session: AsyncSession, user: Any) -> list[dict[str, Any]]:
             "title": f"{n} lần cấp phát chưa phân loại",
             "detail": "Tháng này và tháng trước",
             "due": None,
-            "href": "/lifecycle/grants?tab=reconcile&status=unclassified",
+            "href": f"/lifecycle/grants?tab=reconcile&status=unclassified&month={oldest.astimezone(TZ):%Y-%m}",
             "action": "Phân loại",
         }
     ]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -11,7 +12,7 @@ import respx
 from sqlalchemy import select
 
 from app.core.db import get_sessionmaker
-from app.modules.lifecycle.models import AssetMovement, Snapshot
+from app.modules.lifecycle.models import AssetMovement, Snapshot, SyncRun
 from app.modules.lifecycle.movements import diff_holders, record_movement
 from tests.lifecycle_fixtures import ms, sdp_ok
 from tests.test_lifecycle_api import _sync, configured, mock_systems  # noqa: F401 (fixture)
@@ -39,7 +40,7 @@ def test_diff_holders_pure() -> None:
     ]
 
 
-def _raw(i: str, user: str | None, day: int | None = None) -> dict[str, Any]:
+def _raw(i: str, user: str | None, day: int | str | None = None) -> dict[str, Any]:
     raw: dict[str, Any] = {
         "id": i,
         "name": f"PC-{i}",
@@ -49,8 +50,10 @@ def _raw(i: str, user: str | None, day: int | None = None) -> dict[str, Any]:
     }
     if user:
         raw["user"] = {"id": user, "name": "x"}
-    if day:
-        raw["last_updated_time"] = ms(day)
+    if day == "now":
+        raw["last_updated_time"] = {"value": str(int(time.time() * 1000))}
+    elif day:
+        raw["last_updated_time"] = ms(int(day))
     return raw
 
 
@@ -84,8 +87,8 @@ async def test_sync_records_holder_changes(admin, configured, respx_mock) -> Non
     assert (await _sync())["status"] in ("success", "partial")
     assert await _rows(a, b) == []  # first run with assets: no baseline, nothing written
 
-    # u2 -> u1 (updated 5 Nov 2026), and b handed to u1 outside any Job.
-    _serve(routes, [_raw(a, "u1", 5), _raw(b, "u1", 5)])
+    # u2 -> u1 (updated after the baseline run), and b handed to u1 outside any Job.
+    _serve(routes, [_raw(a, "u1", "now"), _raw(b, "u1", "now")])
     assert (await _sync())["movements"] == 3
     rows = await _rows(a, b)
     assert [(r.asset_id, r.direction, r.sdp_user_id, r.employee_id, r.source) for r in rows] == [
@@ -93,7 +96,7 @@ async def test_sync_records_holder_changes(admin, configured, respx_mock) -> Non
         (a, "handover", "u1", "003551", "sync"),
         (b, "handover", "u1", "003551", "sync"),
     ]
-    assert rows[1].at_source == "sdp_updated" and rows[1].at.year == 2026 and rows[1].at.month == 11
+    assert rows[1].at_source == "sdp_updated"
 
     assert (await _sync())["movements"] == 0  # nothing changed
     assert len(await _rows(a, b)) == 3
@@ -140,3 +143,66 @@ async def test_job_row_is_not_duplicated_by_sync(admin, configured, respx_mock) 
     assert (await _sync())["movements"] == 0
     rows = await _rows(a)
     assert [(r.direction, r.source) for r in rows] == [("handover", "job")]
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_update_before_baseline_is_only_detected(admin, configured, respx_mock) -> None:  # type: ignore[no-untyped-def]  # noqa: F811
+    routes = mock_systems(respx_mock)
+    a = f"mvE{uuid.uuid4().hex[:6]}"
+    _serve(routes, [_raw(a, "u2")])
+    await _sync()
+    _serve(routes, [_raw(a, "u1", 5)])  # SDP says 5 Nov 2026: before the baseline run saw the asset
+    assert (await _sync())["movements"] == 2
+    assert {r.at_source for r in await _rows(a)} == {"detected"}
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_baseline_is_a_run_whose_ledger_finished(admin, configured, respx_mock) -> None:  # type: ignore[no-untyped-def]  # noqa: F811
+    routes = mock_systems(respx_mock)
+    a = f"mvF{uuid.uuid4().hex[:6]}"
+    _serve(routes, [_raw(a, "u2")])
+    await _sync()
+    users_side = routes["users"].side_effect
+    routes["users"].mock(return_value=httpx.Response(500, json={}))  # run 2: assets read, users not
+    _serve(routes, [_raw(a, "u1", "now")])
+    bad = await _sync()
+    assert "movements" not in bad  # users unread: no ledger step (status depends on leftover profiles)
+    assert await _rows(a) == []
+    routes["users"].side_effect = users_side
+    routes["users"].return_value = None
+    assert (await _sync())["movements"] == 2  # compared against run 1, not the ledger-less run 2
+    assert [r.direction for r in await _rows(a)] == ["return", "handover"]
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_mass_change_skips_ledger_and_retries(admin, configured, respx_mock) -> None:  # type: ignore[no-untyped-def]  # noqa: F811
+    routes = mock_systems(respx_mock)
+    ids = [f"mvG{uuid.uuid4().hex[:5]}{i}" for i in range(22)]
+    _serve(routes, [_raw(i, "u2") for i in ids])
+    await _sync()
+    _serve(routes, [_raw(i, "u1", "now") for i in ids])
+    res = await _sync()
+    assert "movements" not in res and res["status"] == "partial"
+    assert await _rows(*ids) == []
+    async with get_sessionmaker()() as s:
+        run = await s.get(SyncRun, uuid.UUID(res["run_id"]))
+        assert run.errors["movements"].startswith("Quá nhiều thay đổi")
+    # Next run: only 2 assets differ from the (kept) baseline -> written.
+    _serve(routes, [_raw(i, "u1" if n < 2 else "u2", "now") for n, i in enumerate(ids)])
+    assert (await _sync())["movements"] == 4
+
+
+@respx.mock(assert_all_mocked=True, assert_all_called=False)
+async def test_ledger_failure_hides_exception_text(admin, configured, respx_mock, monkeypatch) -> None:  # type: ignore[no-untyped-def]  # noqa: F811
+    from app.modules.lifecycle import sync as sync_mod
+
+    async def boom(*a: Any, **k: Any) -> int:
+        raise RuntimeError("secret-detail")
+
+    monkeypatch.setattr(sync_mod, "record_sync_movements", boom)
+    routes = mock_systems(respx_mock)
+    _serve(routes, [_raw(f"mvH{uuid.uuid4().hex[:6]}", "u2")])
+    res = await _sync()
+    async with get_sessionmaker()() as s:
+        run = await s.get(SyncRun, uuid.UUID(res["run_id"]))
+        assert run.errors["movements"] == "Không ghi được sổ bàn giao – xem log."
