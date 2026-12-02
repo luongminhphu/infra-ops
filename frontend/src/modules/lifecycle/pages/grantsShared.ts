@@ -51,6 +51,8 @@ export interface MatrixDevice {
 export interface PolicyOut {
   policy: GrantPolicy;
   devices: MatrixDevice[];
+  unknown_value_devices?: string[];
+  orphaned?: Record<string, number>;
   is_default: boolean;
   updated_by: string | null;
 }
@@ -100,7 +102,7 @@ export function nextStep(
 }
 
 /** Stable item key from a label: a-z0-9_ without accents, unique among `taken`. */
-export function slugKey(label: string, taken: Set<string>): string {
+export function slugKey(label: string, taken: Set<string>, max = 36): string {
   const base =
     label
       .normalize("NFD")
@@ -109,8 +111,23 @@ export function slugKey(label: string, taken: Set<string>): string {
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "_")
       .replace(/^_+|_+$/g, "")
-      .slice(0, 36) || "muc";
+      .slice(0, max) || "muc";
   let key = base;
-  for (let n = 2; taken.has(key); n++) key = `${base}_${n}`;
+  for (let n = 2; taken.has(key); n++) key = `${base.slice(0, max - String(n).length - 1)}_${n}`;
   return key;
+}
+
+/** Key of the situation the Job onboard assigns by itself (stock hand-over). */
+export const ONBOARD_STOCK_KEY = "a1_stock";
+export const KEY_MAX = 32;
+
+/** Situation key -> code of the earlier situation that always wins first (its conditions are a subset of this one's), so this one is never picked automatically. */
+export function shadowedBy(types: GrantType[]): Map<string, string> {
+  const out = new Map<string, string>();
+  types.forEach((b, j) => {
+    if (b.when.length === 0) return;
+    const a = types.slice(0, j).find((x) => x.when.length > 0 && x.when.every((c) => b.when.some((w) => w.question === c.question && w.answer === c.answer)));
+    if (a) out.set(b.key || `#${j}`, a.code || a.name || "?");
+  });
+  return out;
 }

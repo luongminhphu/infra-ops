@@ -7,7 +7,7 @@ import { Button } from "@/core/ui/button";
 import { EmptyState, Panel } from "@/core/ui/feedback";
 import { HelpTip } from "@/core/ui/help-tip";
 import { isValuable, toneOf, type GrantType, type PolicyOut, type Tone } from "./grantsShared";
-import { GrantsEditor } from "./GrantsEditor";
+import { GrantsEditor, UnknownValueWarning } from "./GrantsEditor";
 import { GrantsTree } from "./GrantsTree";
 
 export function TypeBadge({ code, name, tone, className }: { code?: string | null; name: string; tone: Tone; className?: string }) {
@@ -90,6 +90,7 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
             ))}
           </ul>
         )}
+        {(data.unknown_value_devices?.length ?? 0) > 0 && <UnknownValueWarning labels={data.unknown_value_devices!} />}
       </Panel>
 
       <Panel

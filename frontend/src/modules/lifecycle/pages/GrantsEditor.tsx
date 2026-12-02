@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, CircleAlert, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, CircleAlert, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorDetails } from "@/core/api/client";
 import { cn } from "@/core/lib/cn";
@@ -11,8 +11,11 @@ import { Field, Input, Select, Textarea } from "@/core/ui/field";
 import { Tabs } from "@/core/ui/tabs";
 import {
   API,
+  KEY_MAX,
+  ONBOARD_STOCK_KEY,
   POLICY_KEY,
   isValuable,
+  shadowedBy,
   slugKey,
   type EvidenceAuto,
   type GrantItem,
@@ -51,6 +54,15 @@ const Remove = ({ what, onClick, disabled, title }: { what: string; onClick: () 
   </Button>
 );
 
+export function UnknownValueWarning({ labels }: { labels: string[] }) {
+  return (
+    <p role="status" className="mt-3 flex items-start gap-2 rounded-sm bg-waiting-soft px-2.5 py-2 text-sm text-waiting">
+      <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      Nhãn giá trị lớn không còn khớp cột nào của Ma trận cấp phát thiết bị: {labels.join(", ")}. Mở Sửa ma trận để bỏ chọn hoặc sửa lại.
+    </p>
+  );
+}
+
 const blankType = (context: string): GrantType => ({
   key: "", code: "", context, name: "", when: [], approvals: [], self_approval: "", steps: [], evidence: [],
   requester: "", basis: "", source: "", fa_impact: "", note: "",
@@ -62,12 +74,18 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
   const [section, setSection] = useState<string>("types");
   const [sel, setSel] = useState(0);
   const [del, setDel] = useState(false);
+  const [confirmSave, setConfirmSave] = useState<GrantPolicy | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [err, setErr] = useState("");
   const t = draft.types[sel];
   const patch = (p: Partial<GrantPolicy>) => setDraft((d) => ({ ...d, ...p }));
   const patchType = (p: Partial<GrantType>) => patch({ types: draft.types.map((x, i) => (i === sel ? { ...x, ...p } : x)) });
   const usedQuestions = new Set(draft.types.flatMap((x) => x.when.map((w) => w.question)));
+  const shadow = shadowedBy(draft.types);
+  const codeTaken = (i: number) => {
+    const c = draft.types[i]!.code.trim().toLowerCase();
+    return c !== "" && draft.types.some((x, j) => j !== i && x.code.trim().toLowerCase() === c);
+  };
   const usedContexts = new Set(draft.types.map((x) => x.context));
 
   const save = useMutation({
@@ -75,6 +93,8 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
     onSuccess: (out) => {
       qc.setQueryData(POLICY_KEY, out);
       toast.success("Đã lưu ma trận cấp phát");
+      const orphaned = Object.values(out.orphaned ?? {}).reduce((a, b) => a + b, 0);
+      if (orphaned > 0) toast.warning(`${orphaned} dòng chưa đối soát đang dùng tình huống vừa xoá – các dòng này chuyển về chưa phân loại.`);
       onClose();
     },
     onError: (e) => setErr(errorDetails(e)),
@@ -89,7 +109,7 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
       draft.questions.some((q) => blank(q.text)) ||
       draft.types.some(
         (x) =>
-          blank(x.code) || blank(x.name) || x.steps.some(blank) || x.approvals.some((a) => blank(a.label)) || x.evidence.some((a) => blank(a.label)) ||
+          blank(x.code) || blank(x.name) || codeTaken(draft.types.indexOf(x)) || x.steps.some(blank) || x.approvals.some((a) => blank(a.label)) || x.evidence.some((a) => blank(a.label)) ||
           new Set(x.when.map((w) => w.question)).size !== x.when.length,
       );
     if (bad) {
@@ -97,21 +117,21 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
       return;
     }
     // New rows (empty key) get a stable key from their label; existing keys never change.
-    const withKeys = <T extends { key: string }>(items: T[], label: (i: T) => string): T[] => {
+    const withKeys = <T extends { key: string }>(items: T[], label: (i: T) => string, max?: number): T[] => {
       const taken = new Set(items.map((i) => i.key).filter(Boolean));
       return items.map((i) => {
         if (i.key) return i;
-        const key = slugKey(label(i), taken);
+        const key = slugKey(label(i), taken, max);
         taken.add(key);
         return { ...i, key };
       });
     };
     const clean = (a: GrantItem) => ({ ...a, label: a.label.trim() });
-    save.mutate({
+    const body: GrantPolicy = {
       value_devices: draft.value_devices,
       contexts: draft.contexts.map((c) => ({ ...c, name: c.name.trim(), summary: c.summary.trim() })),
       questions: draft.questions.map((q) => ({ ...q, text: q.text.trim() })),
-      types: withKeys(draft.types, (x) => x.name).map((x) => ({
+      types: withKeys(draft.types, (x) => x.name, KEY_MAX).map((x) => ({
         ...x,
         code: x.code.trim(),
         name: x.name.trim(),
@@ -119,8 +139,12 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
         approvals: withKeys(x.approvals, (a) => a.label).map(clean),
         evidence: withKeys(x.evidence, (a) => a.label).map((e) => ({ ...clean(e), auto: e.auto })),
       })),
-    });
+    };
+    // Removing a saved situation turns the unreconciled rows that use it into "unclassified": ask first.
+    if (removedTypes(body).length > 0) setConfirmSave(body);
+    else save.mutate(body);
   };
+  const removedTypes = (p: GrantPolicy) => data.policy.types.filter((o) => !p.types.some((x) => x.key === o.key));
 
   // Reordering is within a context: swap with the neighbouring situation of the same context.
   const moveType = (i: number, dir: -1 | 1) => {
@@ -164,6 +188,7 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
                     >
                       <strong className="font-semibold">{x.code || "?"}</strong>
                       <span className="truncate">{x.name || "Tình huống mới"}</span>
+                      {shadow.has(x.key || `#${i}`) && <TriangleAlert className="size-4 shrink-0 text-waiting" aria-label={`Bị ${shadow.get(x.key || `#${i}`)} che`} role="img" />}
                     </button>
                     <Button variant="ghost" size="icon" aria-label={`Lên: ${x.code || x.name || "tình huống"}`} disabled={!canMove(i, -1)} onClick={() => moveType(i, -1)}>
                       <ArrowUp className="size-4" aria-hidden="true" />
@@ -186,7 +211,7 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
       {t ? (
         <div className="min-w-0 space-y-4">
           <div className="flex flex-wrap items-start gap-3">
-            <Field label="Mã hiển thị" required className="w-28" error={REQ} showError={nameErr(t.code)}>
+            <Field label="Mã hiển thị" required className="w-28" error={t.code.trim() ? "Mã đã dùng ở tình huống khác" : REQ} showError={nameErr(t.code) || (submitted && codeTaken(sel))}>
               <Input value={t.code} maxLength={8} onChange={(e) => patchType({ code: e.target.value })} />
             </Field>
             <Field label="Tên tình huống" required className="min-w-48 flex-1" error={REQ} showError={nameErr(t.name)}>
@@ -199,6 +224,18 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
             </Field>
           </div>
 
+          {t.key === ONBOARD_STOCK_KEY && (
+            <p className="flex items-start gap-2 rounded-sm bg-surface-2 p-2 text-sm">
+              <CircleAlert className="mt-0.5 size-4 shrink-0 text-progress" aria-hidden="true" />
+              Job onboard tự gán tình huống này.
+            </p>
+          )}
+          {shadow.has(t.key || `#${sel}`) && (
+            <p role="status" className="flex items-start gap-2 rounded-sm bg-waiting-soft p-2 text-sm text-waiting">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              Bị {shadow.get(t.key || `#${sel}`)} che: tình huống đứng trước có điều kiện nằm trọn trong điều kiện này nên phân loại tự động không bao giờ chọn nó. Đổi thứ tự hoặc thêm điều kiện cho tình huống kia.
+            </p>
+          )}
           <fieldset className="space-y-2">
             <legend className="text-sm font-medium">Điều kiện (khớp tất cả thì chọn tình huống này)</legend>
             {t.when.length === 0 && <p className="text-sm text-muted">Không có điều kiện: chỉ gán tay, phân loại nhanh không bao giờ chọn.</p>}
@@ -392,6 +429,7 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
       <fieldset className="space-y-2">
         <legend className="text-sm font-medium">Nhóm thiết bị giá trị lớn</legend>
         {data.devices.length === 0 && <p className="text-sm text-muted">Chưa có cột thiết bị trong Ma trận cấp phát thiết bị.</p>}
+        {(data.unknown_value_devices?.length ?? 0) > 0 && <UnknownValueWarning labels={data.unknown_value_devices!} />}
         <div className="flex flex-wrap gap-3">
           {data.devices.map((d) => (
             <label key={d.label} className="inline-flex cursor-pointer items-center gap-2">
@@ -446,6 +484,12 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
       {del && t && (
         <ConfirmDialog open onClose={() => setDel(false)} onConfirm={removeType} title="Xoá tình huống" confirmLabel="Xoá tình huống">
           Xoá tình huống {t.code} {t.name}? Các dòng đối soát đang dùng tình huống này (chưa đối soát) sẽ thành chưa phân loại sau khi lưu.
+          {t.key === ONBOARD_STOCK_KEY && " Đây là tình huống Job onboard tự gán: sau khi xoá, các dòng do Job ghi sẽ là chưa phân loại."}
+        </ConfirmDialog>
+      )}
+      {confirmSave && (
+        <ConfirmDialog open onClose={() => setConfirmSave(null)} onConfirm={() => { save.mutate(confirmSave); setConfirmSave(null); }} title="Lưu và xoá tình huống" confirmLabel="Lưu ma trận">
+          Các tình huống sẽ bị xoá: {removedTypes(confirmSave).map((x) => x.code || x.name).join(", ")}. Các dòng chưa đối soát đang dùng chúng sẽ chuyển về chưa phân loại.
         </ConfirmDialog>
       )}
     </>

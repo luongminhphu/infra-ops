@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const perms = new Set<string>();
 vi.mock("@/core/auth/AuthProvider", () => ({ useAuth: () => ({ can: (p: string) => perms.has(p) }) }));
+const toast = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn() }));
+vi.mock("sonner", () => ({ toast }));
 const api = vi.hoisted(() => vi.fn());
 vi.mock("@/core/api/client", () => ({ api, errorMessage: String, errorDetails: String }));
 
@@ -87,6 +89,12 @@ describe("slugKey", () => {
     expect(slugKey("Biên bản đã ký", new Set(["bien_ban_da_ky"]))).toBe("bien_ban_da_ky_2");
     expect(slugKey("???", new Set())).toBe("muc");
   });
+  it("caps the key length, suffix included", () => {
+    const long = "x".repeat(50);
+    const k = slugKey(long, new Set(), 32);
+    expect(k).toHaveLength(32);
+    expect(slugKey(long, new Set([k]), 32)).toHaveLength(32);
+  });
 });
 
 describe("Matrix tab", () => {
@@ -131,6 +139,31 @@ describe("Matrix tab", () => {
     api.mockImplementation(async (path: string) => (path.endsWith("/policy") ? odd : {}));
     mount();
     expect(await screen.findAllByRole("group", { name: /^Làn / })).toHaveLength(1);
+  });
+});
+
+describe("Warnings", () => {
+  const withOut = (over: object) => api.mockImplementation(async (path: string) => (path.endsWith("/policy") ? { ...POLICY_OUT, ...over } : {}));
+
+  it("warns about valuable labels that match no device column (matrix tab and editor)", async () => {
+    withOut({ unknown_value_devices: ["Máy chiếu"] });
+    perms.add("lifecycle.grant.manage");
+    mount();
+    expect(await screen.findByText(/Nhãn giá trị lớn không còn khớp cột nào.*Máy chiếu/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /Sửa ma trận/ }));
+    await userEvent.click(within(await screen.findByRole("dialog")).getByRole("tab", { name: /Câu hỏi, ngữ cảnh/ }));
+    expect(within(screen.getByRole("dialog")).getByText(/Nhãn giá trị lớn không còn khớp cột nào.*Máy chiếu/)).toBeTruthy();
+  });
+
+  it("flags a shadowed situation in the tree and the editor list", async () => {
+    const [a1, a2, ...rest] = POLICY.types;
+    const b: GrantType = { ...a2!, key: "a3", code: "A3", name: "Bị che", when: [...a1!.when, { question: "valuable", answer: true }] };
+    withOut({ policy: { ...POLICY, types: [a1!, a2!, b, ...rest] } });
+    perms.add("lifecycle.grant.manage");
+    mount();
+    expect(await screen.findByText("Bị A1 che")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /Sửa ma trận/ }));
+    expect(within(await screen.findByRole("dialog")).getByRole("img", { name: "Bị A1 che" })).toBeTruthy();
   });
 });
 
@@ -182,6 +215,52 @@ describe("Editor", () => {
     expect((within(dlg).getByRole("button", { name: "Xoá câu hỏi 1" }) as HTMLButtonElement).disabled).toBe(true);
     await userEvent.click(within(dlg).getByRole("button", { name: "Thêm câu hỏi" }));
     expect((within(dlg).getByRole("button", { name: "Xoá câu hỏi 6" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("blocks a duplicate display code", async () => {
+    const dlg = await open();
+    await userEvent.click(within(dlg).getByRole("button", { name: "Thêm tình huống" }));
+    await userEvent.type(within(dlg).getByLabelText(/Mã hiển thị/), "a1");
+    await userEvent.type(within(dlg).getByLabelText(/Tên tình huống/), "Trùng mã");
+    await userEvent.click(within(dlg).getByRole("button", { name: "Lưu ma trận" }));
+    expect(calls("PUT")).toHaveLength(0);
+    expect(within(dlg).getByText("Mã đã dùng ở tình huống khác")).toBeTruthy();
+  });
+
+  it("caps new situation keys at 32 characters", async () => {
+    const dlg = await open();
+    await userEvent.click(within(dlg).getByRole("button", { name: "Thêm tình huống" }));
+    await userEvent.type(within(dlg).getByLabelText(/Mã hiển thị/), "Z9");
+    await userEvent.type(within(dlg).getByLabelText(/Tên tình huống/), "Một tình huống có tên dài hơn ba mươi hai ký tự");
+    await userEvent.click(within(dlg).getByRole("button", { name: "Lưu ma trận" }));
+    await waitFor(() => expect(calls("PUT")).toHaveLength(1));
+    expect(calls("PUT")[0]![1].json.types[7].key.length).toBeLessThanOrEqual(32);
+  });
+
+  it("asks before saving when a saved situation was removed, and warns about orphaned rows", async () => {
+    api.mockImplementation(async (path: string, init?: { method?: string }) =>
+      path.endsWith("/policy") ? (init?.method === "PUT" ? { ...POLICY_OUT, orphaned: { b2: 3 } } : POLICY_OUT) : {},
+    );
+    const dlg = await open();
+    await userEvent.click(within(dlg).getByRole("button", { name: /^B2/ }));
+    await userEvent.click(within(dlg).getByRole("button", { name: "Xoá tình huống" }));
+    await userEvent.click(within(screen.getAllByRole("dialog").at(-1)!).getByRole("button", { name: "Xoá tình huống" }));
+    await userEvent.click(within(dlg).getByRole("button", { name: "Lưu ma trận" }));
+    expect(calls("PUT")).toHaveLength(0);
+    const confirm = screen.getAllByRole("dialog").at(-1)!;
+    expect(within(confirm).getByText(/Các tình huống sẽ bị xoá: B2/)).toBeTruthy();
+    await userEvent.click(within(confirm).getByRole("button", { name: "Lưu ma trận" }));
+    await waitFor(() => expect(calls("PUT")).toHaveLength(1));
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining("3 dòng chưa đối soát")));
+  });
+
+  it("notes the onboard auto situation and warns when deleting it", async () => {
+    const stock = { ...POLICY, types: [{ ...POLICY.types[0]!, key: "a1_stock" }, ...POLICY.types.slice(1)] };
+    api.mockImplementation(async (path: string) => (path.endsWith("/policy") ? { ...POLICY_OUT, policy: stock } : {}));
+    const dlg = await open();
+    expect(within(dlg).getByText("Job onboard tự gán tình huống này.")).toBeTruthy();
+    await userEvent.click(within(dlg).getByRole("button", { name: "Xoá tình huống" }));
+    expect(screen.getByText(/Job onboard tự gán: sau khi xoá/)).toBeTruthy();
   });
 
   it("toggles the valuable flag of a device column", async () => {

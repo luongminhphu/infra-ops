@@ -1,11 +1,14 @@
+import { TriangleAlert } from "lucide-react";
 import { cn } from "@/core/lib/cn";
-import { toneOf, type GrantCondition, type GrantPolicy } from "./grantsShared";
+import { shadowedBy, toneOf, type GrantCondition, type GrantPolicy } from "./grantsShared";
 
 const same = (a: GrantCondition, b: GrantCondition) => a.question === b.question && a.answer === b.answer;
 const yn = (b: boolean) => (b ? "Có" : "Không");
+const NUM = ["①", "②", "③", "④", "⑤", "⑥"];
 
 /** Decision diagram built from the data: a root question, one lane per context, then the situations of the lane. */
 export function GrantsTree({ policy, selected, onSelect }: { policy: GrantPolicy; selected: string; onSelect: (key: string) => void }) {
+  const shadow = shadowedBy(policy.types);
   const text = new Map(policy.questions.map((q) => [q.key, q]));
   const rootKey = policy.types.find((t) => t.when.length > 0)?.when[0]!.question;
   const root = rootKey ? text.get(rootKey) : undefined;
@@ -50,13 +53,14 @@ export function GrantsTree({ policy, selected, onSelect }: { policy: GrantPolicy
                   {c.summary && <span className="text-xs text-muted">{c.summary}</span>}
                 </span>
               </div>
-              {asked.map((k) => {
+              {asked.map((k, i) => {
                 const q = text.get(k);
                 return (
                   <div key={k} className="flex flex-col items-center gap-1.5">
                     <span aria-hidden="true" className="h-3 w-0.5 bg-line-strong" />
                     <div className="max-w-full rounded-md border border-dashed border-line-strong bg-surface-2 px-3 py-2 text-center font-medium">
                       {q?.auto === "valuable_device" && <span className="block text-xs font-normal text-muted">Tự nhận theo loại thiết bị</span>}
+                      {asked.length > 1 && <span aria-hidden="true">{NUM[i]} </span>}
                       {q?.text ?? k}
                     </div>
                   </div>
@@ -66,9 +70,12 @@ export function GrantsTree({ policy, selected, onSelect }: { policy: GrantPolicy
                 {ts.map((t) => (
                   <div key={t.key} className="flex flex-col gap-1">
                     <span className="text-center text-xs font-medium text-muted">
-                      {own(t).length === 0
-                        ? " "
-                        : own(t).map((w) => (asked.length > 1 ? `${yn(w.answer)}: ${text.get(w.question)?.text ?? w.question}` : yn(w.answer))).join(" · ")}
+                      <span aria-hidden="true">
+                        {own(t).length === 0
+                          ? " "
+                          : own(t).map((w) => (asked.length > 1 ? `${NUM[asked.indexOf(w.question)] ?? ""} ${yn(w.answer)}` : yn(w.answer))).join(" · ")}
+                      </span>
+                      <span className="sr-only">{own(t).map((w) => `${yn(w.answer)}: ${text.get(w.question)?.text ?? w.question}`).join(" · ")}</span>
                     </span>
                     <button
                       type="button"
@@ -81,6 +88,12 @@ export function GrantsTree({ policy, selected, onSelect }: { policy: GrantPolicy
                     >
                       <span className={cn("rounded-full px-2 text-sm font-semibold", tone.fg, tone.bg)}>{t.code}</span>
                       <strong className="font-semibold">{t.name}</strong>
+                      {shadow.has(t.key) && (
+                        <span className="flex items-center gap-1 text-xs text-waiting">
+                          <TriangleAlert className="size-3.5 shrink-0" aria-hidden="true" />
+                          Bị {shadow.get(t.key)} che
+                        </span>
+                      )}
                       <span className="text-xs text-muted">{t.approvals.length > 0 ? `${t.approvals.length} cấp duyệt` : "Không cần duyệt mua sắm"}</span>
                     </button>
                   </div>
