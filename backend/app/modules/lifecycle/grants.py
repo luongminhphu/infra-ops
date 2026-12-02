@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.settings.service import load_settings
@@ -15,41 +15,50 @@ from app.modules.lifecycle.settings import MODULE_ID, LifecycleSettings, MatrixD
 
 SETTINGS_KEY = "grant_policy"
 SLUG = re.compile(r"^[a-z0-9_]{1,40}$")
+TYPE_KEY = r"^[a-z0-9_]{1,32}$"  # fits asset_movement.type_key (String(32))
 # Fixed requirement of a return row (not part of the editable matrix).
 RETURN_REQUIREMENTS = {"evidence": [{"key": "return_signed", "label": "Biên bản thu hồi đã ký"}]}
-DeviceLabel = Annotated[str, Field(min_length=1, max_length=60)]
+DeviceLabel = Annotated[
+    str, Field(min_length=1, max_length=100)
+]  # a matrix column label (MatrixDevice.label)
 
 
-class GrantContext(BaseModel):
+class _Model(BaseModel):
+    """Every text is stripped, so a whitespace-only value fails `min_length`."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+
+class GrantContext(_Model):
     key: str = Field(pattern=SLUG.pattern)
     name: str = Field(min_length=1, max_length=60)
     summary: str = Field("", max_length=200)
 
 
-class GrantQuestion(BaseModel):
+class GrantQuestion(_Model):
     key: str = Field(pattern=SLUG.pattern)
     text: str = Field(min_length=1, max_length=200)
     auto: Literal["none", "valuable_device"] = "none"
 
 
-class GrantCondition(BaseModel):
+class GrantCondition(_Model):
     question: str = Field(pattern=SLUG.pattern)
     answer: bool
 
 
-class GrantApproval(BaseModel):
+class GrantApproval(_Model):
     key: str = Field(pattern=SLUG.pattern)
     label: str = Field(min_length=1, max_length=200)
 
 
-class GrantEvidence(BaseModel):
+class GrantEvidence(_Model):
     key: str = Field(pattern=SLUG.pattern)
     label: str = Field(min_length=1, max_length=200)
     auto: Literal["none", "request", "handover_signed"] = "none"
 
 
-class GrantType(BaseModel):
-    key: str = Field(pattern=SLUG.pattern)
+class GrantType(_Model):
+    key: str = Field(pattern=TYPE_KEY)
     code: str = Field(min_length=1, max_length=8)
     context: str = Field(pattern=SLUG.pattern)
     name: str = Field(min_length=1, max_length=80)
@@ -198,7 +207,7 @@ def default_types() -> list[dict]:  # type: ignore[type-arg]
     ]  # fmt: skip
 
 
-class GrantPolicy(BaseModel):
+class GrantPolicy(_Model):
     value_devices: list[DeviceLabel] = Field(default_factory=lambda: ["PC", "Laptop"], max_length=30)
     contexts: list[GrantContext] = Field(
         default_factory=lambda: [GrantContext(**c) for c in default_contexts()], min_length=1, max_length=6
@@ -219,6 +228,10 @@ class GrantPolicy(BaseModel):
         ):
             if len(set(keys)) != len(keys):
                 raise ValueError(f"{what} bị trùng mã.")
+        if len({t.code for t in self.types}) != len(self.types):
+            raise ValueError("Mã tình huống (code) bị trùng.")
+        if len({fold(v) for v in self.value_devices}) != len(self.value_devices):
+            raise ValueError("Nhóm giá trị lớn bị trùng.")
         contexts, questions = {c.key for c in self.contexts}, {q.key for q in self.questions}
         for t in self.types:
             if t.context not in contexts:
@@ -253,16 +266,30 @@ def matrix_devices(settings: LifecycleSettings) -> list[MatrixDevice]:
 
 
 def device_for(
-    product_type: str | None, devices: list[MatrixDevice], value_devices: list[str]
+    product_type: str | None, asset_name: str | None, devices: list[MatrixDevice], value_devices: list[str]
 ) -> dict[str, Any] | None:
-    """The matrix column an SDP product type belongs to ({key, name, valuable}); None when unknown."""
+    """The matrix column an asset belongs to ({key, name, valuable}); None when unknown. A column with
+    `product_contains` only takes assets whose name contains it (same rule as `allocation.matches`)."""
     if not product_type:
         return None
-    f = fold(product_type)
-    d = next((d for d in devices if f in {fold(p) for p in d.product_types}), None)
+    f, name = fold(product_type), fold(asset_name or "")
+    d = next(
+        (
+            d
+            for d in devices
+            if f in {fold(p) for p in d.product_types}
+            and (not d.product_contains or fold(d.product_contains) in name)
+        ),
+        None,
+    )
     if d is None:
         return None
     return {"key": d.label, "name": d.label, "valuable": fold(d.label) in {fold(v) for v in value_devices}}
+
+
+def type_label(code: str | None, name: str | None) -> str:
+    """ "A1 · Cấp từ tồn kho"; a Phase 85 snapshot has no code, so empty parts are dropped."""
+    return " · ".join(x for x in (code, name) if x)
 
 
 def device_mismatch(policy: GrantPolicy, type_key: str | None, device: dict[str, Any] | None) -> bool:

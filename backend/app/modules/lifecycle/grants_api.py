@@ -21,6 +21,7 @@ from app.core.documents.models import Document
 from app.core.errors import AppError, Conflict, NotFound
 from app.core.settings.models import ModuleSetting
 from app.core.settings.service import save_settings
+from app.core.text import fold
 from app.core.timeutil import TZ, fmt_date
 from app.core.xlsx import header, safe
 from app.modules.lifecycle import grants
@@ -42,17 +43,20 @@ KIND = {"handover": "lifecycle.handover", "return": "lifecycle.return"}
 async def _out(session: AsyncSession) -> dict[str, Any]:
     row = await session.get(ModuleSetting, (MODULE_ID, grants.SETTINGS_KEY))
     policy = await grants.load(session)
+    matrix = grants.matrix_devices(await load_lifecycle(session))
     u = await session.get(User, row.updated_by) if row and row.updated_by else None
+    default = row is None or policy == grants.default_policy()
+    known = {fold(d.label) for d in matrix}
     return {
         "policy": policy.model_dump(mode="json"),
         # What is in use is the default: nothing saved, or a stored payload that no longer validates.
-        "is_default": row is None or policy == grants.default_policy(),
-        "devices": [
-            {"label": d.label, "product_types": d.product_types}
-            for d in grants.matrix_devices(await load_lifecycle(session))
-        ],
-        "updated_at": row.updated_at if row else None,
-        "updated_by": (u.display_name or u.upn) if u else None,
+        "is_default": default,
+        "devices": [{"label": d.label, "product_types": d.product_types} for d in matrix],
+        # value_devices labels that match no matrix column (renamed / removed there): they mark nothing
+        "unknown_value_devices": [v for v in policy.value_devices if fold(v) not in known],
+        # the defaults are not "saved by" anyone
+        "updated_at": None if default else (row.updated_at if row else None),
+        "updated_by": None if default else ((u.display_name or u.upn) if u else None),
         "return_requirements": grants.RETURN_REQUIREMENTS,
     }
 
@@ -70,9 +74,26 @@ async def put_policy(
     user: CurrentUser = Depends(manage_perm),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
+    old = {t.key for t in (await grants.load(session)).types}
     await save_settings(session, user.actor, MODULE_ID, grants.SETTINGS_KEY, grants.GrantPolicy, body)
+    removed = old - {t.key for t in (await grants.load(session)).types}
+    # unreconciled rows left on a situation this save removed (they become unclassified; nothing is blocked)
+    orphaned = (
+        {
+            k: n
+            for k, n in (
+                await session.execute(
+                    select(AssetMovement.type_key, func.count())
+                    .where(AssetMovement.reconciled_at.is_(None), AssetMovement.type_key.in_(removed))
+                    .group_by(AssetMovement.type_key)
+                )
+            ).all()
+        }
+        if removed
+        else {}
+    )
     await session.commit()
-    return await _out(session)
+    return await _out(session) | {"orphaned": orphaned}
 
 
 # ---------------------------------------------------------------- ledger (đối soát)
@@ -173,7 +194,7 @@ def _view(
             ev["device_mismatch"] = snap["device_mismatch"]
         info = {k: snap.get(k) for k in ("type_name", "type_code", "fa_impact", "device")}
         return ev, info
-    device = grants.device_for(r.product_type, devices, policy.value_devices)
+    device = grants.device_for(r.product_type, r.asset_name, devices, policy.value_devices)
     ev = _status(r, policy, doc)[1] | {
         "frozen": False,
         "device_mismatch": grants.device_mismatch(policy, r.type_key, device),
@@ -414,6 +435,10 @@ async def reconcile(
         return {"reconciled": 0, "missing_rows": 0}
     policy = await grants.load(session)
     devices = grants.matrix_devices(await load_lifecycle(session))
+    cleared = [r.id for r in rows if r.type_key is not None and not grants.is_classified(policy, r.type_key)]
+    for r in rows:
+        if r.id in cleared:  # the matrix dropped this situation: its old ticks no longer apply
+            r.type_key, r.type_auto, r.checks = None, False, {}
     docs = await _documents(session, rows)
     evals = {r.id: _status(r, policy, docs[r.id])[1] for r in rows}
     gaps = [r.id for r in rows if not evals[r.id]["complete"]]
@@ -429,7 +454,7 @@ async def reconcile(
     for r in rows:
         r.reconciled_by, r.reconciled_at, r.reconcile_note = user.upn, now, note
         t = next((t for t in policy.types if t.key == r.type_key), None)
-        device = grants.device_for(r.product_type, devices, policy.value_devices)
+        device = grants.device_for(r.product_type, r.asset_name, devices, policy.value_devices)
         r.reconcile_snapshot = {
             "type_key": r.type_key,
             "type_name": t.name if t else None,
@@ -456,6 +481,7 @@ async def reconcile(
         after={
             "ids": [r.id for r in rows],
             "missing_rows": len(gaps),
+            "type_cleared": cleared,
             "note": note,
             "snapshots": {
                 str(r.id): {k: r.reconcile_snapshot[k] for k in ("type_key", "complete", "missing")}
@@ -493,7 +519,13 @@ async def unreconcile(
     }
     r.reconciled_by = r.reconciled_at = r.reconcile_snapshot = None
     r.reconcile_note = ""
-    cleared = r.type_key is not None and not grants.is_classified(await grants.load(session), r.type_key)
+    policy = await grants.load(session)
+    cleared = r.type_key is not None and not grants.is_classified(policy, r.type_key)
+    # a Phase 85 "onboarding" row keeps its ticks under A1 when the matrix still has it
+    remap = cleared and r.type_key == "onboarding" and grants.is_classified(policy, "a1_stock")
+    if remap:
+        before["type_key"] = r.type_key
+        r.type_key, cleared = "a1_stock", False
     if cleared:  # the matrix dropped this situation: back to unclassified, old ticks no longer apply
         before["type_key"], before["checks"] = r.type_key, r.checks or {}
         r.type_key, r.type_auto, r.checks = None, False, {}
@@ -506,7 +538,7 @@ async def unreconcile(
         target_id=str(r.id),
         target_label=r.asset_tag or r.asset_name,
         before=before,
-        after={"reason": body.note.strip(), "type_cleared": cleared},
+        after={"reason": body.note.strip(), "type_cleared": cleared, "type_remapped": remap},
     )
     await session.commit()
     return {"id": r.id}
@@ -545,7 +577,7 @@ async def export_movements(
         ws.append(
             [safe(v) for v in (
                 fmt_date(r.at), "Bàn giao" if r.direction == "handover" else "Thu hồi",
-                f"{info['type_code']} · {info['type_name']}" if info["type_name"] else "",
+                grants.type_label(info["type_code"], info["type_name"]),
                 (info["device"] or {}).get("name", ""), "Lệch" if ev.get("device_mismatch") else "",
                 r.asset_name or "", r.asset_tag or "", r.fa_code or "",
                 r.employee_id or "", r.person_name or "", "Job" if r.source == "job" else "Đồng bộ SDP",

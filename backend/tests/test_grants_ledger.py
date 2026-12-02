@@ -341,3 +341,74 @@ async def test_removed_type_is_unclassified_and_unreconcile_clears_it(admin) -> 
         r = await s.get(AssetMovement, done)
         assert (r.type_key, r.checks, r.type_auto) == (None, {}, False)
     assert (await _audit("lifecycle.grant_unreconciled"))[-1].before["type_key"] == "exception"
+
+
+async def test_put_policy_reports_orphaned_unreconciled_rows(admin) -> None:  # type: ignore[no-untyped-def]
+    await _add("glxq1", _at(), type_key="c1_exception_value")
+    await _add("glxq2", _at(), type_key="c1_exception_value")
+    await _add("glxq3", _at(), type_key="c1_exception_value", reconciled_by="x", reconciled_at=_at(20))
+    await _add("glxq4", _at(), type_key="a1_stock")
+    pol = (await admin.get(f"{G}/policy")).json()["policy"]
+    pol["types"] = [t for t in pol["types"] if t["key"] != "c1_exception_value"]
+    try:
+        r = await admin.put(f"{G}/policy", json=pol)
+        assert r.status_code == 200 and r.json()["orphaned"] == {"c1_exception_value": 2}
+        assert (await admin.put(f"{G}/policy", json=pol)).json()["orphaned"] == {}  # nothing newly removed
+    finally:
+        async with get_sessionmaker()() as s:
+            from app.core.settings.models import ModuleSetting
+            from app.modules.lifecycle import grants
+
+            await s.execute(delete(ModuleSetting).where(ModuleSetting.key == grants.SETTINGS_KEY))
+            await s.commit()
+
+
+async def test_phase85_snapshot_row_lists_and_exports(admin) -> None:  # type: ignore[no-untyped-def]
+    snap = {"type_key": "adhoc", "type_name": "Adhoc", "complete": True, "missing": [], "items": [],
+            "fa_impact": "", "documents": {"handover": None}}  # fmt: skip
+    rid = await _add(
+        "glxp1", _at(), type_key="adhoc", reconciled_by="x", reconciled_at=_at(20), reconcile_snapshot=snap
+    )
+    j = (await admin.get(f"{G}/movements", params={"month": M})).json()
+    row = next(i for i in j["items"] if i["id"] == rid)
+    assert row["type_name"] == "Adhoc" and row["type_code"] is None and row["device"] is None
+    ws = load_workbook(
+        io.BytesIO((await admin.get(f"{G}/movements/export", params={"month": M})).content)
+    ).active
+    cells = [c.value for r in ws.iter_rows(min_row=2) for c in r]
+    assert "Adhoc" in cells and not any("None" in str(c) for c in cells if c is not None)
+
+
+async def test_reconcile_clears_removed_type_and_audits(admin) -> None:  # type: ignore[no-untyped-def]
+    rid = await _add("glxr1", _at(), type_key="adhoc", checks={"approval:x": {"by": "a"}})
+    r = await admin.post(f"{G}/reconcile", json={"ids": [rid], "note": "ok"})
+    assert r.status_code == 200, r.text
+    async with get_sessionmaker()() as s:
+        row = await s.get(AssetMovement, rid)
+        assert row.type_key is None and row.reconcile_snapshot["type_key"] is None
+        assert row.checks == {}
+    assert (await _audit("lifecycle.grant_reconciled"))[-1].after["type_cleared"] == [rid]
+
+
+async def test_unreconcile_phase85_onboarding_becomes_a1_keeping_checks(admin) -> None:  # type: ignore[no-untyped-def]
+    rid = await _add(
+        "glxu1", _at(), type_key="onboarding", checks={"rtr": {"by": "a"}}, type_auto=True,
+        reconciled_by="x", reconciled_at=_at(20),
+    )  # fmt: skip
+    assert (await admin.post(f"{G}/movements/{rid}/unreconcile", json={"note": "sai"})).status_code == 200
+    async with get_sessionmaker()() as s:
+        r = await s.get(AssetMovement, rid)
+        assert (r.type_key, r.checks, r.type_auto) == ("a1_stock", {"rtr": {"by": "a"}}, True)
+    assert (await _audit("lifecycle.grant_unreconciled"))[-1].after["type_remapped"] is True
+
+
+async def test_device_columns_with_product_contains_split_by_asset_name(admin) -> None:  # type: ignore[no-untyped-def]
+    from app.modules.lifecycle import grants
+    from app.modules.lifecycle.settings import MatrixDevice
+
+    cols = [
+        MatrixDevice(label="Chuột có dây", product_types=["Mouse"], product_contains="PCwired"),
+        MatrixDevice(label="Chuột không dây", product_types=["Mouse"], product_contains="PCwireless"),
+    ]
+    assert grants.device_for("Mouse", "PCwireless 1", cols, [])["name"] == "Chuột không dây"  # type: ignore[index]
+    assert grants.device_for("Mouse", "PCwired 1", cols, [])["name"] == "Chuột có dây"  # type: ignore[index]

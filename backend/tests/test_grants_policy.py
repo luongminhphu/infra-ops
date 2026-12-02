@@ -95,7 +95,7 @@ async def test_put_invalid(admin) -> None:  # type: ignore[no-untyped-def]
         _mut(pol, lambda p: p["types"].extend({**t0(p), "key": f"x{i}"} for i in range(30))),  # > 30
         _mut(pol, lambda p: t0(p).update(code="123456789")),  # code > 8
         _mut(pol, lambda p: t0(p).update(steps=["x"] * 16)),  # > 15 steps
-        _mut(pol, lambda p: p.update(value_devices=["x" * 61])),
+        _mut(pol, lambda p: p.update(value_devices=["x" * 101])),
         _mut(pol, lambda p: t0(p)["evidence"].append(t0(p)["evidence"][0])),  # dup evidence key
         _mut(pol, lambda p: t0(p)["approvals"].extend({"key": "k", "label": "k"} for _ in range(2))),  # dup
         _mut(pol, lambda p: t0(p)["evidence"][0].update(key="Bad Key")),  # slug
@@ -131,3 +131,25 @@ async def test_is_default_follows_content(admin) -> None:  # type: ignore[no-unt
     assert (await admin.put(P, json=pol)).json()["is_default"] is True  # saved but identical
     pol["questions"][0]["text"] = "Khác"
     assert (await admin.put(P, json=pol)).json()["is_default"] is False
+
+
+async def test_default_has_no_updated_stamp_and_unknown_value_devices(admin) -> None:  # type: ignore[no-untyped-def]
+    pol = (await admin.get(P)).json()["policy"]
+    assert (await admin.put(P, json=pol)).json()["updated_by"] is None  # saved but identical = default
+    j = (await admin.get(P)).json()
+    assert j["updated_at"] is None and j["updated_by"] is None
+    pol["value_devices"] = ["Laptop", "Hologram"]
+    j = (await admin.put(P, json=pol)).json()
+    assert "Hologram" in j["unknown_value_devices"] and j["updated_by"] == "admin" and j["updated_at"]
+
+
+async def test_put_rejects_bad_key_code_and_labels(admin) -> None:  # type: ignore[no-untyped-def]
+    pol = (await admin.get(P)).json()["policy"]
+    for mut in (
+        lambda p: p["types"][0].update(key="k" * 33),
+        lambda p: p["types"][0].update(code=p["types"][1]["code"]),
+        lambda p: p["types"][0].update(name="   "),
+        lambda p: p.update(value_devices=["PC", "pc"]),
+        lambda p: p.update(value_devices=["x" * 101]),
+    ):
+        assert (await admin.put(P, json=_mut(pol, mut))).status_code in (400, 422)

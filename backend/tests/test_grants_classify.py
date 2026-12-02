@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import delete, text
 
 from app.core.db import get_sessionmaker
+from app.core.workflow import models as _workflow_models  # noqa: F401  (core_job for the movement FK)
 from app.modules.lifecycle import grants
 from app.modules.lifecycle.models import AssetMovement
 from app.modules.lifecycle.settings import MatrixDevice
@@ -66,14 +67,38 @@ MOUSE = MatrixDevice(label="Chuột", product_types=["Mouse"])
 
 def test_device_for() -> None:
     d = [PC, LAPTOP, MOUSE]
-    assert grants.device_for("workstation", d, ["PC", "Laptop"]) == {
+    assert grants.device_for("workstation", None, d, ["PC", "Laptop"]) == {
         "key": "PC",
         "name": "PC",
         "valuable": True,
     }
-    assert grants.device_for(" Mouse".strip(), d, ["PC", "Laptop"])["valuable"] is False  # type: ignore[index]
-    assert grants.device_for("Printer", d, ["PC"]) is None
-    assert grants.device_for(None, d, ["PC"]) is None
+    assert grants.device_for(" Mouse".strip(), None, d, ["PC", "Laptop"])["valuable"] is False  # type: ignore[index]
+    assert grants.device_for("Printer", None, d, ["PC"]) is None
+    assert grants.device_for(None, None, d, ["PC"]) is None
+
+
+def test_device_for_product_contains_tells_columns_apart() -> None:
+    wired = MatrixDevice(label="Chuột có dây", product_types=["Mouse"], product_contains="Wired")
+    wireless = MatrixDevice(label="Chuột không dây", product_types=["Mouse"], product_contains="Wireless")
+    d = [wired, wireless]
+    assert grants.device_for("Mouse", "Logitech WIRELESS M185", d, [])["name"] == "Chuột không dây"  # type: ignore[index]
+    assert grants.device_for("Mouse", "Dell wired", d, [])["name"] == "Chuột có dây"  # type: ignore[index]
+    assert grants.device_for("Mouse", "Generic", d, []) is None
+    assert grants.device_for("Mouse", None, d, []) is None
+
+
+def test_policy_text_rules() -> None:
+    base = grants.default_policy().model_dump(mode="json")
+    p = grants.GrantPolicy(**{**base, "value_devices": ["  PC  "]})
+    assert p.value_devices == ["PC"]
+    with pytest.raises(ValueError):
+        grants.GrantPolicy(**{**base, "value_devices": ["PC", " pc"]})
+    t = base["types"]
+    for patch in ({"name": "   "}, {"code": "A1"}, {"key": "k" * 33}):
+        with pytest.raises(ValueError):
+            grants.GrantPolicy(**{**base, "types": [t[0], {**t[1], **patch}]})
+    ok = grants.GrantPolicy(**{**base, "types": [{**t[0], "key": "k" * 32, "name": " x "}]})
+    assert ok.types[0].name == "x"
 
 
 def test_device_mismatch() -> None:
