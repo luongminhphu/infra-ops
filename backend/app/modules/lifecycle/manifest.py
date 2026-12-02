@@ -30,6 +30,7 @@ from app.modules.lifecycle.attendance_api import router as attendance_router
 from app.modules.lifecycle.documents import HANDOVER, RETURN
 from app.modules.lifecycle.documents_api import router as documents_router
 from app.modules.lifecycle.facts import FACTS
+from app.modules.lifecycle.grants_api import router as grants_router
 from app.modules.lifecycle.inventory_api import router as inventory_router
 from app.modules.lifecycle.jobs_api import router as jobs_router
 from app.modules.lifecycle.offboard_review import next_action as offboard_review_action
@@ -184,6 +185,18 @@ manifest = ModuleManifest(
             "Xem/nhập số liệu tài chính kiểm kê (nguyên giá, giá trị còn lại)",
             ("manager", "supervisor"),
         ),
+        Permission(
+            "lifecycle.grant.view",
+            "Xem ma trận loại cấp phát và đối soát cấp phát",
+            ("manager", "supervisor", "operator", "viewer"),
+        ),
+        Permission("lifecycle.grant.manage", "Sửa ma trận loại cấp phát", ("manager",)),
+        Permission(
+            "lifecycle.grant.classify",
+            "Phân loại lần cấp phát, xác nhận phê duyệt / bằng chứng",
+            ("manager", "supervisor", "operator"),
+        ),
+        Permission("lifecycle.grant.reconcile", "Đánh dấu đã đối soát cấp phát (Finance)", ("manager",)),
         # Administrator has every permission; only Managers among the other roles may dispose.
         Permission(
             "lifecycle.stock.dispose", "Thanh lý tài sản (trạng thái Disposed) trên SDP", ("manager",)
@@ -199,6 +212,7 @@ manifest = ModuleManifest(
         offboard_review_router,
         stocktake_router,
         sdp_ids_router,
+        grants_router,
     ],
     workflows=[
         ONBOARD,
