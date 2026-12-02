@@ -10,34 +10,52 @@ const api = vi.hoisted(() => vi.fn());
 vi.mock("@/core/api/client", () => ({ api, errorMessage: String, errorDetails: String }));
 
 import { GrantsPage } from "./GrantsPage";
-import { slugKey, type GrantType } from "./grantsShared";
+import { slugKey, type GrantPolicy, type GrantType } from "./grantsShared";
 
 window.matchMedia ??= (() => ({ matches: false, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 
 HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
 HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
 
-const mk = (key: GrantType["key"], name: string, approvals: [string, string][], evidence: [string, string, GrantType["evidence"][0]["auto"]][]): GrantType => ({
-  key, name, summary: `Tóm tắt ${name}`, recipients: "Người nhận", requester: "HRD", scope: "Phạm vi", basis: "Căn cứ",
-  approvals: approvals.map(([k, label]) => ({ key: k, label })), escalation: "", source: "Kho", fa_impact: "Sổ",
-  evidence: evidence.map(([k, label, auto]) => ({ key: k, label, auto })),
+const mk = (key: string, code: string, context: string, name: string, when: [string, boolean][], approvals: string[], steps: string[] = ["Ticket SDP", "Head of IT duyệt"]): GrantType => ({
+  key, code, context, name, when: when.map(([question, answer]) => ({ question, answer })), self_approval: approvals.length ? "Tự duyệt nếu là FH" : "",
+  approvals: approvals.map((label, i) => ({ key: `ap${i}`, label })), steps, evidence: [{ key: "ticket", label: `Ticket ${code}`, auto: "none" }],
+  requester: "Nhân viên", basis: "Căn cứ", source: "Kho", fa_impact: "Sổ", note: `Ghi chú ${code}`,
 });
-const TYPES: GrantType[] = [
-  mk("onboarding", "Onboarding", [["hrd", "HRD xác nhận RTR"]], [["rtr", "RTR hợp lệ", "request"]]),
-  mk("transfer", "Điều chuyển", [["hrd", "HRD"]], []),
-  mk("adhoc", "Bổ sung", [["fh", "Function Head"]], [["ticket", "Ticket", "none"]]),
-  mk("replacement", "Thay thế", [["itm", "IT Manager"]], [["tech", "Phiếu đánh giá", "none"]]),
-  mk("utilization", "Tận dụng", [], []),
-  mk("exception", "Ngoại lệ", [["ceo", "Giám đốc điều hành"]], [["quote", "Báo giá", "none"]]),
-];
+const POLICY: GrantPolicy = {
+  value_devices: ["PC", "Laptop"],
+  contexts: [
+    { key: "a", name: "Onboard", summary: "Theo RTR" },
+    { key: "b", name: "Adhoc", summary: "Trong chuẩn" },
+    { key: "c", name: "Exception", summary: "Ngoài chuẩn" },
+  ],
+  questions: [
+    { key: "new_hire", text: "Cấp cho nhân sự mới?", auto: "none" },
+    { key: "in_stock", text: "Kho còn thiết bị?", auto: "none" },
+    { key: "within_standard", text: "Trong tiêu chuẩn cấp bậc?", auto: "none" },
+    { key: "laptop_unqualified", text: "Chưa đạt chuẩn laptop?", auto: "none" },
+    { key: "valuable", text: "Thiết bị giá trị lớn?", auto: "valuable_device" },
+  ],
+  types: [
+    mk("a1", "A1", "a", "Cấp từ kho", [["new_hire", true], ["in_stock", true]], []),
+    mk("a2", "A2", "a", "Mua mới Onboard", [["new_hire", true], ["in_stock", false]], ["Head of IT duyệt", "FAD duyệt"]),
+    mk("b1", "B1", "b", "Bổ sung giá trị lớn", [["new_hire", false], ["within_standard", true], ["valuable", true]], ["Function Head"]),
+    mk("b2", "B2", "b", "Bổ sung thông thường", [["new_hire", false], ["within_standard", true], ["valuable", false]], ["Line Manager"]),
+    mk("c3", "C3", "c", "Tận dụng laptop cũ", [["new_hire", false], ["within_standard", false], ["laptop_unqualified", true]], ["Head of IT xác nhận"]),
+    mk("c1", "C1", "c", "Ngoại lệ giá trị lớn", [["new_hire", false], ["within_standard", false], ["laptop_unqualified", false], ["valuable", true]], ["MD"]),
+    mk("c2", "C2", "c", "Ngoại lệ thông thường", [["new_hire", false], ["within_standard", false], ["laptop_unqualified", false], ["valuable", false]], ["Function Head"]),
+  ],
+};
+const DEVICES = ["PC", "Laptop", "Màn hình", "Chuột", "Bàn phím", "Điện thoại IP Phone", "UPS", "Tay arm", "Headset"].map((label) => ({ label, product_types: [label] }));
+const POLICY_OUT = { policy: POLICY, devices: DEVICES, is_default: true, updated_by: null };
 const item = (key: string, label: string, over: object = {}) => ({ key, label, auto: null, done: false, via: "none", by: null, note: "", ...over });
 const MOVE = {
   id: 7, at: "2026-12-02T03:00:00+00:00", direction: "handover", asset: { id: "a1", name: "Laptop Dell", tag: "TAG1", fa_code: "FA1" },
-  employee_id: "003551", person_name: "An", source: "job", request_ref: "RTR-1", type_key: "onboarding", type_auto: true, type_name: null,
-  status: { complete: false, missing: 2, frozen: false, items: [item("approval:hrd", "HRD xác nhận RTR"), item("evidence:rtr", "RTR hợp lệ", { auto: "request" })] },
+  employee_id: "003551", person_name: "An", source: "job", request_ref: "RTR-1", type_key: "a1", type_auto: true, type_name: "Cấp từ kho" as string | null, type_code: "A1" as string | null, device: { key: "Laptop", name: "Laptop", valuable: true },
+  status: { complete: false, missing: 2, frozen: false, device_mismatch: false, items: [item("approval:hrd", "HRD xác nhận RTR"), item("evidence:rtr", "RTR hợp lệ", { auto: "request" })] },
   reconciled_by: null, reconciled_at: null, reconcile_note: null,
 };
-const DONE = { ...MOVE, id: 8, reconciled_by: "fin@x", reconciled_at: "2026-12-03T03:00:00+00:00", type_name: "Onboarding", status: { complete: true, missing: 0, frozen: true, items: [] } };
+const DONE = { ...MOVE, id: 8, reconciled_by: "fin@x", reconciled_at: "2026-12-03T03:00:00+00:00", type_name: "Onboarding cũ" as string | null, type_code: "A0" as string | null, device: null, status: { complete: true, missing: 0, frozen: true, device_mismatch: false, items: [] } };
 const LEDGER = { items: [MOVE, DONE], summary: { total: 2, complete: 1, missing: 1, unclassified: 0, unreconciled: 1, new_after_reconcile: 0 }, truncated: false, ledger_warning: null as string | null };
 
 let ledger = LEDGER;
@@ -47,7 +65,7 @@ beforeEach(() => {
   ledger = LEDGER;
   api.mockReset();
   api.mockImplementation(async (path: string) => {
-    if (path.endsWith("/policy")) return { policy: { types: TYPES }, is_default: true, updated_by: null };
+    if (path.endsWith("/policy")) return POLICY_OUT;
     if (path.includes("/movements?")) return ledger;
     return {};
   });
@@ -72,75 +90,140 @@ describe("slugKey", () => {
 });
 
 describe("Matrix tab", () => {
-  it("renders the 6 types and the view switch hides columns", async () => {
+  it("renders the 9 device columns with their group label", async () => {
     mount();
-    const group = await screen.findByRole("group", { name: "Loại cấp phát" });
-    expect(within(group).getAllByRole("button")).toHaveLength(6);
-    expect(screen.getByRole("columnheader", { name: "Căn cứ cấp" })).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Finance" }));
-    expect(screen.queryByRole("columnheader", { name: "Căn cứ cấp" })).toBeNull();
-    expect(screen.getByRole("columnheader", { name: "Phê duyệt" })).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "IT Helpdesk" }));
-    expect(screen.queryByRole("columnheader", { name: "Phê duyệt" })).toBeNull();
-    expect(screen.getByRole("button", { name: "IT Helpdesk" }).getAttribute("aria-pressed")).toBe("true");
+    const list = await screen.findByRole("list", { name: "Danh mục thiết bị" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(9);
+    expect(within(list).getAllByText("Giá trị lớn")).toHaveLength(2);
+    expect(within(list).getAllByText("Thông thường")).toHaveLength(7);
+    expect(screen.queryByRole("link", { name: /Ma trận cấp phát thiết bị/ })).toBeNull();
+  });
+
+  it("links to the device settings only with the settings permission", async () => {
+    perms.add("lifecycle.settings.manage");
+    mount();
+    const link = await screen.findByRole("link", { name: /Ma trận cấp phát thiết bị/ });
+    expect(link.getAttribute("href")).toBe("/lifecycle/settings?tab=devices");
+  });
+
+  it("builds 3 lanes and 7 cards from the policy; picking a card shows its flow and approvals", async () => {
+    mount();
+    expect(await screen.findAllByRole("group", { name: /^Làn / })).toHaveLength(3);
+    const cards = screen.getAllByRole("button", { pressed: false }).concat(screen.getAllByRole("button", { pressed: true }));
+    expect(cards.filter((b) => /^(A|B|C)\d/.test(b.textContent ?? ""))).toHaveLength(7);
+    await userEvent.click(screen.getByRole("button", { name: /A2.*Mua mới Onboard/ }));
+    expect(screen.getByRole("button", { name: /A2.*Mua mới Onboard/ }).getAttribute("aria-pressed")).toBe("true");
+    const flow = screen.getByRole("list", { name: "Quy trình" });
+    expect(within(flow).getByText("Head of IT duyệt")).toBeTruthy();
+    expect(screen.getByText("FAD duyệt")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /A1.*Cấp từ kho/ }));
+    expect(screen.getByText("Không cần phê duyệt mua sắm")).toBeTruthy();
   });
 
   it("hides the edit button without the manage permission", async () => {
     mount();
-    await screen.findByRole("group", { name: "Loại cấp phát" });
+    await screen.findAllByRole("group", { name: /^Làn / });
     expect(screen.queryByRole("button", { name: /Sửa ma trận/ })).toBeNull();
   });
 
-  it("saves a renamed item (old key kept) and a new approval (slug key)", async () => {
+  it("an unknown context does not crash the tree", async () => {
+    const odd = { ...POLICY_OUT, policy: { ...POLICY, types: [...POLICY.types.slice(0, 1), { ...POLICY.types[1]!, context: "zzz" }] } };
+    api.mockImplementation(async (path: string) => (path.endsWith("/policy") ? odd : {}));
+    mount();
+    expect(await screen.findAllByRole("group", { name: /^Làn / })).toHaveLength(1);
+  });
+});
+
+describe("Editor", () => {
+  const open = async () => {
     perms.add("lifecycle.grant.manage");
     mount();
     await userEvent.click(await screen.findByRole("button", { name: /Sửa ma trận/ }));
-    const dlg = await screen.findByRole("dialog");
-    const label = within(dlg).getByLabelText("Phê duyệt 1");
-    await userEvent.clear(label);
-    await userEvent.type(label, "HRD duyệt RTR");
+    return screen.findByRole("dialog");
+  };
+
+  it("adds a situation with a condition: PUT has a slug key and the new one last", async () => {
+    const dlg = await open();
+    await userEvent.click(within(dlg).getByRole("button", { name: "Thêm tình huống" }));
+    await userEvent.type(within(dlg).getByLabelText(/Mã hiển thị/), "B3");
+    await userEvent.type(within(dlg).getByLabelText(/Tên tình huống/), "Cấp thêm màn hình");
+    await userEvent.click(within(dlg).getByRole("button", { name: "Thêm điều kiện" }));
+    await userEvent.selectOptions(within(dlg).getByLabelText("Câu hỏi điều kiện 1"), "within_standard");
+    await userEvent.click(within(dlg).getByRole("button", { name: "Không" }));
     await userEvent.click(within(dlg).getByRole("button", { name: "Thêm phê duyệt" }));
-    await userEvent.type(within(dlg).getByLabelText("Phê duyệt 2"), "Giám đốc IT");
+    await userEvent.type(within(dlg).getByLabelText("Phê duyệt 1"), "Giám đốc IT");
     await userEvent.click(within(dlg).getByRole("button", { name: "Lưu ma trận" }));
     await waitFor(() => expect(calls("PUT")).toHaveLength(1));
     const [path, init] = calls("PUT")[0]!;
     expect(path).toBe("/api/lifecycle/grants/policy");
-    const first = init.json.types[0];
-    expect(init.json.types).toHaveLength(6);
-    expect(first.approvals).toEqual([{ key: "hrd", label: "HRD duyệt RTR" }, { key: "giam_doc_it", label: "Giám đốc IT" }]);
+    expect(init.json.types).toHaveLength(8);
+    const added = init.json.types[7];
+    expect(added).toMatchObject({ key: "cap_them_man_hinh", code: "B3", context: "a", when: [{ question: "within_standard", answer: false }] });
+    expect(added.approvals).toEqual([{ key: "giam_doc_it", label: "Giám đốc IT" }]);
+    expect(init.json.types[0].key).toBe("a1");
+    expect(init.json.value_devices).toEqual(["PC", "Laptop"]);
   });
 
-  it("blocks saving an empty label", async () => {
-    perms.add("lifecycle.grant.manage");
-    mount();
-    await userEvent.click(await screen.findByRole("button", { name: /Sửa ma trận/ }));
-    const dlg = await screen.findByRole("dialog");
-    await userEvent.click(within(dlg).getByRole("button", { name: "Thêm phê duyệt" }));
+  it("moves a situation up inside its context", async () => {
+    const dlg = await open();
+    await userEvent.click(within(dlg).getByRole("button", { name: "Lên: A2" }));
+    await userEvent.click(within(dlg).getByRole("button", { name: "Lưu ma trận" }));
+    await waitFor(() => expect(calls("PUT")).toHaveLength(1));
+    expect(calls("PUT")[0]![1].json.types.slice(0, 2).map((t: GrantType) => t.key)).toEqual(["a2", "a1"]);
+  });
+
+  it("blocks saving an empty name and does not allow removing a question in use", async () => {
+    const dlg = await open();
+    await userEvent.click(within(dlg).getByRole("button", { name: "Thêm tình huống" }));
     await userEvent.click(within(dlg).getByRole("button", { name: "Lưu ma trận" }));
     expect(calls("PUT")).toHaveLength(0);
-    expect(within(dlg).getByLabelText("Phê duyệt 2").getAttribute("aria-invalid")).toBe("true");
+    expect(within(dlg).getByLabelText(/Tên tình huống/).getAttribute("aria-invalid")).toBe("true");
+    await userEvent.click(within(dlg).getByRole("tab", { name: /Câu hỏi, ngữ cảnh/ }));
+    expect((within(dlg).getByRole("button", { name: "Xoá câu hỏi 1" }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.click(within(dlg).getByRole("button", { name: "Thêm câu hỏi" }));
+    expect((within(dlg).getByRole("button", { name: "Xoá câu hỏi 6" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("toggles the valuable flag of a device column", async () => {
+    const dlg = await open();
+    await userEvent.click(within(dlg).getByRole("tab", { name: /Câu hỏi, ngữ cảnh/ }));
+    await userEvent.click(within(dlg).getByRole("checkbox", { name: "Giá trị lớn: Màn hình" }));
+    await userEvent.click(within(dlg).getByRole("button", { name: "Lưu ma trận" }));
+    await waitFor(() => expect(calls("PUT")).toHaveLength(1));
+    expect(calls("PUT")[0]![1].json.value_devices).toEqual(["PC", "Laptop", "Màn hình"]);
   });
 });
 
 describe("Classify tab", () => {
-  const answer = async (...a: ("Có" | "Không")[]) => {
-    for (const v of a) await userEvent.click(screen.getAllByRole("button", { name: new RegExp(`^${v}:`) })[0]!);
+  const ask = async (...a: ("Có" | "Không" | "Laptop" | "Chuột")[]) => {
+    for (const v of a) {
+      if (v === "Laptop" || v === "Chuột") await userEvent.selectOptions(screen.getByRole("combobox", { name: /^Thiết bị:/ }), v);
+      else await userEvent.click(screen.getAllByRole("button", { name: new RegExp(`^${v}:`) })[0]!);
+    }
   };
-  it("Không, Không, Có gives Thay thế", async () => {
+  const run = async (code: string, ...a: Parameters<typeof ask>) => {
     mount("/lifecycle/grants?tab=classify");
     await screen.findByText("Câu hỏi");
-    await answer("Không", "Không", "Có");
-    expect(screen.getByRole("heading", { name: "Kết quả: Thay thế" })).toBeTruthy();
-    expect(screen.getByText("IT Manager")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /SDP/ })).toBeNull();
-  });
-  it("all Không gives Ngoại lệ and Làm lại resets", async () => {
-    mount("/lifecycle/grants?tab=classify");
-    await screen.findByText("Câu hỏi");
-    await answer("Không", "Không", "Không", "Không", "Không");
-    expect(screen.getByRole("heading", { name: "Kết quả: Ngoại lệ" })).toBeTruthy();
+    await ask(...a);
+    expect(screen.getByRole("heading", { name: new RegExp(`^Kết quả: ${code} `) })).toBeTruthy();
+  };
+  it("A1", () => run("A1", "Có", "Có"));
+  it("A2", () => run("A2", "Có", "Không"));
+  it("B1 via the Laptop column", () => run("B1", "Không", "Có", "Laptop"));
+  it("B2 by hand", () => run("B2", "Không", "Có", "Không"));
+  it("C3", () => run("C3", "Không", "Không", "Có"));
+  it("C1", () => run("C1", "Không", "Không", "Không", "Laptop"));
+  it("C2 via the Chuột column, then Làm lại resets", async () => {
+    await run("C2", "Không", "Không", "Không", "Chuột");
+    expect(screen.getByRole("button", { name: /Sao chép checklist/ })).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: /Làm lại/ }));
     expect(screen.queryByRole("heading", { name: /Kết quả/ })).toBeNull();
+  });
+  it("asks only the questions that still matter", async () => {
+    mount("/lifecycle/grants?tab=classify");
+    await screen.findByText("Câu hỏi");
+    await ask("Có", "Có");
+    expect(screen.queryByText("Trong tiêu chuẩn cấp bậc?")).toBeNull();
   });
 });
 
@@ -158,9 +241,9 @@ describe("Reconcile tab", () => {
   it("classify Select sends PUT type", async () => {
     perms.add("lifecycle.grant.classify");
     mount("/lifecycle/grants?tab=reconcile");
-    await userEvent.selectOptions(await screen.findByRole("combobox", { name: /Loại cấp phát/ }), "replacement");
+    await userEvent.selectOptions(await screen.findByRole("combobox", { name: /Loại cấp phát/ }), "b2");
     await waitFor(() => expect(calls("PUT")).toHaveLength(1));
-    expect(calls("PUT")[0]).toEqual(["/api/lifecycle/grants/movements/7/type", { method: "PUT", json: { type_key: "replacement" } }]);
+    expect(calls("PUT")[0]).toEqual(["/api/lifecycle/grants/movements/7/type", { method: "PUT", json: { type_key: "b2" } }]);
   });
 
   it("manual tick of an automatic item requires a note", async () => {
@@ -205,7 +288,7 @@ describe("Reconcile tab", () => {
     const ticked = { ...MOVE, status: { ...MOVE.status, items: [item("approval:hrd", "HRD xác nhận RTR", { done: true, via: "manual", by: "x" })] } };
     ledger = { ...LEDGER, items: [ticked] };
     mount("/lifecycle/grants?tab=reconcile");
-    await userEvent.selectOptions(await screen.findByRole("combobox", { name: /Loại cấp phát/ }), "replacement");
+    await userEvent.selectOptions(await screen.findByRole("combobox", { name: /Loại cấp phát/ }), "b2");
     expect(calls("PUT")).toHaveLength(0);
     const dlg = await screen.findByRole("dialog");
     expect(within(dlg).getByText("Đổi loại sẽ xoá 1 mục đã xác nhận.")).toBeTruthy();
@@ -216,7 +299,25 @@ describe("Reconcile tab", () => {
   it("a frozen row shows its stored type name", async () => {
     mount("/lifecycle/grants?tab=reconcile");
     await screen.findAllByText("Laptop Dell");
-    expect(screen.getAllByText("Onboarding").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Onboarding cũ").length).toBeGreaterThan(0);
+  });
+
+  it("groups the type Select by context and shows the device group and the mismatch flag", async () => {
+    perms.add("lifecycle.grant.classify");
+    ledger = { ...LEDGER, items: [{ ...MOVE, status: { ...MOVE.status, device_mismatch: true } }, { ...DONE, id: 9, device: null, type_key: "gone", type_name: null, type_code: null }] };
+    mount("/lifecycle/grants?tab=reconcile");
+    const sel = await screen.findByRole("combobox", { name: /Loại cấp phát/ });
+    expect(sel.querySelectorAll("optgroup")).toHaveLength(3);
+    expect(within(sel).getByRole("option", { name: "A2 · Mua mới Onboard" })).toBeTruthy();
+    expect(screen.getByText("Lệch nhóm thiết bị")).toBeTruthy();
+    expect(screen.getByText("Giá trị lớn")).toBeTruthy();
+    expect(screen.getByText("Chưa xác định nhóm")).toBeTruthy();
+  });
+
+  it("a type no longer in the matrix gets the neutral badge", async () => {
+    ledger = { ...LEDGER, items: [{ ...MOVE, type_key: "gone", type_name: null, type_code: null }] };
+    mount("/lifecycle/grants?tab=reconcile");
+    expect(await screen.findByText("Không còn trong ma trận")).toBeTruthy();
   });
 
   it("shows the empty state", async () => {
