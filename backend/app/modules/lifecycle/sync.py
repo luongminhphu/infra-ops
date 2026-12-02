@@ -25,6 +25,7 @@ from app.core.scheduler.service import get_task
 from app.core.timeutil import today_vn
 from app.modules.lifecycle import normalize
 from app.modules.lifecycle.models import AssetReturn, IssueAck, LifecycleRequest, ReconRow, Snapshot, SyncRun
+from app.modules.lifecycle.movements import diff_holders, record_movement
 from app.modules.lifecycle.parsing import parse_rtr_description
 from app.modules.lifecycle.queries import latest_run
 from app.modules.lifecycle.reconcile import reconcile
@@ -206,6 +207,66 @@ async def track_returns(
         if a.get("state") == settings.asset_state_in_store and before.get("user_id") and aid not in marks:
             session.add(AssetReturn(asset_id=aid, from_user=before.get("user_name"), source="sync"))
             added += 1
+    return added
+
+
+async def baseline_assets(session: AsyncSession) -> dict[str, dict[str, Any]]:
+    """Asset snapshots of the newest data run that HAS any (a partial run that failed the asset read has none)."""
+    run_id = await session.scalar(
+        select(Snapshot.run_id)
+        .join(SyncRun, SyncRun.id == Snapshot.run_id)
+        .where(
+            Snapshot.system == "sdp_asset",
+            SyncRun.finished_at.is_not(None),
+            SyncRun.status.in_(["success", "partial"]),
+        )
+        .order_by(SyncRun.started_at.desc())
+        .limit(1)
+    )
+    if run_id is None:
+        return {}
+    rows = await session.scalars(
+        select(Snapshot).where(Snapshot.run_id == run_id, Snapshot.system == "sdp_asset")
+    )
+    return {s.external_id: s.data for s in rows.all()}
+
+
+async def record_sync_movements(
+    session: AsyncSession,
+    run: SyncRun,
+    assets: list[dict[str, Any]],
+    sdp_users: list[dict[str, Any]],
+    settings: LifecycleSettings,
+) -> int:
+    """Handover ledger rows for holder changes since the last asset snapshot (changes made outside a Job)."""
+    prev = await baseline_assets(session)
+    if not prev:
+        return 0
+    emp = {str(u["id"]): u.get("employee_id") or None for u in sdp_users}
+    now = datetime.now(UTC)
+    added = 0
+    for direction, a, uid, name in diff_holders(prev, assets):
+        at, at_source = now, "detected"
+        try:
+            parsed = datetime.fromisoformat(a["updated_at"]) if a.get("updated_at") else None
+        except ValueError:
+            parsed = None
+        if parsed is not None and parsed <= now:
+            at, at_source = parsed, "sdp_updated"
+        fa = (a.get("udf") or {}).get(settings.asset_fa_code_field) if settings.asset_fa_code_field else None
+        row = await record_movement(
+            session,
+            direction=direction,
+            asset={**a, "tag": a.get("asset_tag"), "fa_code": str(fa) if fa not in (None, "") else None},
+            sdp_user_id=uid,
+            employee_id=emp.get(uid) if uid else None,
+            person_name=name,
+            at=at,
+            at_source=at_source,
+            source="sync",
+            sync_run_id=run.id,
+        )
+        added += row is not None
     return added
 
 
@@ -429,6 +490,11 @@ async def _sync(
     bs_users = normalize.merge_biostar_users(read_users)
     if sources["assets"]:
         stats["assets_returned"] = await track_returns(session, assets, settings)
+        try:  # the ledger must never break the sync; a savepoint keeps the main transaction clean
+            async with session.begin_nested():
+                stats["movements"] = await record_sync_movements(session, run, assets, sdp_users, settings)
+        except Exception as exc:
+            errors["movements"] = _err(exc)
 
     for system, items, key in (
         ("sdp_user", sdp_users, "id"),
@@ -517,7 +583,20 @@ async def _sync(
         .order_by(SyncRun.started_at.desc())
         .limit(2)
     )
-    await session.execute(delete(Snapshot).where(Snapshot.run_id != run.id, Snapshot.run_id.not_in(keep)))
+    # Also the newest run with asset snapshots: the baseline of the handover ledger, even after several runs
+    # that failed the asset read.
+    keep_assets = (
+        select(Snapshot.run_id)
+        .join(SyncRun, SyncRun.id == Snapshot.run_id)
+        .where(Snapshot.system == "sdp_asset")
+        .order_by(SyncRun.started_at.desc())
+        .limit(1)
+    )
+    await session.execute(
+        delete(Snapshot).where(
+            Snapshot.run_id != run.id, Snapshot.run_id.not_in(keep), Snapshot.run_id.not_in(keep_assets)
+        )
+    )
     cutoff = datetime.now(UTC) - timedelta(days=settings.snapshot_retention_days)
     old_runs = select(SyncRun.id).where(SyncRun.started_at < cutoff)
     await session.execute(delete(ReconRow).where(ReconRow.run_id.in_(old_runs)))

@@ -71,3 +71,26 @@ async def record_movement(
     session.add(row)
     await session.flush()
     return row
+
+
+def diff_holders(
+    prev: dict[str, dict[str, Any]], cur: list[dict[str, Any]]
+) -> list[tuple[str, dict[str, Any], str | None, str | None]]:
+    """(direction, asset, sdp_user_id, user_name) for every holder change of an asset present in BOTH reads.
+
+    A->B gives return(A) then handover(B); None->B handover; A->None return. Assets only one side has are
+    skipped (new / vanished assets are not a handover we can judge).
+    """
+    out: list[tuple[str, dict[str, Any], str | None, str | None]] = []
+    for a in cur:
+        before = prev.get(str(a["id"]))
+        if before is None:
+            continue
+        old, new = before.get("user_id") or None, a.get("user_id") or None
+        if old == new:
+            continue
+        if old:
+            out.append(("return", a, old, before.get("user_name")))
+        if new:
+            out.append(("handover", a, new, a.get("user_name")))
+    return out
