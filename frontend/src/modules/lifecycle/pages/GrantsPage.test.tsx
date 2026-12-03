@@ -43,7 +43,7 @@ const POLICY: GrantPolicy = {
     mk("a2", "A2", "a", "Mua mới Onboard", [["new_hire", true], ["in_stock", false]], ["Head of IT duyệt"]),
     mk("b1", "B1", "b", "Bổ sung giá trị lớn", [["new_hire", false], ["within_standard", true], ["valuable", true]], ["Function Head"]),
     mk("b2", "B2", "b", "Bổ sung thông thường", [["new_hire", false], ["within_standard", true], ["valuable", false]], ["Line Manager"]),
-    mk("c3", "C3", "c", "Tận dụng laptop cũ", [["new_hire", false], ["within_standard", false], ["laptop_unqualified", true]], ["Head of IT xác nhận"]),
+    mk("c3", "C3", "c", "Tận dụng laptop cũ", [["new_hire", false], ["within_standard", false], ["laptop_unqualified", true]], ["Function Head duyệt", "Head of IT duyệt"]),
     mk("c1", "C1", "c", "Ngoại lệ giá trị lớn", [["new_hire", false], ["within_standard", false], ["laptop_unqualified", false], ["valuable", true]], ["MD"]),
     mk("c2", "C2", "c", "Ngoại lệ thông thường", [["new_hire", false], ["within_standard", false], ["laptop_unqualified", false], ["valuable", false]], ["Function Head"]),
   ],
