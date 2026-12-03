@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, CircleAlert, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
@@ -77,6 +77,8 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
   const [confirmSave, setConfirmSave] = useState<GrantPolicy | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [err, setErr] = useState("");
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const t = draft.types[sel];
   const patch = (p: Partial<GrantPolicy>) => setDraft((d) => ({ ...d, ...p }));
   const patchType = (p: Partial<GrantType>) => patch({ types: draft.types.map((x, i) => (i === sel ? { ...x, ...p } : x)) });
@@ -87,6 +89,37 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
     return c !== "" && draft.types.some((x, j) => j !== i && x.code.trim().toLowerCase() === c);
   };
   const usedContexts = new Set(draft.types.map((x) => x.context));
+
+  // Unsaved changes = contexts / questions / situations that differ from the saved policy (new rows have no key yet), plus the value-device list.
+  const diff = <T extends { key: string }>(a: T[], b: T[]) => {
+    const id = (x: T, i: number) => x.key || `new${i}`;
+    const old = new Map(a.map((x, i) => [id(x, i), JSON.stringify(x)]));
+    const cur = new Map(b.map((x, i) => [id(x, i), JSON.stringify(x)]));
+    return [...cur].filter(([k, v]) => old.get(k) !== v).length + [...old.keys()].filter((k) => !cur.has(k)).length;
+  };
+  const sameDevices = JSON.stringify(draft.value_devices) === JSON.stringify(data.policy.value_devices);
+  // Order matters (first match wins) and is invisible to the per-key diff, so any difference counts as at least one change.
+  const dirty = JSON.stringify(draft) !== JSON.stringify(data.policy);
+  const changes = Math.max(diff(data.policy.contexts, draft.contexts) + diff(data.policy.questions, draft.questions) + diff(data.policy.types, draft.types) + (sameDevices ? 0 : 1), dirty ? 1 : 0);
+  const requestClose = () => {
+    if (changes === 0) return onClose();
+    // A native close (3rd Esc in Chrome's close watcher, ...) has already shut the <dialog>: reopen it so we never end closed-but-editing.
+    const dlg = bodyRef.current?.closest("dialog");
+    if (dlg && !dlg.open) dlg.showModal();
+    setConfirmDiscard(true);
+  };
+  const guard = useRef(requestClose);
+  guard.current = requestClose;
+  // Esc fires a native "cancel" on the <dialog>: stop it and ask first when there is something to lose.
+  useEffect(() => {
+    const dlg = bodyRef.current?.closest("dialog");
+    if (!dlg) return;
+    const onCancel = (e: Event) => {
+      if (changes > 0) { e.preventDefault(); guard.current(); }
+    };
+    dlg.addEventListener("cancel", onCancel);
+    return () => dlg.removeEventListener("cancel", onCancel);
+  }, [changes]);
 
   const save = useMutation({
     mutationFn: (body: GrantPolicy) => api<PolicyOut>(`${API}/policy`, { method: "PUT", json: body }),
@@ -461,19 +494,20 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
     <>
       <Dialog
         open
-        onClose={onClose}
+        onClose={requestClose}
         size="xl"
         title="Sửa ma trận cấp phát tài sản"
         footer={
           <>
-            <Button onClick={onClose}>Huỷ</Button>
+            {changes > 0 && <span className="mr-auto self-center text-sm text-muted">{changes} thay đổi chưa lưu</span>}
+            <Button onClick={requestClose}>Huỷ</Button>
             <Button variant="primary" loading={save.isPending} onClick={submit}>
               Lưu ma trận
             </Button>
           </>
         }
       >
-        <div className="space-y-4">
+        <div ref={bodyRef} className="space-y-4">
           {err && (
             <p role="alert" className="flex items-start gap-2 rounded-sm border border-failed/30 bg-failed-soft p-2 text-sm">
               <CircleAlert className="mt-0.5 size-4 shrink-0 text-failed" aria-hidden="true" />
@@ -489,6 +523,11 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
         <ConfirmDialog open onClose={() => setDel(false)} onConfirm={removeType} title="Xoá tình huống" confirmLabel="Xoá tình huống">
           Xoá tình huống {t.code} {t.name}? Các dòng đối soát đang dùng tình huống này (chưa đối soát) sẽ thành chưa phân loại sau khi lưu.
           {t.key === ONBOARD_STOCK_KEY && " Đây là tình huống Job onboard tự gán: sau khi xoá, các dòng do Job ghi sẽ là chưa phân loại."}
+        </ConfirmDialog>
+      )}
+      {confirmDiscard && (
+        <ConfirmDialog open onClose={() => setConfirmDiscard(false)} onConfirm={onClose} title="Bỏ các thay đổi chưa lưu?" confirmLabel="Bỏ thay đổi">
+          Có {changes} thay đổi chưa lưu trong ma trận. Nếu đóng bây giờ, các thay đổi này sẽ mất.
         </ConfirmDialog>
       )}
       {confirmSave && (

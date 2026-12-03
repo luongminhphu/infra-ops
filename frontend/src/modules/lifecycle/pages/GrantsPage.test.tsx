@@ -167,13 +167,14 @@ describe("Matrix tab", () => {
     expect(screen.getAllByText("Phân loại thiết bị").length).toBeGreaterThan(0);
     expect(screen.queryByText(/Tự nhận theo loại thiết bị/)).toBeNull();
     expect(screen.queryByText(/Điều kiện:/)).toBeNull();
-    expect(within(screen.getByRole("list", { name: "Tình huống làn Onboard" })).getByText(/Cấp từ kho: Khi A1 xảy ra/)).toBeTruthy();
+    expect(screen.queryByRole("list", { name: /^Tình huống làn/ })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: /A2.*Mua mới Onboard/ }));
     expect(screen.getByText("Áp dụng khi: Khi A2 xảy ra")).toBeTruthy();
   });
 
   it("matrix table: 7 rows + 3 group rows, Có/Không/– cells, clicking a row selects it", async () => {
     mount();
+    await userEvent.click(await screen.findByRole("button", { name: /Xem dạng bảng/ }));
     const table = within(await screen.findByRole("region", { name: "Bảng ma trận cấp phát" })).getByRole("table");
     expect(within(table).getAllByRole("row")).toHaveLength(1 + 3 + 7);
     const a2 = within(table).getByRole("button", { name: "A2" }).closest("tr")!;
@@ -379,7 +380,8 @@ describe("Reconcile tab", () => {
     mount("/lifecycle/grants?tab=reconcile");
     expect(await screen.findAllByText("Laptop Dell")).toHaveLength(2);
     expect(screen.getByText("Chưa đối soát", { selector: "dd ~ *, dt" })).toBeTruthy();
-    expect(screen.getAllByRole("combobox", { name: /Loại cấp phát/ })).toHaveLength(1);
+    expect(screen.queryByRole("combobox", { name: /Loại cấp phát/ })).toBeNull();
+    expect(screen.getAllByRole("button", { name: /Sửa loại cấp phát/ })).toHaveLength(1);
     expect(screen.getByText("Đã đối soát")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Đánh dấu đã đối soát/ })).toBeNull();
   });
@@ -387,6 +389,7 @@ describe("Reconcile tab", () => {
   it("classify Select sends PUT type", async () => {
     perms.add("lifecycle.grant.classify");
     mount("/lifecycle/grants?tab=reconcile");
+    await userEvent.click(await screen.findByRole("button", { name: "Sửa loại cấp phát: Laptop Dell" }));
     await userEvent.selectOptions(await screen.findByRole("combobox", { name: /Loại cấp phát/ }), "b2");
     await waitFor(() => expect(calls("PUT")).toHaveLength(1));
     expect(calls("PUT")[0]).toEqual(["/api/lifecycle/grants/movements/7/type", { method: "PUT", json: { type_key: "b2" } }]);
@@ -448,6 +451,7 @@ describe("Reconcile tab", () => {
     const ticked = { ...MOVE, status: { ...MOVE.status, items: [item("approval:hrd", "HRD xác nhận RTR", { done: true, via: "manual", by: "x" })] } };
     ledger = { ...LEDGER, items: [ticked] };
     mount("/lifecycle/grants?tab=reconcile");
+    await userEvent.click(await screen.findByRole("button", { name: "Sửa loại cấp phát: Laptop Dell" }));
     await userEvent.selectOptions(await screen.findByRole("combobox", { name: /Loại cấp phát/ }), "b2");
     expect(calls("PUT")).toHaveLength(0);
     const dlg = await screen.findByRole("dialog");
@@ -467,6 +471,7 @@ describe("Reconcile tab", () => {
     perms.add("lifecycle.grant.classify");
     ledger = { ...LEDGER, items: [{ ...MOVE, status: { ...MOVE.status, device_mismatch: true } }, { ...DONE, id: 9, device: null, type_key: "gone", type_name: null, type_code: null }] };
     mount("/lifecycle/grants?tab=reconcile");
+    await userEvent.click(await screen.findByRole("button", { name: "Sửa loại cấp phát: Laptop Dell" }));
     const sel = await screen.findByRole("combobox", { name: /Loại cấp phát/ });
     expect(sel.querySelectorAll("optgroup")).toHaveLength(3);
     expect(within(sel).getByRole("option", { name: "A2 · Mua mới Onboard" })).toBeTruthy();

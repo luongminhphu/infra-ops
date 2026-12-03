@@ -86,16 +86,18 @@ export function GrantsTree({ policy, selected, onSelect, onOpenMatrix }: { polic
               key={c.key}
               role="group"
               aria-label={`Làn ${c.name}`}
-              style={{ "--rows": `${splits.length > 0 ? 2 : 1} / span ${4 + maxAsked}` } as React.CSSProperties}
+              style={{ "--rows": `${splits.length > 0 ? 2 : 1} / span ${3 + maxAsked}` } as React.CSSProperties}
               className={cn(
                 // A lane is a tinted swimlane; hovering / focusing one lifts it and dims the others (selected lane stays lit).
                 // At lg the lanes share one row grid (subgrid): head, list, each question, labels and cards line up and match heights.
-                "flex min-w-0 flex-col gap-2 rounded-lg border-2 bg-surface-2 p-2.5 lg:grid lg:grid-rows-subgrid lg:gap-y-2 lg:[grid-row:var(--rows)] motion-safe:transition-[opacity,border-color,box-shadow] motion-safe:duration-200",
+                "relative flex min-w-0 flex-col gap-2 rounded-lg border-2 bg-surface-2 p-2.5 lg:grid lg:grid-rows-subgrid lg:gap-y-2 lg:[grid-row:var(--rows)] motion-safe:transition-[opacity,border-color,box-shadow] motion-safe:duration-200",
                 "hover:shadow-md focus-within:shadow-md",
+                // Dimming is a surface-coloured veil (not text opacity), so the text keeps its contrast; it never blocks clicks.
+                "after:pointer-events-none after:absolute after:inset-0 after:rounded-lg after:bg-surface after:opacity-0 after:content-[''] motion-safe:after:transition-opacity",
                 tone.lane,
                 ts.some((t) => t.key === selected)
                   ? cn(tone.ring, "shadow-sm")
-                  : "border-transparent lg:group-hover/lanes:[&:not(:hover):not(:focus-within)]:opacity-55",
+                  : "border-transparent lg:group-hover/lanes:[&:not(:hover):not(:focus-within)]:after:opacity-45",
               )}
             >
               <div className={cn("flex h-full items-center gap-2.5 rounded-md px-3 py-2", tone.bg)}>
@@ -107,14 +109,6 @@ export function GrantsTree({ policy, selected, onSelect, onOpenMatrix }: { polic
                   {c.summary && <span className="text-xs text-muted">{c.summary}</span>}
                 </span>
               </div>
-              <ul aria-label={`Tình huống làn ${c.name}`} className="space-y-1 px-1 text-xs text-muted">
-                {ts.map((t) => (
-                  <li key={t.key}>
-                    <span className={cn("rounded-full px-1.5 font-semibold", tone.fg, tone.bg)}>{t.code}</span> {t.name}
-                    {t.summary && `: ${t.summary}`}
-                  </li>
-                ))}
-              </ul>
               {asked.map((k, i) => {
                 const q = text.get(k);
                 return (

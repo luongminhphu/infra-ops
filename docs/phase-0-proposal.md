@@ -2250,3 +2250,18 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
   "Loại trừ khỏi kỳ kiểm kê", không tính thiếu và không vào Mẫu 05.
 - Hoãn: `area_for` so phòng ban bằng `lower()` (giữ dấu) còn loại trừ dùng `fold` – lệch nếu SDP có hai phòng ban chỉ khác dấu.
 - Chỉ thử với dữ liệu giả; luật site cần SDP điền Site cho người dùng / tài sản Hà Nội.
+
+## 90. Ma trận cấp phát tài sản: sửa theo critique (03/12/2026)
+
+Critique `impeccable` 26/40 (P1×3); người dùng chọn ưu tiên bố cục tab Ma trận, "sơ đồ chính, bảng thu gọn", sửa cả 5 vấn đề + quan sát nhỏ.
+- **Ma trận:** chọn tình huống → chi tiết ngay dưới sơ đồ (cuộn tới, focus tiêu đề); ≥1536px chi tiết nằm cạnh sơ đồ (dính, tự cuộn).
+  Bảng ma trận thu gọn sau "Xem dạng bảng". Bỏ danh sách tình huống trong làn (đã có trên thẻ). "Sửa ma trận" là nút phụ; HelpTip
+  "Thuật ngữ" (RTR, FAD, TSCĐ, Green Policy) và cách đọc "Bị … che"; chip "Tự động" trung tính; làn mờ bằng lớp phủ (không giảm tương phản chữ).
+- **Sửa ma trận:** đếm thay đổi chưa lưu (kể cả đổi thứ tự); Huỷ / Esc hỏi "Bỏ các thay đổi chưa lưu?".
+- **Đối soát:** badge loại + nút "Sửa" (focus quay lại nút sau khi chọn); "Phân loại dòng này" mở Phân loại nhanh với `?movement=ID`;
+  nguồn là dòng phụ dưới ngày; KPI lỗi nổi bật, bấm để lọc; "Chờ tự động" khác "Thiếu"; nút đối soát bị khoá nói lý do;
+  ≤640px là thẻ; hướng dẫn cho "Lệch nhóm thiết bị".
+- **Phân loại nhanh:** trả lời lại một câu (bỏ các câu sau); "Gán <mã> cho dòng này" (hỏi khi dòng đã có tick tay / loại khác,
+  xong quay về Đối soát). Dùng `PUT /movements/{id}/type` sẵn có – không đổi API/quyền.
+- Kiểm trình duyệt 1366 / 390 × sáng / tối: axe 0, không cuộn ngang. Hoãn: dòng không nằm trong cache thì "Gán" không hỏi lại
+  (không có endpoint đọc một dòng); bảng → thẻ ở màn hẹp chưa thử với trình đọc màn hình thật.

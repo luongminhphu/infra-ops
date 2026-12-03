@@ -289,6 +289,7 @@ Test không bao giờ gọi hệ thống thật: SDP/BioStar được mock bằn
 | 87 | Ma trận cấp phát: "Áp dụng khi" cho từng tình huống, bảng ma trận dòng × cột, khối phân biệt Adhoc / Exception, xem ma trận phân cấp nhân viên (chỉ xem), B1 gồm thay thế Green Policy | Xong |
 | 88 | Viewer không thấy Công cụ (thu quyền trang công cụ, migration dữ liệu), chạy Playbook theo Mã NV và tab Đối soát cấp phát cần quyền riêng; "Ma trận cấp phát tài sản" lên rail Playbook | Xong |
 | 89 | Kiểm kê: cấu hình loại trừ Phòng ban / Site SDP (tài sản do nơi khác quản lý), đếm riêng "Đã loại trừ", quét thấy thì báo đã loại trừ | Xong |
+| 90 | Ma trận cấp phát: sửa theo critique (chi tiết cạnh/dưới sơ đồ, bảng thu gọn, hỏi trước khi bỏ thay đổi, Đối soát gọn hơn + dạng thẻ trên điện thoại, Phân loại nhanh gán cho dòng sổ) | Xong |
 
 ## Đăng nhập
 
