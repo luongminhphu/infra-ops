@@ -50,6 +50,7 @@ export function nearMatches(items: Item[], code: string): Item[] {
 interface Last {
   tone: "done" | "skipped" | "warning" | "failed";
   title: string;
+  badge?: string;
   detail?: string;
   item?: Item;
   code?: string;
@@ -122,13 +123,15 @@ export function StocktakeWalk({
 
   const scan = useMutation({
     mutationFn: (c: string) =>
-      api<{ matched: boolean; already: boolean; item: Item | null }>(`/api/lifecycle/stocktakes/${stocktakeId}/scan`, {
+      api<{ matched: boolean; already: boolean; item: Item | null; excluded?: boolean; message?: string }>(`/api/lifecycle/stocktakes/${stocktakeId}/scan`, {
         method: "POST",
         json: { code: c, zone_id: zoneId },
       }),
     onSuccess: (r, c) => {
       const i = r.item;
-      if (!r.matched) {
+      if (!r.matched && r.excluded) {
+        setLast({ tone: "skipped", badge: "Loại trừ", title: r.message ?? "Tài sản này đã được loại trừ khỏi kỳ kiểm kê" });
+      } else if (!r.matched) {
         const near = nearMatches(items, c);
         setLast(
           near.length
@@ -204,7 +207,7 @@ export function StocktakeWalk({
           {last && (
             <div className={cn("mt-3 rounded-md border px-3 py-2", last.tone === "done" ? "border-done bg-done-soft" : last.tone === "failed" ? "border-failed bg-failed-soft" : last.tone === "skipped" ? "border-line bg-surface-2" : "border-waiting bg-waiting-soft")}>
               <p className="flex flex-wrap items-center gap-2 font-medium">
-                <StatusBadge status={last.tone === "done" ? "done" : last.tone === "failed" ? "failed" : last.tone === "skipped" ? "skipped" : "warning"} label={last.tone === "done" ? "Đã thấy" : last.tone === "skipped" ? "Đã kiểm" : last.tone === "failed" ? "Lỗi" : "Cần xem"} />
+                <StatusBadge status={last.tone === "done" ? "done" : last.tone === "failed" ? "failed" : last.tone === "skipped" ? "skipped" : "warning"} label={last.badge ?? (last.tone === "done" ? "Đã thấy" : last.tone === "skipped" ? "Đã kiểm" : last.tone === "failed" ? "Lỗi" : "Cần xem")} />
                 {last.title}
               </p>
               {last.detail && <p className="mt-0.5 text-sm text-pretty">{last.detail}</p>}

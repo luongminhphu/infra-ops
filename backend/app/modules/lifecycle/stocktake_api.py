@@ -22,6 +22,7 @@ from app.core.db import get_session
 from app.core.documents import service as documents
 from app.core.documents.models import Document
 from app.core.errors import AppError, Conflict, NotFound, PermissionDenied
+from app.core.settings import service as core_settings
 from app.core.storage.service import check_size, sniff
 from app.core.timeutil import fmt_date, today_vn
 from app.modules.lifecycle.attendance_input import HEADER_ID, _norm_id
@@ -56,12 +57,16 @@ from app.modules.lifecycle.stocktake import (
     RESOLUTION_LABEL,
     Condition,
     Resolution,
+    StocktakeExclusions,
     area_for,
     book_item,
     diff_kind,
     difference,
+    excluded,
+    exclusion_codes,
     in_book,
     matches,
+    norm_code,
     summary,
     to_xlsx,
     zone_progress,
@@ -77,6 +82,9 @@ view_all_perm = require("lifecycle.stocktake.view_all")
 # Accounting figures (nguyên giá, giá trị còn lại): never part of _item_out / GET stocktake.
 # Money figures: the finance permission AND sight of the whole stocktake (least privilege: never only one of them).
 finance_perm = require("lifecycle.stocktake.finance", "lifecycle.stocktake.view_all")
+
+EXCLUSIONS_KEY = "stocktake_exclusions"
+EXCLUDED_MESSAGE = "Tài sản này đã được loại trừ khỏi kỳ kiểm kê."
 
 STATUS_LABEL = {"counting": "Đang kiểm", "reviewing": "Đang xử lý chênh lệch", "closed": "Đã đóng"}
 
@@ -112,6 +120,7 @@ def _item_out(i: StocktakeItem, rules_version: int = 2) -> dict[str, Any]:
 
 
 def _stocktake_out(s: Stocktake) -> dict[str, Any]:
+    ex = s.exclusions or {}  # the codes stay server-side: only their count goes out
     return {
         "id": str(s.id),
         "name": s.name,
@@ -125,6 +134,13 @@ def _stocktake_out(s: Stocktake) -> dict[str, Any]:
         "closed_by": s.closed_by,
         "closed_at": s.closed_at.isoformat() if s.closed_at else None,
         "deletable": s.status != "closed" and s.record_document_id is None,
+        "exclusions": {
+            "departments": ex.get("departments", []),
+            "sites": ex.get("sites", []),
+            "by_department": ex.get("by_department", 0),
+            "by_site": ex.get("by_site", 0),
+            "codes_count": len(ex.get("codes", [])),
+        },
     }
 
 
@@ -206,7 +222,12 @@ async def _reconcile(session: AsyncSession, s: Stocktake, zones: list[dict[str, 
             .order_by(FaRegisterRow.kind, FaRegisterRow.row_no)
         )
     ).all()
-    return reconcile_registers([{**_row_out_orm(r), "kind": r.kind} for r in regs], items, s.rules_version)
+    return reconcile_registers(
+        [{**_row_out_orm(r), "kind": r.kind} for r in regs],
+        items,
+        s.rules_version,
+        set((s.exclusions or {}).get("codes", [])),
+    )
 
 
 async def _my_zone_ids(session: AsyncSession, user: CurrentUser, stocktake_id: uuid.UUID) -> set[uuid.UUID]:
@@ -274,7 +295,15 @@ def _owner(asset: dict[str, Any], users: dict[str, dict[str, Any]]) -> dict[str,
     """The SDP user of an asset (from the same sync), or None when nobody uses it."""
     if not asset.get("user_id"):
         return None
-    return users.get(asset["user_id"]) or {"name": asset.get("user_name")}
+    return users.get(asset["user_id"]) or {"name": asset.get("user_name"), "_unknown": True}
+
+
+async def _exclusions(session: AsyncSession) -> StocktakeExclusions:
+    return await core_settings.load_settings(session, MODULE_ID, EXCLUSIONS_KEY, StocktakeExclusions)
+
+
+def _area_employee_ids(areas: list[StocktakeArea] | Any) -> set[str]:
+    return {e for a in areas for e in a.employee_ids}
 
 
 def _now() -> datetime:
@@ -329,6 +358,13 @@ async def create_stocktake(
     ]
     if not assets:
         raise AppError("Lần đồng bộ gần nhất không có tài sản SDP nào.", code="no_assets")
+    ex = await _exclusions(session)
+    if ex.needs_users and not users:  # never open a book that silently ignores the exclusions
+        raise AppError(
+            "Lần đồng bộ gần nhất không có dữ liệu user SDP nên chưa áp dụng được danh sách loại trừ. "
+            "Đồng bộ lại SDP rồi mở kỳ.",
+            code="sdp_users_unavailable",
+        )
     s = Stocktake(
         name=body.name.strip(),
         cutoff=body.cutoff,
@@ -349,13 +385,23 @@ async def create_stocktake(
         session.add(zones[a.name])
     await session.flush()
     rules = [_rule(a) for a in areas]
+    area_ids = _area_employee_ids(areas)
     seen: set[str] = set()
+    out_codes: set[str] = set()
+    out_by = {"department": 0, "site": 0}
+    owner_unknown = 0
     for a in assets:
         item = book_item(a, settings.asset_fa_code_field)
         if not item["asset_id"] or item["asset_id"] in seen:
             continue
         seen.add(item["asset_id"])
         owner = _owner(a, users)
+        if ex.needs_users and (owner or {}).get("_unknown"):
+            owner_unknown += 1
+        if why := excluded(owner, a, ex, area_ids):
+            out_by[why] += 1
+            out_codes |= exclusion_codes(item)
+            continue
         zone = zones.get(area_for(owner, rules) or "")
         session.add(
             StocktakeItem(
@@ -367,6 +413,15 @@ async def create_stocktake(
                 **item,
             )
         )
+    if ex.needs_users:
+        s.exclusions = {
+            "departments": ex.departments,
+            "sites": ex.sites,
+            "by_department": out_by["department"],
+            "by_site": out_by["site"],
+            "codes": sorted(out_codes),
+        }
+    booked = len(seen) - out_by["department"] - out_by["site"]
     await record(
         session,
         actor=user.actor,
@@ -375,10 +430,14 @@ async def create_stocktake(
         target_type="stocktake",
         target_id=str(s.id),
         target_label=s.name,
-        after={"cutoff": body.cutoff.isoformat(), "assets": len(seen)},
+        after={
+            "cutoff": body.cutoff.isoformat(),
+            "assets": booked,
+            "excluded": {**out_by, "owner_unknown": owner_unknown},
+        },
     )
     await session.commit()
-    return {**_stocktake_out(s), "book": len(seen)}
+    return {**_stocktake_out(s), "book": booked}
 
 
 @router.delete("/stocktakes/{stocktake_id}", status_code=204)
@@ -472,7 +531,15 @@ async def scan(
     zone = await _walked_zone(session, user, s, body.zone_id)
     hits = await _matching(session, stocktake_id, [body.code])
     if not hits:
-        return {"matched": False, "item": None, "already": False}
+        if norm_code(body.code) in (s.exclusions or {}).get("codes", []):
+            return {
+                "matched": False,
+                "item": None,
+                "already": False,
+                "excluded": True,
+                "message": EXCLUDED_MESSAGE,
+            }
+        return {"matched": False, "item": None, "already": False, "excluded": False}
     if len(hits) > 1:
         names = ", ".join(f"{i.name} ({i.asset_tag or i.serial or '—'})" for i in hits[:5])
         raise Conflict(f"Mã “{body.code.strip()}” khớp {len(hits)} tài sản: {names}. Tick trực tiếp trong danh sách.",
@@ -723,15 +790,16 @@ async def add_extra(
         raise AppError(
             "Nhập ít nhất serial, asset tag hoặc mã TSCĐ để nhận diện tài sản.", code="extra_no_code"
         )
-    dups = await _matching(
-        session, stocktake_id, [c for c in (body.serial, body.asset_tag, body.fa_code) if c.strip()]
-    )
+    given = [c for c in (body.serial, body.asset_tag, body.fa_code) if c.strip()]
+    dups = await _matching(session, stocktake_id, given)
     if dups:
         i = dups[0]
         detail = (
             f": {i.name} ({i.asset_tag or i.serial or '—'})" if await _can_touch(session, user, s, i) else ""
         )
         raise Conflict(f"Mã đã có trong kỳ kiểm kê{detail}.", code="extra_duplicate")
+    if any(norm_code(c) in (s.exclusions or {}).get("codes", []) for c in (body.serial, body.asset_tag)):
+        raise AppError(EXCLUDED_MESSAGE, code="extra_excluded")
     item = StocktakeItem(
         stocktake_id=s.id,
         asset_id=None,
@@ -1288,8 +1356,14 @@ async def list_areas(
         await session.scalars(select(StocktakeArea).order_by(StocktakeArea.position, StocktakeArea.name))
     ).all()
     rules = [_rule(a) for a in areas]
+    area_ids = _area_employee_ids(areas)
+    ex = await _exclusions(session)
+    disposed = (await load_settings(session)).asset_state_disposed
     run = await latest_run(session)
     departments: dict[str, int] = {}
+    site_names: dict[str, str] = {}  # fold → spelling first seen
+    site_assets: dict[str, int] = {}
+    out_by: dict[str, int] | None = {"department": 0, "site": 0}
     uncovered: dict[str, dict[str, Any]] = {}
     per_area: dict[str, int] = {a.name: 0 for a in areas}
     unused_without_store = 0
@@ -1302,12 +1376,24 @@ async def list_areas(
             )
         ).all()
         users = {x.data.get("id"): x.data for x in snaps if x.system == "sdp_user"}
+        if ex.needs_users and not users:
+            out_by = None  # the rules cannot be judged without users: say so instead of counting zeros
+        for u in users.values():
+            if site := (u.get("site") or "").strip():
+                site_names.setdefault(fold(site), site)
         for x in snaps:
             if x.system != "sdp_asset":
                 continue
             owner = _owner(x.data, users)
             if owner and (d := owner.get("department")):
                 departments[d] = departments.get(d, 0) + 1
+            if site := ((owner or {}).get("site") or x.data.get("site") or "").strip():
+                site_assets[fold(site)] = site_assets.get(fold(site), 0) + 1
+                site_names.setdefault(fold(site), site)
+            if out_by is not None and (why := excluded(owner, x.data, ex, area_ids)):
+                if in_book(x.data, disposed):
+                    out_by[why] += 1
+                continue
             if (hit := area_for(owner, rules)) is not None:
                 per_area[hit] += 1
             elif owner:
@@ -1323,6 +1409,11 @@ async def list_areas(
     return {
         "areas": [{**_area_out(a), "assets": per_area.get(a.name, 0)} for a in areas],
         "departments": [{"name": k, "assets": v} for k, v in sorted(departments.items())],
+        "sites": [
+            {"name": site_names[k], "assets": site_assets.get(k, 0)}
+            for k in sorted(site_names, key=lambda k: site_names[k].lower())
+        ],
+        "excluded": out_by,
         "uncovered": sorted(uncovered.values(), key=lambda u: (u["department"] or "", u["name"]))[:300],
         "uncovered_total": len(uncovered),
         "unused_without_store": unused_without_store,
@@ -1347,6 +1438,11 @@ async def _check_area(
     if bad := [e for e in ids if not HEADER_ID.match(e)]:
         raise AppError(f"Mã NV không hợp lệ: {', '.join(bad[:5])}.", code="bad_employee_ids")
     others = [a for a in (await session.scalars(select(StocktakeArea))).all() if a.id != area_id]
+    if hit := {fold(d) for d in depts} & {fold(d) for d in (await _exclusions(session)).departments}:
+        raise Conflict(
+            f"Phòng ban đang được loại trừ khỏi kiểm kê: {', '.join(sorted(hit)[:3])}. Bỏ loại trừ trước.",
+            code="department_excluded",
+        )
     if any(a.name.lower() == body.name.strip().lower() for a in others):
         raise Conflict("Đã có khu cùng tên.", code="area_name_taken")
     if body.is_store and (store := next((a for a in others if a.is_store), None)):
@@ -1438,6 +1534,37 @@ async def delete_area(
     await session.delete(a)
     await session.commit()
     return Response(status_code=204)
+
+
+# ---------------------------------------------------------------- exclusions (Phase 89)
+
+
+@router.get("/stocktake-exclusions")
+async def get_exclusions(
+    _: CurrentUser = Depends(view_perm), session: AsyncSession = Depends(get_session)
+) -> dict[str, Any]:
+    return (await _exclusions(session)).model_dump()
+
+
+@router.put("/stocktake-exclusions")
+async def put_exclusions(
+    body: StocktakeExclusions,
+    user: CurrentUser = Depends(manage_perm),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Applies to stocktakes opened afterwards. A department is excluded or in an area, never both."""
+    areas = (await session.scalars(select(StocktakeArea))).all()
+    taken = {fold(d) for a in areas for d in a.departments}
+    if hit := [d for d in body.departments if fold(d) in taken]:
+        raise Conflict(
+            f"Phòng ban đã thuộc một khu kiểm kê: {', '.join(hit[:3])}. Bỏ khỏi khu trước.",
+            code="department_in_area",
+        )
+    saved = await core_settings.save_settings(
+        session, user.actor, MODULE_ID, EXCLUSIONS_KEY, StocktakeExclusions, body.model_dump()
+    )
+    await session.commit()
+    return saved.model_dump()
 
 
 # ---------------------------------------------------------------- "Việc tiếp theo": the zones handed to me

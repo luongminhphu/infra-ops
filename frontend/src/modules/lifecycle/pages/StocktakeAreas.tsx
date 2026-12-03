@@ -22,15 +22,23 @@ export interface Area {
   assets: number;
 }
 
-interface Areas {
+export interface Areas {
   areas: Area[];
   departments: { name: string; assets: number }[];
+  sites: { name: string; assets: number }[];
+  /** Assets left out of the register by the exclusion rules; null = no SDP user data yet. */
+  excluded: { department: number; site: number } | null;
   uncovered: { employee_id: string | null; name: string; department: string | null; assets: number }[];
   uncovered_total: number;
   unused_without_store: number;
 }
 
 export const AREAS_KEY = ["lifecycle", "stocktake-areas"];
+export const EXCLUSIONS_KEY = ["lifecycle", "stocktake-exclusions"];
+export interface Exclusions {
+  departments: string[];
+  sites: string[];
+}
 
 /** Departments another area already has (each department belongs to one area). */
 export function takenDepartments(areas: Area[], editing: string | null): Map<string, string> {
@@ -44,6 +52,7 @@ export function AreasPanel() {
   const { can } = useAuth();
   const manage = can("lifecycle.stocktake.manage");
   const q = useQuery({ queryKey: AREAS_KEY, queryFn: () => api<Areas>("/api/lifecycle/stocktake-areas") });
+  const ex = useQuery({ queryKey: EXCLUSIONS_KEY, queryFn: () => api<Exclusions>("/api/lifecycle/stocktake-exclusions") });
   const [editing, setEditing] = useState<Area | "new" | null>(null);
   const [showUncovered, setShowUncovered] = useState(false);
   if (q.isLoading) return <LoadingRows rows={3} />;
@@ -64,6 +73,12 @@ export function AreasPanel() {
       actions={manage && <Button size="sm" onClick={() => setEditing("new")}><Plus className="size-4" aria-hidden="true" />Thêm khu</Button>}
       bodyClassName="p-0"
     >
+      {d.excluded === null && ex.data && (ex.data.departments.length > 0 || ex.data.sites.length > 0) && (
+        <p className="px-4 pt-3 text-sm text-muted">Chưa có dữ liệu người dùng SDP – chưa tính được số loại trừ.</p>
+      )}
+      {d.excluded && d.excluded.department + d.excluded.site > 0 && (
+        <p className="px-4 pt-3 text-sm">Đã loại trừ: <b className="font-semibold tabular">{d.excluded.department + d.excluded.site}</b> tài sản (phòng ban: {d.excluded.department} · site: {d.excluded.site})</p>
+      )}
       {(d.uncovered_total > 0 || d.unused_without_store > 0) && (
         <div role="status" className="m-4 rounded-md border border-waiting bg-waiting-soft px-3 py-2 text-sm">
           <p className="flex flex-wrap items-center gap-2">

@@ -62,7 +62,7 @@ interface Preview {
 
 const MAP_FIELDS = ["code", "name", "quantity", "cost", "accumulated", "net", "in_use_date", "department", "account", "serial"] as const;
 
-type LineStatus = "pending" | "match" | "qty_diff" | "missing_all" | "missing_part" | "not_in_sdp";
+type LineStatus = "pending" | "match" | "qty_diff" | "missing_all" | "missing_part" | "not_in_sdp" | "excluded";
 const LINE_STATUS: Record<LineStatus, { label: string; status: Status }> = {
   pending: { label: "Chưa kiểm", status: "pending" },
   match: { label: "Khớp", status: "match" },
@@ -70,6 +70,7 @@ const LINE_STATUS: Record<LineStatus, { label: string; status: Status }> = {
   missing_all: { label: "Không thấy", status: "failed" },
   missing_part: { label: "Thiếu thành phần", status: "warning" },
   not_in_sdp: { label: "Chưa có trên SDP", status: "warning" },
+  excluded: { label: "Loại trừ khỏi kỳ kiểm kê", status: "skipped" },
 };
 const COLUMN_LABEL: Record<string, string> = {
   code: "Mã TSCĐ", name: "Tên", group: "Nhóm", quantity: "Số lượng", cost: "Nguyên giá", accumulated: "Hao mòn luỹ kế",

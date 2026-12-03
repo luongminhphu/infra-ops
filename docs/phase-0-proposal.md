@@ -2233,3 +2233,20 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
   Công cụ, với mọi role). Mục "Ma trận cấp phát tài sản" giữ path `/lifecycle/grants` (key bước Playbook không đổi).
 - Thống kê công việc dựng danh sách Operator từ chính response `/stats` (không gọi `/technicians`); Tổng quan số liệu có
   empty state khi người dùng không có ô số liệu nào.
+
+## 89. Loại trừ phòng ban / site khỏi Kiểm kê tài sản IT (03/12/2026)
+
+- Cấu hình `stocktake_exclusions` (lifecycle, `core.settings.service`, có audit): danh sách **Phòng ban** và **Site SDP**. Xem
+  với `lifecycle.stocktake.view`, sửa với `lifecycle.stocktake.manage` (panel "Loại trừ khỏi kiểm kê" trên trang Kiểm kê).
+- Luật (`stocktake.excluded`, so bằng `core.text.fold`): tài sản của người dùng thuộc phòng ban loại trừ; hoặc site của người dùng
+  (không có người dùng thì site của tài sản) thuộc danh sách site. Mã NV ghi đích danh trong một khu luôn được kiểm (khu thắng).
+  Tài sản có người dùng nhưng người đó không có trong lần đồng bộ thì **giữ trong sổ** (không đoán). Một phòng ban không được vừa
+  thuộc khu vừa bị loại trừ (`department_in_area` / `department_excluded`).
+- Chỉ áp dụng khi **mở kỳ mới**: tài sản bị loại không vào sổ; kỳ lưu `lifecycle_stocktake.exclusions` (migration lifecycle 0016):
+  danh sách, số theo phòng ban/site và mã serial/asset tag (không trả ra API) để quét thấy thì báo "đã loại trừ", không cho thêm
+  thành "Ngoài sổ SDP" (`extra_excluded`). Lần đồng bộ thiếu người dùng SDP mà có luật → từ chối mở kỳ (`sdp_users_unavailable`).
+- Khu kiểm kê hiện "Đã loại trừ: N tài sản" (theo lần đồng bộ gần nhất); đầu kỳ và file xuất ghi "Đã loại trừ N tài sản (Phòng ban: …; Site: …)".
+- Sổ kế toán hiện chỉ có HCM. Phòng hờ: dòng sổ không khớp tài sản nào mà serial thuộc tài sản bị loại có trạng thái
+  "Loại trừ khỏi kỳ kiểm kê", không tính thiếu và không vào Mẫu 05.
+- Hoãn: `area_for` so phòng ban bằng `lower()` (giữ dấu) còn loại trừ dùng `fold` – lệch nếu SDP có hai phòng ban chỉ khác dấu.
+- Chỉ thử với dữ liệu giả; luật site cần SDP điền Site cho người dùng / tài sản Hà Nội.

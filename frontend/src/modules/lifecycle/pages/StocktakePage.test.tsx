@@ -7,6 +7,8 @@ const perms = vi.hoisted(() => new Set<string>());
 const stocktake = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 const reconciliation = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 const previewReply = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
+const areasReply = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
+const exclusionsReply = vi.hoisted(() => ({ current: { departments: [] as string[], sites: [] as string[] } }));
 const sdpUsers = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 const calls = vi.hoisted(() => [] as { path: string; init?: { method?: string; json?: unknown; body?: unknown } }[]);
 
@@ -27,6 +29,8 @@ vi.mock("@/core/api/client", () => ({
         first_rows: [{ row_no: 2, code: "TS001", name: "Laptop", quantity: "1", cost: "30000000", net: "10000000" }], warnings: [], warnings_total: 0,
       };
     if (path.includes("/sdp-users")) return sdpUsers.current;
+    if (path.endsWith("/stocktake-areas")) return areasReply.current;
+    if (path.endsWith("/stocktake-exclusions")) return exclusionsReply.current;
     if (path.endsWith("/stocktakes")) return { items: [], last_sync: null };
     if (/\/stocktakes\/[^/]+$/.test(path)) return stocktake.current;
     return {};
@@ -35,7 +39,7 @@ vi.mock("@/core/api/client", () => ({
 
 import { api } from "@/core/api/client";
 import { allowedResolutions, diffKind } from "./StocktakePage";
-import { StocktakePage } from "./StocktakePage";
+import { StocktakePage, StocktakesPage } from "./StocktakePage";
 
 const item = (id: number, o: Record<string, unknown> = {}) => ({
   id, asset_id: String(id), name: `Máy ${id}`, product_type: "Laptop", asset_tag: `TAG${id}`, serial: `SN${id}`, fa_code: null, state: null,
@@ -70,6 +74,8 @@ beforeEach(() => {
   perms.clear();
   calls.length = 0;
   previewReply.current = null;
+  exclusionsReply.current = { departments: [], sites: [] };
+  areasReply.current = { areas: [{ id: "a1", name: "Tầng 5", is_store: false, departments: ["IT"], employee_ids: [], position: 1, assets: 3 }], departments: [{ name: "IT", assets: 3 }, { name: "Kế toán", assets: 5 }], sites: [{ name: "Hà Nội", assets: 7 }], excluded: { department: 0, site: 0 }, uncovered: [], uncovered_total: 0, unused_without_store: 0 };
   vi.mocked(api).mockClear();
   reconciliation.current = { lines: [], off_register: [], totals: {}, meta: { registers: {}, rules_version: 2 } };
 });
@@ -323,5 +329,92 @@ describe("finance tab", () => {
     renderPage("/lifecycle/stocktake/s1?mode=manage");
     fireEvent.click(await screen.findByRole("tab", { name: /Tất cả/ }));
     expect((await screen.findAllByText("Ngoài sổ SDP")).length).toBeGreaterThan(1);
+  });
+});
+
+describe("exclusions", () => {
+  function renderList() {
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter><StocktakesPage /></MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+  const viewer = () => ["view", "view_all"].forEach((p) => perms.add(`lifecycle.stocktake.${p}`));
+
+  it("hides the edit button without manage", async () => {
+    viewer();
+    exclusionsReply.current = { departments: [], sites: ["Hà Nội"] };
+    renderList();
+    expect(await screen.findByText("Hà Nội")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sửa" })).toBeNull();
+  });
+
+  it("saves the picked lists with PUT and refuses a department that belongs to an area", async () => {
+    viewer();
+    perms.add("lifecycle.stocktake.manage");
+    exclusionsReply.current = { departments: [], sites: [] };
+    renderList();
+    fireEvent.click((await screen.findAllByRole("button", { name: "Sửa" })).at(-1)!); // the area row has its own Sửa
+    const dlg = (await screen.findByText("Sửa danh sách loại trừ")).closest("dialog")!;
+    expect((within(dlg).getByRole("checkbox", { name: /IT/ }) as HTMLInputElement).disabled).toBe(true);
+    expect(within(dlg).getByText("thuộc Tầng 5")).toBeTruthy();
+    fireEvent.click(within(dlg).getByRole("checkbox", { name: /Kế toán/ }));
+    fireEvent.click(within(dlg).getByRole("checkbox", { name: /Hà Nội/ }));
+    fireEvent.change(within(dlg).getByLabelText("Gõ thêm site"), { target: { value: "Đà Nẵng" } });
+    fireEvent.click(within(dlg).getAllByRole("button", { name: "Thêm" })[1]!);
+    fireEvent.click(within(dlg).getByRole("button", { name: "Lưu" }));
+    await waitFor(() => expect(calls.some((c) => c.path.endsWith("/stocktake-exclusions") && c.init?.method === "PUT")).toBe(true));
+    expect(calls.find((c) => c.init?.method === "PUT")!.init!.json).toEqual({ departments: ["Kế toán"], sites: ["Hà Nội", "Đà Nẵng"] });
+  });
+
+  it("shows the excluded count in Khu kiểm kê", async () => {
+    viewer();
+    exclusionsReply.current = { departments: ["Kế toán"], sites: ["Hà Nội"] };
+    areasReply.current = { ...areasReply.current, excluded: { department: 2, site: 5 } };
+    renderList();
+    expect(await screen.findByText(/tài sản \(phòng ban: 2 · site: 5\)/)).toBeTruthy();
+  });
+
+  it("says there is no user data yet when the count is null but rules exist", async () => {
+    viewer();
+    exclusionsReply.current = { departments: [], sites: ["Hà Nội"] };
+    areasReply.current = { ...areasReply.current, excluded: null };
+    renderList();
+    expect(await screen.findByText(/Chưa có dữ liệu người dùng SDP/)).toBeTruthy();
+  });
+
+  it("notes the exclusions on the period header", async () => {
+    ["view", "view_all"].forEach((p) => perms.add(`lifecycle.stocktake.${p}`));
+    stocktake.current = head({ exclusions: { departments: ["Kế toán"], sites: ["Hà Nội"], by_department: 2, by_site: 5, codes_count: 9 } });
+    renderPage("/lifecycle/stocktake/s1?mode=manage");
+    expect(await screen.findByText("Đã loại trừ 7 tài sản (Phòng ban: Kế toán; Site: Hà Nội)")).toBeTruthy();
+  });
+
+  it("shows an excluded scan as info, without offering an extra asset", async () => {
+    ["lifecycle.stocktake.view", "lifecycle.stocktake.count"].forEach((p) => perms.add(p));
+    stocktake.current = head();
+    vi.mocked(api).mockImplementationOnce(async () => stocktake.current as never);
+    renderPage();
+    const input = await screen.findByRole("textbox", { name: /Quét tem/ });
+    vi.mocked(api).mockImplementationOnce(async () => ({ matched: false, already: false, item: null, excluded: true, message: "Tài sản này đã được loại trừ khỏi kỳ kiểm kê" }) as never);
+    fireEvent.change(input, { target: { value: "SNX" } });
+    fireEvent.click(screen.getByRole("button", { name: /Ghi nhận/ }));
+    expect(await screen.findByText("Tài sản này đã được loại trừ khỏi kỳ kiểm kê")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Thêm máy ngoài sổ" })).toBeNull();
+    expect(screen.queryByText(/không có trong sổ SDP/)).toBeNull();
+  });
+
+  it("labels an excluded register line", async () => {
+    ["view", "view_all", "finance"].forEach((p) => perms.add(`lifecycle.stocktake.${p}`));
+    stocktake.current = head({ status: "reviewing", items: [] });
+    const t = (qty: string | null, cost: string | null, net: string | null) => ({ qty, cost, net });
+    reconciliation.current = {
+      lines: [{ kind: "tscd", code: "TS009", name: "Laptop HN", place: "HN", book: t("1", "1", "1"), counted: t("0", "0", "0"), diff: t("0", "0", "0"), note: "Loại trừ khỏi kỳ kiểm kê", items: 0, status: "excluded" }],
+      off_register: [], totals: {}, meta: { registers: { tscd: { rows: 1, total_cost: "1", as_of: "2026-12-31", imported_by: "kt@x.vn", imported_at: "2026-12-31T01:00:00Z" } }, rules_version: 2 },
+    };
+    renderPage("/lifecycle/stocktake/s1?mode=finance");
+    const row = (await screen.findByText("Laptop HN")).closest("tr")!;
+    expect(within(row).getAllByText("Loại trừ khỏi kỳ kiểm kê").length).toBeGreaterThan(0);
   });
 });
