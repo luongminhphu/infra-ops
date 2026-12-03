@@ -49,7 +49,19 @@ const POLICY: GrantPolicy = {
   ],
 };
 const DEVICES = ["PC", "Laptop", "Màn hình", "Chuột", "Bàn phím", "Điện thoại IP Phone", "UPS", "Tay arm", "Headset"].map((label) => ({ label, product_types: [label] }));
-const POLICY_OUT = { policy: POLICY, devices: DEVICES, is_default: true, updated_by: null };
+const LEVEL_MATRIX = {
+  devices: [{ label: "PC", note: "" }, { label: "Màn hình", note: "" }],
+  levels: [
+    { name: "Manager", group: "Manager / Senior Manager", titles: ["Manager"], bands: [], departments: [] },
+    { name: "Mặc định", group: "", titles: [], bands: [], departments: [] },
+  ],
+  cells: [
+    [{ on: true, quantity: 1, tier: "PC - Performance", reuse_only: false }, { on: true, quantity: 2, tier: "", reuse_only: true }],
+    [{ on: false, quantity: 1, tier: "", reuse_only: false }, { on: true, quantity: 1, tier: "", reuse_only: false }],
+  ],
+  saved: false,
+};
+const POLICY_OUT = { policy: POLICY, devices: DEVICES, is_default: true, updated_by: null, level_matrix: LEVEL_MATRIX };
 const item = (key: string, label: string, over: object = {}) => ({ key, label, auto: null, done: false, via: "none", by: null, note: "", ...over });
 const MOVE = {
   id: 7, at: "2026-12-02T03:00:00+00:00", direction: "handover", asset: { id: "a1", name: "Laptop Dell", tag: "TAG1", fa_code: "FA1" },
@@ -112,6 +124,28 @@ describe("Matrix tab", () => {
     mount();
     const link = await screen.findByRole("link", { name: /Ma trận cấp phát thiết bị/ });
     expect(link.getAttribute("href")).toBe("/lifecycle/settings?tab=devices");
+  });
+
+  it("opens the read-only level matrix from the Adhoc/Exception split", async () => {
+    mount();
+    await userEvent.click(within(await screen.findByRole("group", { name: /^Phân biệt/ })).getByRole("button"));
+    const dlg = await screen.findByRole("dialog", { name: /Ma trận phân cấp nhân viên \(chỉ xem\)/ });
+    const table = within(dlg).getByRole("table", { name: /Thiết bị được cấp theo từng cấp bậc/ });
+    expect(within(table).getByRole("rowheader", { name: /Manager/ })).toBeTruthy();
+    expect(within(table).getByRole("columnheader", { name: /PC.*Giá trị lớn/ })).toBeTruthy();
+    expect(within(table).getByText("PC - Performance")).toBeTruthy();
+    expect(within(table).getAllByText("Chỉ máy cũ")).toHaveLength(1);
+    expect(within(table).getAllByText("Không cấp")).toHaveLength(1);
+    expect(within(dlg).getByText(/Chưa lưu ma trận/)).toBeTruthy();
+    expect(within(dlg).queryByRole("link")).toBeNull();
+  });
+
+  it("level matrix links to the settings only with the settings permission", async () => {
+    perms.add("lifecycle.settings.manage");
+    mount();
+    await userEvent.click(within(await screen.findByRole("group", { name: /^Phân biệt/ })).getByRole("button"));
+    const dlg = await screen.findByRole("dialog", { name: /Ma trận phân cấp nhân viên/ });
+    expect(within(dlg).getByRole("link").getAttribute("href")).toBe("/lifecycle/settings?tab=devices");
   });
 
   it("builds 3 lanes and 7 cards from the policy; picking a card shows its flow and approvals", async () => {

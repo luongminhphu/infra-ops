@@ -53,6 +53,17 @@ async def test_default_get_and_view_permission(admin, client) -> None:  # type: 
     assert (await client.get(P)).status_code == 200
 
 
+async def test_level_matrix_for_viewer_without_license_fields(admin, client) -> None:  # type: ignore[no-untyped-def]
+    await _login(admin, client, "gp-lm@test.local", "viewer")
+    lm = (await client.get(P)).json()["level_matrix"]
+    # Other test files may have saved a matrix already: only the shape is checked here.
+    assert isinstance(lm["saved"], bool) and lm["devices"] and lm["levels"]
+    assert len(lm["cells"]) == len(lm["levels"]) and all(len(r) == len(lm["devices"]) for r in lm["cells"])
+    assert set(lm["levels"][0]) == {"name", "group", "titles", "bands", "departments"}
+    assert set(lm["cells"][0][0]) == {"on", "quantity", "tier", "reuse_only"}
+    assert "license" not in str(lm) and "software" not in str(lm)
+
+
 async def test_no_permission_is_403(admin, client) -> None:  # type: ignore[no-untyped-def]
     await _login(admin, client, "gp-none@test.local", None)
     assert (await client.get(P)).status_code == 403

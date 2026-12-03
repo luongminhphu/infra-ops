@@ -50,7 +50,14 @@ export interface MatrixDevice {
   label: string;
   product_types: string[];
 }
+export interface LevelMatrix {
+  devices: { label: string; note: string }[];
+  levels: { name: string; group: string; titles: string[]; bands: string[]; departments: string[] }[];
+  cells: { on: boolean; quantity: number; tier: string; reuse_only: boolean }[][];
+  saved: boolean;
+}
 export interface PolicyOut {
+  level_matrix: LevelMatrix;
   policy: GrantPolicy;
   devices: MatrixDevice[];
   unknown_value_devices?: string[];

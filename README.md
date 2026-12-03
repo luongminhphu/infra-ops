@@ -286,6 +286,7 @@ Test không bao giờ gọi hệ thống thật: SDP/BioStar được mock bằn
 | 84 | Kiểm kê: Administrator xoá kỳ mở nhầm (chưa đóng, chưa có biên bản); tài sản ngoài sổ SDP gắn được user SDP | Xong |
 | 85 | Ma trận loại cấp phát (6 loại, phân loại nhanh) + sổ bàn giao (Job + đồng bộ SDP) + đối soát với Finance (đóng băng khi đối soát, Excel) | Xong, chưa thử SDP thật |
 | 86 | Ma trận cấp phát tài sản theo tình huống A1–C3 (Onboard / Adhoc / Exception), cấu hình được, sơ đồ đồ hoạ; danh mục thiết bị = cột Ma trận cấp phát thiết bị | Xong, chưa thử SDP thật |
+| 87 | Ma trận cấp phát: "Áp dụng khi" cho từng tình huống, bảng ma trận dòng × cột, khối phân biệt Adhoc / Exception, xem ma trận phân cấp nhân viên (chỉ xem), B1 gồm thay thế Green Policy | Xong |
 
 ## Đăng nhập
 

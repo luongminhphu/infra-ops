@@ -2191,3 +2191,23 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
   - Chưa tự nhận A2 từ luồng nhận hàng.
   - "Trong chuẩn" do IT trả lời; app chưa tự tính từ số thiết bị đang giữ.
   - Chưa thử với SDP thật.
+
+## 87. Ma trận cấp phát: chữ rõ hơn, bảng ma trận, phân biệt Adhoc / Exception, xem ma trận phân cấp (03/12/2026)
+
+- **Chữ:**
+  - "Tự nhận theo loại thiết bị" → **"Phân loại thiết bị"**.
+  - Ghi chú tự phê duyệt: "Người yêu cầu là Function Head hoặc **cấp MD trở lên**" và "Người yêu cầu là **cấp MD trở lên**".
+  - B1 = "Bổ sung thiết bị giá trị lớn (**gồm thay thế theo Green Policy**)".
+  - Exception = các trường hợp nằm ngoài tiêu chuẩn cấp phát.
+- **"Áp dụng khi":** mỗi tình huống có thêm mô tả ngắn (`summary`, sửa được trong editor). Danh sách dưới đầu mỗi làn giải thích A1/A2, B1/B2, C1/C2/C3. Khối chi tiết bỏ dòng "Điều kiện: Có/Không…" (tối nghĩa), thay bằng "Áp dụng khi".
+- **Khối "Phân biệt Adhoc và Exception"** vẽ phía trên hai làn B và C. Câu hỏi: "Thiết bị yêu cầu vẫn nằm trong tiêu chuẩn cấp phát của cấp bậc nhưng user chưa được cấp?" → Có: B Adhoc · Không: C Exception. Khối dựng tự động khi hai làn cạnh nhau chỉ khác nhau ở câu trả lời của một câu hỏi.
+- **Bảng ma trận dòng × cột:**
+  - Dòng: tình huống, nhóm theo ngữ cảnh.
+  - Cột: Áp dụng khi; từng câu hỏi (Có / Không / – không xét); phê duyệt cấp 1, cấp 2; số bước; bằng chứng.
+  - Bấm mã ở bảng sẽ chọn tình huống trên sơ đồ.
+- **Ma trận phân cấp nhân viên (chỉ xem):**
+  - Mở từ khối phân biệt Adhoc / Exception hoặc nút ở "Danh mục thiết bị".
+  - Bảng cấp bậc × thiết bị: số lượng, cấu hình tham chiếu, "Chỉ máy cũ"; cột giá trị lớn có nhãn.
+  - API `GET /grants/policy` trả `level_matrix`, cùng quyền xem, không có license / phần mềm.
+  - Sửa vẫn ở Cấu hình module (link chỉ hiện với người có quyền).
+- **Test:** cố định "hôm nay" trong các test kế hoạch cấp phát / kho (`test_lifecycle_api`, `test_stock_sites`). Dữ liệu mẫu có RTR ngày 02/11/2026; cửa sổ 30 ngày làm test lỗi từ 03/12/2026.

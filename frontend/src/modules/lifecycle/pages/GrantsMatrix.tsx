@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { Check, ChevronRight, CircleCheck, Gem, Laptop, Pencil, TriangleAlert, X } from "lucide-react";
+import { Check, ChevronRight, CircleCheck, Gem, Grid3x3, Laptop, Pencil, TriangleAlert, X } from "lucide-react";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { cn } from "@/core/lib/cn";
 import { Button } from "@/core/ui/button";
@@ -8,6 +8,7 @@ import { EmptyState, Panel } from "@/core/ui/feedback";
 import { HelpTip } from "@/core/ui/help-tip";
 import { isValuable, toneOf, type GrantPolicy, type GrantType, type PolicyOut, type Tone } from "./grantsShared";
 import { GrantsEditor, UnknownValueWarning } from "./GrantsEditor";
+import { GrantsLevelMatrix } from "./GrantsLevelMatrix";
 import { GrantsTree } from "./GrantsTree";
 
 export function TypeBadge({ code, name, tone, className }: { code?: string | null; name: string; tone: Tone; className?: string }) {
@@ -42,6 +43,7 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
   const { policy, devices } = data;
   const [sel, setSel] = useState(policy.types[0]?.key ?? "");
   const [editing, setEditing] = useState(false);
+  const [levels, setLevels] = useState(false);
   const t: GrantType | undefined = policy.types.find((x) => x.key === sel) ?? policy.types[0];
   const tone = toneOf(policy.contexts, t?.context);
   const ctx = policy.contexts.find((c) => c.key === t?.context);
@@ -62,6 +64,12 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
 
       <Panel
         title="Danh mục thiết bị"
+        actions={
+          <Button variant="secondary" onClick={() => setLevels(true)}>
+            <Grid3x3 className="size-4" aria-hidden="true" />
+            Xem ma trận phân cấp nhân viên
+          </Button>
+        }
         description={
           <>
             Các cột của Ma trận cấp phát thiết bị; nhóm giá trị lớn đổi được khi sửa ma trận.
@@ -103,7 +111,7 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
           </span>
         }
       >
-        <GrantsTree policy={policy} selected={t?.key ?? ""} onSelect={setSel} />
+        <GrantsTree policy={policy} selected={t?.key ?? ""} onSelect={setSel} onOpenMatrix={() => setLevels(true)} />
       </Panel>
 
       <Panel
@@ -200,6 +208,7 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
       )}
 
       {editing && <GrantsEditor data={data} onClose={() => setEditing(false)} />}
+      <GrantsLevelMatrix open={levels} onClose={() => setLevels(false)} policy={policy} matrix={data.level_matrix} />
     </div>
   );
 }

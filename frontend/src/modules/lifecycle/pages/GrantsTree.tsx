@@ -1,4 +1,4 @@
-import { ArrowDown, TriangleAlert } from "lucide-react";
+import { ArrowDown, Grid3x3, TriangleAlert } from "lucide-react";
 import { cn } from "@/core/lib/cn";
 import { shadowedBy, toneOf, type GrantCondition, type GrantPolicy } from "./grantsShared";
 
@@ -8,7 +8,7 @@ const NUM = ["①", "②", "③", "④", "⑤", "⑥"];
 
 /** Decision diagram built from the data: one lane per context (its summary says when it applies), then the questions
  * that tell the situations of that lane apart. Conditions shared by the whole lane define the context, so they are not repeated. */
-export function GrantsTree({ policy, selected, onSelect }: { policy: GrantPolicy; selected: string; onSelect: (key: string) => void }) {
+export function GrantsTree({ policy, selected, onSelect, onOpenMatrix }: { policy: GrantPolicy; selected: string; onSelect: (key: string) => void; onOpenMatrix?: () => void }) {
   const shadow = shadowedBy(policy.types);
   const text = new Map(policy.questions.map((q) => [q.key, q]));
   const lanes = policy.contexts
@@ -60,7 +60,7 @@ export function GrantsTree({ policy, selected, onSelect }: { policy: GrantPolicy
                 key={`split-${c.key}`}
                 role="group"
                 aria-label={`Phân biệt ${split.left.lane.c.name} và ${split.right.lane.c.name}`}
-                className="rounded-lg border-2 border-dashed border-line-strong bg-surface p-3 lg:row-start-1 lg:[grid-column:var(--span)]"
+                className="relative rounded-lg border-2 border-dashed border-line-strong bg-surface p-3 lg:row-start-1 lg:[grid-column:var(--span)]"
                 style={{ "--span": `${li + 1} / span 2` } as React.CSSProperties}
               >
                 <p className="text-center text-xs text-muted">
@@ -71,6 +71,15 @@ export function GrantsTree({ policy, selected, onSelect }: { policy: GrantPolicy
                   <div className="flex justify-center">{branch(split.left)}</div>
                   <div className="flex justify-center">{branch(split.right)}</div>
                 </div>
+                {onOpenMatrix && (
+                  <div className="mt-2 flex justify-center">
+                    {/* the pseudo-element stretches the real button over the whole block */}
+                    <button type="button" onClick={onOpenMatrix} className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-primary underline after:absolute after:inset-0 after:content-['']">
+                      <Grid3x3 className="size-3.5" aria-hidden="true" />
+                      Xem ma trận phân cấp nhân viên
+                    </button>
+                  </div>
+                )}
               </div>
             ),
             <div
