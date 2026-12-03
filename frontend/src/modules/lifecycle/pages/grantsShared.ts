@@ -27,6 +27,8 @@ export interface GrantType {
   code: string;
   context: string;
   name: string;
+  /** "Áp dụng khi": one line saying when the situation applies. */
+  summary: string;
   when: GrantCondition[];
   approvals: GrantItem[];
   self_approval: string;

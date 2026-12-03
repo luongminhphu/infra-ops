@@ -153,3 +153,17 @@ async def test_put_rejects_bad_key_code_and_labels(admin) -> None:  # type: igno
         lambda p: p.update(value_devices=["x" * 101]),
     ):
         assert (await admin.put(P, json=_mut(pol, mut))).status_code in (400, 422)
+
+
+async def test_summary_default_put_and_missing_field(admin) -> None:  # type: ignore[no-untyped-def]
+    pol = (await admin.get(P)).json()["policy"]
+    assert all(t["summary"] for t in pol["types"])
+    pol["types"][0]["summary"] = "  Tự mô tả  "
+    assert (await admin.put(P, json=pol)).status_code == 200
+    assert (await admin.get(P)).json()["policy"]["types"][0]["summary"] == "Tự mô tả"
+    pol["types"][0]["summary"] = "x" * 201
+    assert (await admin.put(P, json=pol)).status_code == 400
+    # A saved policy without the field stays valid.
+    t = grants.default_types()[0]
+    del t["summary"]
+    assert grants.GrantType(**t).summary == ""

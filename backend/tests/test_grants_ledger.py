@@ -195,7 +195,7 @@ async def test_export_and_next_action(admin, client) -> None:  # type: ignore[no
     ws = load_workbook(io.BytesIO(r.content)).active
     rows = list(ws.iter_rows(values_only=True))
     assert rows[0][0] == "Ngày" and rows[1][0] == "10/03/2031"
-    assert rows[1][2] == "B1 · Bổ sung thiết bị giá trị lớn"
+    assert rows[1][2] == "B1 · Bổ sung thiết bị giá trị lớn (gồm thay thế theo Green Policy)"
     assert rows[0][3:5] == ("Nhóm thiết bị", "Lệch nhóm") and rows[1][3:5] == ("Laptop", None)
     assert rows[1][9] == "'=Bình" and str(rows[1][12]).startswith("Thiếu")
     assert (await _audit("lifecycle.grant_exported"))[-1].after == {"rows": 1}

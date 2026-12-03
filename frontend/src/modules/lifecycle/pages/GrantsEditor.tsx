@@ -64,7 +64,7 @@ export function UnknownValueWarning({ labels }: { labels: string[] }) {
 }
 
 const blankType = (context: string): GrantType => ({
-  key: "", code: "", context, name: "", when: [], approvals: [], self_approval: "", steps: [], evidence: [],
+  key: "", code: "", context, name: "", summary: "", when: [], approvals: [], self_approval: "", steps: [], evidence: [],
   requester: "", basis: "", source: "", fa_impact: "", note: "",
 });
 
@@ -135,6 +135,7 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
         ...x,
         code: x.code.trim(),
         name: x.name.trim(),
+        summary: x.summary.trim(),
         steps: x.steps.map((s) => s.trim()),
         approvals: withKeys(x.approvals, (a) => a.label).map(clean),
         evidence: withKeys(x.evidence, (a) => a.label).map((e) => ({ ...clean(e), auto: e.auto })),
@@ -223,6 +224,9 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
               </Select>
             </Field>
           </div>
+          <Field label="Áp dụng khi (mô tả ngắn)">
+            <Input value={t.summary} maxLength={200} onChange={(e) => patchType({ summary: e.target.value })} />
+          </Field>
 
           {t.key === ONBOARD_STOCK_KEY && (
             <p className="flex items-start gap-2 rounded-sm bg-surface-2 p-2 text-sm">
@@ -409,7 +413,7 @@ export function GrantsEditor({ data, onClose }: { data: PolicyOut; onClose: () =
               <Field label={`Cách trả lời ${i + 1}`} className="w-56">
                 <Select value={q.auto} onChange={(e) => patch({ questions: draft.questions.map((x, j) => (j === i ? { ...x, auto: e.target.value as typeof q.auto } : x)) })}>
                   <option value="none">Trả lời tay</option>
-                  <option value="valuable_device">Tự nhận theo loại thiết bị</option>
+                  <option value="valuable_device">Phân loại thiết bị</option>
                 </Select>
               </Field>
               <span className="mt-6">

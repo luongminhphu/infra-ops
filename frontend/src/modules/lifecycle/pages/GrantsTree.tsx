@@ -1,4 +1,4 @@
-import { TriangleAlert } from "lucide-react";
+import { ArrowDown, TriangleAlert } from "lucide-react";
 import { cn } from "@/core/lib/cn";
 import { shadowedBy, toneOf, type GrantCondition, type GrantPolicy } from "./grantsShared";
 
@@ -22,20 +22,63 @@ export function GrantsTree({ policy, selected, onSelect }: { policy: GrantPolicy
     .filter((l) => l.ts.length > 0);
 
   const maxAsked = Math.max(0, ...lanes.map((l) => l.asked.length));
+  // Two neighbouring lanes whose shared conditions differ only in the answer to one question (e.g. B Adhoc vs C Exception:
+  // "within standard?") get a decision block above them, so the split between the contexts is drawn, not implied.
+  const splits = lanes.flatMap((l, i) => {
+    const r = lanes[i + 1];
+    if (!r) return [];
+    const diff = l.common.filter((w) => !r.common.some((x) => same(x, w)));
+    const rdiff = r.common.filter((w) => !l.common.some((x) => same(x, w)));
+    const [a] = diff;
+    const [b] = rdiff;
+    if (diff.length !== 1 || rdiff.length !== 1 || !a || !b || a.question !== b.question) return [];
+    return [{ at: i, q: text.get(a.question)?.text ?? a.question, left: { lane: l, answer: a.answer }, right: { lane: r, answer: b.answer } }];
+  });
+  const splitAt = new Map(splits.map((x) => [x.at, x]));
   return (
     <div className="space-y-3">
       <div
         className="group/lanes grid grid-cols-1 items-stretch gap-4 lg:[grid-template-columns:var(--lanes)]"
         style={{ "--lanes": lanes.map((l) => `minmax(0,${l.ts.length}fr)`).join(" ") } as React.CSSProperties}
       >
-        {lanes.map(({ c, ts, own, asked }) => {
+        {lanes.map(({ c, ts, own, asked }, li) => {
           const tone = toneOf(policy.contexts, c.key);
-          return (
+          const split = splitAt.get(li);
+          const branch = (side: { lane: (typeof lanes)[number]; answer: boolean }) => {
+            const t = toneOf(policy.contexts, side.lane.c.key);
+            return (
+              <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold", t.fg, t.bg)}>
+                {yn(side.answer)}
+                <ArrowDown className="size-3.5" aria-hidden="true" />
+                {side.lane.c.key.slice(0, 1).toUpperCase()} · {side.lane.c.name}
+              </span>
+            );
+          };
+          return [
+            split && (
+              <div
+                key={`split-${c.key}`}
+                role="group"
+                aria-label={`Phân biệt ${split.left.lane.c.name} và ${split.right.lane.c.name}`}
+                className="rounded-lg border-2 border-dashed border-line-strong bg-surface p-3 lg:row-start-1 lg:[grid-column:var(--span)]"
+                style={{ "--span": `${li + 1} / span 2` } as React.CSSProperties}
+              >
+                <p className="text-center text-xs text-muted">
+                  Phân biệt {split.left.lane.c.name} và {split.right.lane.c.name}
+                </p>
+                <p className="mt-0.5 text-center font-semibold">{split.q}</p>
+                <div className="mt-2 grid grid-cols-2 gap-2 lg:[grid-template-columns:var(--halves)]" style={{ "--halves": `${split.left.lane.ts.length}fr ${split.right.lane.ts.length}fr` } as React.CSSProperties}>
+                  <div className="flex justify-center">{branch(split.left)}</div>
+                  <div className="flex justify-center">{branch(split.right)}</div>
+                </div>
+              </div>
+            ),
             <div
               key={c.key}
               role="group"
               aria-label={`Làn ${c.name}`}
               className={cn(
+                splits.length > 0 && "lg:row-start-2",
                 // A lane is a tinted swimlane; hovering / focusing one lifts it and dims the others (selected lane stays lit).
                 "flex min-w-0 flex-col gap-2 rounded-lg border-2 bg-surface-2 p-2.5 motion-safe:transition-[opacity,border-color,box-shadow] motion-safe:duration-200",
                 "hover:shadow-md focus-within:shadow-md",
@@ -54,13 +97,21 @@ export function GrantsTree({ policy, selected, onSelect }: { policy: GrantPolicy
                   {c.summary && <span className="text-xs text-muted">{c.summary}</span>}
                 </span>
               </div>
+              <ul aria-label={`Tình huống làn ${c.name}`} className="space-y-1 px-1 text-xs text-muted">
+                {ts.map((t) => (
+                  <li key={t.key}>
+                    <span className={cn("rounded-full px-1.5 font-semibold", tone.fg, tone.bg)}>{t.code}</span> {t.name}
+                    {t.summary && `: ${t.summary}`}
+                  </li>
+                ))}
+              </ul>
               {asked.map((k, i) => {
                 const q = text.get(k);
                 return (
                   <div key={k} className="flex flex-col items-center gap-1.5">
                     <span aria-hidden="true" className="h-3 w-0.5 bg-line-strong" />
                     <div className="flex min-h-16 w-full max-w-sm flex-col items-center justify-center rounded-md border border-dashed border-line-strong bg-surface-2 px-3 py-2 text-center font-medium">
-                      {q?.auto === "valuable_device" && <span className="block text-xs font-normal text-muted">Tự nhận theo loại thiết bị</span>}
+                      {q?.auto === "valuable_device" && <span className="block text-xs font-normal text-muted">Phân loại thiết bị</span>}
                       <span>
                         {asked.length > 1 && <span aria-hidden="true">{NUM[i]} </span>}
                         {q?.text ?? k}
@@ -108,8 +159,8 @@ export function GrantsTree({ policy, selected, onSelect }: { policy: GrantPolicy
                   </div>
                 ))}
               </div>
-            </div>
-          );
+            </div>,
+          ];
         })}
       </div>
     </div>

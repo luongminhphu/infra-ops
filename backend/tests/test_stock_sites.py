@@ -57,6 +57,18 @@ class _Client:
         return {}
 
 
+@pytest.fixture(autouse=True)
+def _allocation_today(monkeypatch):  # type: ignore[no-untyped-def]
+    """The fixture RTRs start in November 2026: pin "today" of the allocation
+    window and of the sync (jobs past their date start) so the tests do not drift with the clock."""
+    from datetime import date
+
+    from app.modules.lifecycle import inventory_api, sync
+
+    for mod in (inventory_api, sync):
+        monkeypatch.setattr(mod, "today_vn", lambda: date(2026, 12, 2))
+
+
 async def test_assign_step_reads_the_live_site(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     live = {"id": "a4", "name": "PC-1", "state": {"name": "In Store"}, "site": HN}
     client = _Client(live)

@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { ChevronRight, CircleCheck, Gem, Laptop, Pencil, TriangleAlert } from "lucide-react";
+import { Check, ChevronRight, CircleCheck, Gem, Laptop, Pencil, TriangleAlert, X } from "lucide-react";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { cn } from "@/core/lib/cn";
 import { Button } from "@/core/ui/button";
 import { EmptyState, Panel } from "@/core/ui/feedback";
 import { HelpTip } from "@/core/ui/help-tip";
-import { isValuable, toneOf, type GrantType, type PolicyOut, type Tone } from "./grantsShared";
+import { isValuable, toneOf, type GrantPolicy, type GrantType, type PolicyOut, type Tone } from "./grantsShared";
 import { GrantsEditor, UnknownValueWarning } from "./GrantsEditor";
 import { GrantsTree } from "./GrantsTree";
 
@@ -43,12 +43,11 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
   const [sel, setSel] = useState(policy.types[0]?.key ?? "");
   const [editing, setEditing] = useState(false);
   const t: GrantType | undefined = policy.types.find((x) => x.key === sel) ?? policy.types[0];
-  const q = new Map(policy.questions.map((x) => [x.key, x.text]));
   const tone = toneOf(policy.contexts, t?.context);
   const ctx = policy.contexts.find((c) => c.key === t?.context);
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="min-w-0 max-w-3xl text-sm text-muted">
           Đi theo các câu hỏi từ trên xuống để ra tình huống cấp phát. Bấm một tình huống để xem quy trình, người duyệt và bằng chứng.
@@ -107,6 +106,19 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
         <GrantsTree policy={policy} selected={t?.key ?? ""} onSelect={setSel} />
       </Panel>
 
+      <Panel
+        title={
+          <span className="inline-flex items-center gap-1">
+            Bảng ma trận
+            <HelpTip title="Cách đọc bảng">
+              <span className="block">Mỗi dòng là một tình huống; cột câu hỏi cho biết câu trả lời cần có (– là không xét).</span>
+            </HelpTip>
+          </span>
+        }
+      >
+        <MatrixTable policy={policy} selected={t?.key ?? ""} onSelect={setSel} />
+      </Panel>
+
       {t && (
         <Panel
           title={
@@ -115,14 +127,7 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
               {ctx && <span className="text-sm font-normal text-muted">Ngữ cảnh {ctx.name}</span>}
             </span>
           }
-          description={
-            <>
-              Điều kiện:{" "}
-              {t.when.length === 0
-                ? "chỉ gán tay (không có điều kiện)"
-                : t.when.map((w) => `${w.answer ? "Có" : "Không"}: ${q.get(w.question) ?? w.question}`).join(" · ")}
-            </>
-          }
+          description={t.summary ? `Áp dụng khi: ${t.summary}` : undefined}
           bodyClassName="space-y-4"
         >
           <div>
@@ -195,6 +200,85 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
       )}
 
       {editing && <GrantsEditor data={data} onClose={() => setEditing(false)} />}
+    </div>
+  );
+}
+
+const approval = (t: GrantType, i: number) => t.approvals[i]?.label;
+
+/** Rows = situations grouped by context, columns = what each one needs (conditions, approvals, steps, evidence). */
+function MatrixTable({ policy, selected, onSelect }: { policy: GrantPolicy; selected: string; onSelect: (key: string) => void }) {
+  const cols = 7 + policy.questions.length;
+  const none = (label: string) => (
+    <>
+      <span aria-hidden="true">–</span>
+      <span className="sr-only">{label}</span>
+    </>
+  );
+  return (
+    <div role="region" aria-label="Bảng ma trận cấp phát" tabIndex={0} className="relative max-w-full overflow-x-auto">
+      <table className="w-full min-w-[84rem] border-collapse text-left text-sm">
+        <caption className="sr-only">Tình huống cấp phát theo ngữ cảnh, điều kiện, phê duyệt và bằng chứng</caption>
+        <thead>
+          <tr className="border-b border-line-strong">
+            <th scope="col" className="px-2 py-1.5">Mã</th>
+            <th scope="col" className="w-48 px-2 py-1.5">Tình huống</th>
+            <th scope="col" className="px-2 py-1.5">Áp dụng khi</th>
+            {policy.questions.map((x) => (
+              <th key={x.key} scope="col" title={x.text} className="w-28 px-2 py-1.5 align-bottom text-xs font-medium">{x.text}</th>
+            ))}
+            <th scope="col" className="w-40 px-2 py-1.5">Phê duyệt cấp 1</th>
+            <th scope="col" className="w-36 px-2 py-1.5">Phê duyệt cấp 2</th>
+            <th scope="col" className="w-20 px-2 py-1.5">Số bước</th>
+            <th scope="col" className="px-2 py-1.5">Bằng chứng</th>
+          </tr>
+        </thead>
+        {policy.contexts.map((c) => {
+          const ts = policy.types.filter((x) => x.context === c.key);
+          if (ts.length === 0) return null;
+          const tone = toneOf(policy.contexts, c.key);
+          return (
+            <tbody key={c.key}>
+              <tr>
+                <th scope="colgroup" colSpan={cols} className={cn("px-2 py-1.5 font-semibold", tone.fg, tone.bg)}>
+                  {c.key.toUpperCase()} · {c.name}
+                  {c.summary && <span className="font-normal"> – {c.summary}</span>}
+                </th>
+              </tr>
+              {ts.map((x) => (
+                <tr key={x.key} className={cn("border-b border-line align-top", selected === x.key && "bg-surface-2")}>
+                  <th scope="row" className="px-2 py-1.5">
+                    <button type="button" aria-pressed={selected === x.key} onClick={() => onSelect(x.key)} className={cn("cursor-pointer rounded-full px-2 font-semibold", tone.fg, tone.bg)}>
+                      {x.code}
+                    </button>
+                  </th>
+                  <td className="px-2 py-1.5 font-medium">{x.name}</td>
+                  <td className="w-64 px-2 py-1.5 text-muted">{x.summary}</td>
+                  {policy.questions.map((qu) => {
+                    const w = x.when.find((y) => y.question === qu.key);
+                    return (
+                      <td key={qu.key} className="px-2 py-1.5">
+                        {!w ? (
+                          none("Không xét")
+                        ) : (
+                          <span className={cn("inline-flex items-center gap-1", w.answer ? "text-done" : "text-failed")}>
+                            {w.answer ? <Check className="size-4" aria-hidden="true" /> : <X className="size-4" aria-hidden="true" />}
+                            {w.answer ? "Có" : "Không"}
+                          </span>
+                        )}
+                      </td>
+                    );
+                  })}
+                  <td className="px-2 py-1.5">{approval(x, 0) ?? none("Không có")}</td>
+                  <td className="px-2 py-1.5">{approval(x, 1) ?? none("Không có")}</td>
+                  <td className="tabular px-2 py-1.5">{x.steps.length}</td>
+                  <td className="w-64 px-2 py-1.5">{x.evidence.length === 0 ? none("Không có") : x.evidence.map((e) => e.label).join("; ")}</td>
+                </tr>
+              ))}
+            </tbody>
+          );
+        })}
+      </table>
     </div>
   );
 }

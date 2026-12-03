@@ -20,7 +20,7 @@ HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", 
 HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
 
 const mk = (key: string, code: string, context: string, name: string, when: [string, boolean][], approvals: string[], steps: string[] = ["Ticket SDP", "Head of IT duyệt"]): GrantType => ({
-  key, code, context, name, when: when.map(([question, answer]) => ({ question, answer })), self_approval: approvals.length ? "Tự duyệt nếu là FH" : "",
+  key, code, context, name, summary: `Khi ${code} xảy ra`, when: when.map(([question, answer]) => ({ question, answer })), self_approval: approvals.length ? "Tự duyệt nếu là FH" : "",
   approvals: approvals.map((label, i) => ({ key: `ap${i}`, label })), steps, evidence: [{ key: "ticket", label: `Ticket ${code}`, auto: "none" }],
   requester: "Nhân viên", basis: "Căn cứ", source: "Kho", fa_impact: "Sổ", note: `Ghi chú ${code}`,
 });
@@ -117,7 +117,7 @@ describe("Matrix tab", () => {
   it("builds 3 lanes and 7 cards from the policy; picking a card shows its flow and approvals", async () => {
     mount();
     expect(await screen.findAllByRole("group", { name: /^Làn / })).toHaveLength(3);
-    const cards = screen.getAllByRole("button", { pressed: false }).concat(screen.getAllByRole("button", { pressed: true }));
+    const cards = screen.getAllByRole("group", { name: /^Làn / }).flatMap((g) => within(g).getAllByRole("button"));
     expect(cards.filter((b) => /^(A|B|C)\d/.test(b.textContent ?? ""))).toHaveLength(7);
     await userEvent.click(screen.getByRole("button", { name: /A2.*Mua mới Onboard/ }));
     expect(screen.getByRole("button", { name: /A2.*Mua mới Onboard/ }).getAttribute("aria-pressed")).toBe("true");
@@ -125,6 +125,30 @@ describe("Matrix tab", () => {
     expect(within(flow).getByText("Head of IT duyệt")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: /A1.*Cấp từ kho/ }));
     expect(screen.getByText("Không cần phê duyệt mua sắm")).toBeTruthy();
+  });
+
+  it("says 'Phân loại thiết bị', shows summaries and no 'Điều kiện:' line", async () => {
+    mount();
+    await screen.findAllByRole("group", { name: /^Làn / });
+    expect(screen.getAllByText("Phân loại thiết bị").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Tự nhận theo loại thiết bị/)).toBeNull();
+    expect(screen.queryByText(/Điều kiện:/)).toBeNull();
+    expect(within(screen.getByRole("list", { name: "Tình huống làn Onboard" })).getByText(/Cấp từ kho: Khi A1 xảy ra/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /A2.*Mua mới Onboard/ }));
+    expect(screen.getByText("Áp dụng khi: Khi A2 xảy ra")).toBeTruthy();
+  });
+
+  it("matrix table: 7 rows + 3 group rows, Có/Không/– cells, clicking a row selects it", async () => {
+    mount();
+    const table = within(await screen.findByRole("region", { name: "Bảng ma trận cấp phát" })).getByRole("table");
+    expect(within(table).getAllByRole("row")).toHaveLength(1 + 3 + 7);
+    const a2 = within(table).getByRole("button", { name: "A2" }).closest("tr")!;
+    expect(within(a2).getByText("Không")).toBeTruthy();
+    expect(within(a2).getAllByText("Có")).toHaveLength(1);
+    expect(within(a2).getAllByText("Không xét")).toHaveLength(3);
+    await userEvent.click(within(table).getByRole("button", { name: "C1" }));
+    expect(within(table).getByRole("button", { name: "C1" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Áp dụng khi: Khi C1 xảy ra")).toBeTruthy();
   });
 
   it("hides the edit button without the manage permission", async () => {
@@ -194,6 +218,16 @@ describe("Editor", () => {
     expect(added.approvals).toEqual([{ key: "giam_doc_it", label: "Giám đốc IT" }]);
     expect(init.json.types[0].key).toBe("a1");
     expect(init.json.value_devices).toEqual(["PC", "Laptop"]);
+  });
+
+  it("sends the 'Áp dụng khi' summary", async () => {
+    const dlg = await open();
+    const f = within(dlg).getByLabelText(/Áp dụng khi/);
+    await userEvent.clear(f);
+    await userEvent.type(f, "Mô tả mới");
+    await userEvent.click(within(dlg).getByRole("button", { name: "Lưu ma trận" }));
+    await waitFor(() => expect(calls("PUT")).toHaveLength(1));
+    expect(calls("PUT")[0]![1].json.types[0].summary).toBe("Mô tả mới");
   });
 
   it("moves a situation up inside its context", async () => {
@@ -402,5 +436,12 @@ describe("Reconcile tab", () => {
     ledger = { ...LEDGER, items: [], summary: { total: 0, complete: 0, missing: 0, unclassified: 0, unreconciled: 0, new_after_reconcile: 0 } };
     mount("/lifecycle/grants?tab=reconcile");
     expect(await screen.findByText("Chưa có lần bàn giao / thu hồi nào trong kỳ")).toBeTruthy();
+  });
+
+  it("draws the decision block that splits Adhoc from Exception above their lanes", async () => {
+    mount();
+    const block = await screen.findByRole("group", { name: /Phân biệt .* và / });
+    expect(within(block).getByText(/Có/)).toBeTruthy();
+    expect(within(block).getByText(/Không/)).toBeTruthy();
   });
 });
