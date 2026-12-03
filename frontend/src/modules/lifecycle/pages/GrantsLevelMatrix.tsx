@@ -12,13 +12,13 @@ export function GrantsLevelMatrix({ open, onClose, policy, matrix }: { open: boo
     <Dialog open={open} onClose={onClose} size="xl" title="Ma trận phân cấp nhân viên (chỉ xem)" description="Mỗi dòng là một cấp bậc, mỗi cột là một thiết bị được cấp theo tiêu chuẩn của cấp bậc đó.">
       <div className="space-y-3">
         <div role="region" aria-label="Bảng ma trận phân cấp nhân viên" tabIndex={0} className="overflow-x-auto rounded-md border border-line">
-          <table className="w-full border-collapse text-sm">
+          <table className="w-full min-w-[60rem] border-collapse text-sm">
             <caption className="sr-only">Thiết bị được cấp theo từng cấp bậc</caption>
             <thead>
               <tr className="bg-surface-2 text-left">
-                <th scope="col" className="p-2 font-semibold">Cấp bậc</th>
+                <th scope="col" className="w-64 min-w-64 p-2 font-semibold">Cấp bậc</th>
                 {matrix.devices.map((d) => (
-                  <th key={d.label} scope="col" className="min-w-28 p-2 font-semibold">
+                  <th key={d.label} scope="col" className="min-w-24 p-2 font-semibold">
                     <span className="block">{d.label}</span>
                     {isValuable(policy, d.label) && <DeviceTag valuable />}
                   </th>
@@ -30,7 +30,7 @@ export function GrantsLevelMatrix({ open, onClose, policy, matrix }: { open: boo
                 const extra = [lv.titles.length > 0 && `Chức danh: ${lv.titles.join(", ")}`, lv.bands.length > 0 && `Band: ${lv.bands.join(", ")}`, lv.departments.length > 0 && `Phòng ban: ${lv.departments.join(", ")}`].filter(Boolean);
                 return (
                   <tr key={lv.name} className="border-t border-line align-top">
-                    <th scope="row" className="p-2 text-left font-normal">
+                    <th scope="row" className="w-64 min-w-64 p-2 text-left font-normal">
                       <strong className="font-semibold">{lv.name}</strong>
                       {lv.group && <span className="block text-muted">{lv.group}</span>}
                       {extra.map((x) => (
