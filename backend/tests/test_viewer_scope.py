@@ -84,3 +84,24 @@ async def test_migrations_drop_only_viewer_grants_and_downgrade_is_idempotent(ad
                 await s.execute(text(sql))
         assert dict((await s.execute(text(count), {"codes": codes})).all()) == before
         await s.rollback()
+
+
+async def test_playbook_run_migration_grants_non_viewer_holders_only(admin) -> None:  # type: ignore[no-untyped-def]
+    pb = _load("playbook/versions/0005_playbook_run_for_custom_roles.py")
+    r = await admin.post(
+        "/api/core/roles",
+        json={"code": "custom88pb", "name": "Custom 88 PB", "permissions": ["playbook.guides.view"]},
+    )
+    assert r.status_code in (200, 201), r.text
+    count = (
+        "SELECT r.code FROM core_role_permission rp JOIN core_role r ON r.id = rp.role_id "
+        "WHERE rp.permission_code = 'playbook.guides.run' AND r.code IN ('viewer', 'custom88pb')"
+    )
+    async with get_sessionmaker()() as s:
+        for sql in pb.upgrade_sql() + pb.upgrade_sql():  # idempotent
+            await s.execute(text(sql))
+        assert set((await s.scalars(text(count))).all()) == {"custom88pb"}
+        for sql in pb.downgrade_sql():
+            await s.execute(text(sql))
+        assert (await s.scalars(text(count))).all() == []
+        await s.rollback()

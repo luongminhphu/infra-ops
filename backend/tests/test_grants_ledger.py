@@ -95,6 +95,22 @@ async def test_month_boundary_and_job_visibility(admin, client) -> None:  # type
     assert (await client.get(f"{G}/movements/export", params={"month": M})).status_code == 403
 
 
+async def test_finance_reconcile_without_classify_sees_ledger(admin, client) -> None:  # type: ignore[no-untyped-def]
+    await _add("glx5", _at())
+    r = await admin.post(
+        "/api/core/roles",
+        json={
+            "code": "gl_fin",
+            "name": "GL Finance",
+            "permissions": ["lifecycle.grant.view", "lifecycle.grant.reconcile"],
+        },
+    )
+    assert r.status_code in (200, 201), r.text
+    await _login(admin, client, "gl-fin@test.local", "gl_fin")
+    assert (await client.get(f"{G}/movements", params={"month": M})).status_code == 200
+    assert (await client.get(f"{G}/movements/export", params={"month": M})).status_code == 200
+
+
 async def test_permissions(admin, client) -> None:  # type: ignore[no-untyped-def]
     rid = await _add("glx3", _at())
     await _login(admin, client, "gl-viewer@test.local", "viewer")

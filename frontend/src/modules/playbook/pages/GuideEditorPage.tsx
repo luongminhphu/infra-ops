@@ -191,9 +191,9 @@ export function GuideEditorPage() {
           <p className="text-xs text-muted">Kéo một bước thả lên bước khác để chuyển bước đó (cùng các bước phía sau) sang nối sau bước đó. Đặt tên lựa chọn của nhánh mới ở khung bên phải.</p>
           {dirty ? (
             <p className="text-sm text-muted">Lưu nháp để chạy thử bản nháp với một Mã NV.</p>
-          ) : (
+          ) : can("playbook.guides.run") ? (
             <RunPanel guideId={id} tree={tree} version="draft" onPath={setPath} onSelect={setSelected} />
-          )}
+          ) : null}
         </div>
         <Panel
           title={sel === tree.root ? "Bước gốc" : "Bước đang chọn"}

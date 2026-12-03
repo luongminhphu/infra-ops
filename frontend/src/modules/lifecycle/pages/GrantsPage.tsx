@@ -19,7 +19,8 @@ const TABS = [
 export function GrantsPage() {
   const [params, setParams] = useSearchParams();
   const { can } = useAuth();
-  const tabs = TABS.filter((t) => t.key !== "reconcile" || can("lifecycle.grant.classify"));
+  const ledger = can("lifecycle.grant.classify") || can("lifecycle.grant.reconcile");
+  const tabs = TABS.filter((t) => t.key !== "reconcile" || ledger);
   const tab = tabs.find((t) => t.key === params.get("tab"))?.key ?? "matrix";
   const policy = useQuery({ queryKey: POLICY_KEY, queryFn: () => api<PolicyOut>(`${API}/policy`) });
   const data = policy.data;
@@ -33,7 +34,7 @@ export function GrantsPage() {
             <HelpTip title="Cách dùng trang này">
               <span className="block">Ma trận: xem (và Manager sửa) sơ đồ và quy định cho từng tình huống cấp phát.</span>
               <span className="block">Phân loại nhanh: trả lời vài câu Có / Không để biết yêu cầu thuộc tình huống nào.</span>
-              {can("lifecycle.grant.classify") && <span className="block">Đối soát: mỗi lần bàn giao / thu hồi trong tháng; IT phân loại và xác nhận bằng chứng, Finance đánh dấu đã đối soát.</span>}
+              {ledger && <span className="block">Đối soát: mỗi lần bàn giao / thu hồi trong tháng; IT phân loại và xác nhận bằng chứng, Finance đánh dấu đã đối soát.</span>}
             </HelpTip>
           </>
         }

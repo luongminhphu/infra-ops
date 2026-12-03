@@ -185,7 +185,7 @@ manifest = ModuleManifest(
         ),
         Permission(
             "lifecycle.grant.view",
-            "Xem ma trận loại cấp phát và đối soát cấp phát",
+            "Xem ma trận cấp phát tài sản (sơ đồ, bảng, phân loại nhanh)",
             ("manager", "supervisor", "operator", "viewer"),
         ),
         Permission("lifecycle.grant.manage", "Sửa ma trận loại cấp phát", ("manager",)),

@@ -2224,7 +2224,11 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
 - **Không có quyền `core.tools.view`:** mục Công cụ, trang `/tools` (chuyển về `/`) và link "Mở trực tiếp một công cụ" chỉ có
   khi người dùng mở được ít nhất một trang công cụ (`hasTools`) – một nguồn sự thật với quyền từng trang.
 - **Dữ liệu nhân sự theo Mã NV:** chạy Playbook theo Mã NV cần quyền mới `playbook.guides.run` (Manager/Supervisor/Operator);
-  tab "Đối soát" của Ma trận cấp phát (danh sách + xuất Excel sổ bàn giao) cần `lifecycle.grant.classify`. Chặn cả UI lẫn API.
+  tab "Đối soát" của Ma trận cấp phát (danh sách + xuất Excel sổ bàn giao) cần `lifecycle.grant.classify` **hoặc** `lifecycle.grant.reconcile`
+  (Finance chỉ có reconcile vẫn đối soát được; dependency `ledger_perm`). Chặn cả UI lẫn API.
+- Migration playbook 0005 (dữ liệu): cấp `playbook.guides.run` cho mọi role không phải `viewer` đang có `playbook.guides.view`
+  (role tự tạo không mất khả năng chạy Playbook); tự đăng ký mã trong `core_permission` để start-up không cấp lại mặc định.
+  Downgrade gỡ mã này khỏi cùng nhóm role (xấp xỉ: cũng gỡ cả quyền admin đã cấp tay). Editor chỉ hiện khung chạy thử khi có `playbook.guides.run`.
 - **Nav:** nhóm `NAV_PLAYBOOK` → `section: "playbook"`; mục nằm trong rail Playbook ngay dưới "Tình huống" (không còn trong
   Công cụ, với mọi role). Mục "Ma trận cấp phát tài sản" giữ path `/lifecycle/grants` (key bước Playbook không đổi).
 - Thống kê công việc dựng danh sách Operator từ chính response `/stats` (không gọi `/technicians`); Tổng quan số liệu có

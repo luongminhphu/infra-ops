@@ -406,15 +406,21 @@ describe("Reconcile tab", () => {
     expect(calls("PUT")[0]).toEqual(["/api/lifecycle/grants/movements/7/checks/evidence%3Artr", { method: "PUT", json: { done: true, note: "INC-9" } }]);
   });
 
-  it("hides the Đối soát tab and its help line without classify, and falls back to the matrix", async () => {
+  it("hides the Đối soát tab and its help line without classify or reconcile, and falls back to the matrix", async () => {
     mount("/lifecycle/grants?tab=reconcile");
     expect(await screen.findByRole("list", { name: "Danh mục thiết bị" })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "Đối soát" })).toBeNull();
   });
 
+  it("shows the Đối soát tab to a role with only reconcile (Finance)", async () => {
+    perms.add("lifecycle.grant.reconcile");
+    mount("/lifecycle/grants?tab=reconcile");
+    expect(await screen.findByRole("tab", { name: "Đối soát" })).toBeTruthy();
+    expect(await screen.findAllByText("Laptop Dell")).toBeTruthy();
+  });
+
   it("reconcile needs the permission, a note for missing rows, and posts ids", async () => {
     perms.add("lifecycle.grant.reconcile");
-    perms.add("lifecycle.grant.classify");
     mount("/lifecycle/grants?tab=reconcile");
     await userEvent.click(await screen.findByRole("checkbox", { name: /Chọn dòng Laptop Dell/ }));
     await userEvent.click(screen.getByRole("button", { name: /Đánh dấu đã đối soát/ }));

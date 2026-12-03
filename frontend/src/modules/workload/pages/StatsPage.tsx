@@ -132,6 +132,7 @@ export function StatsPage() {
   }, [d, tech]);
   const choose = (k: PresetKey) => {
     setPreset(k);
+    setTech(""); // the operator list is rebuilt from the new period's unfiltered response
     if (k !== "custom") setRange(presetRange(k, today));
   };
   return (
@@ -157,7 +158,10 @@ export function StatsPage() {
             className="flex flex-wrap items-end gap-2"
             onSubmit={(e) => {
               e.preventDefault();
-              if (customValid) setRange(custom);
+              if (customValid) {
+                setRange(custom);
+                setTech("");
+              }
             }}
           >
             <Field label="Từ ngày"><DateInput value={custom.from} onChange={(v) => setCustom((c) => ({ ...c, from: v }))} /></Field>

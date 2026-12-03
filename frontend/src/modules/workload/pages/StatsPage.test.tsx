@@ -1,5 +1,6 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => vi.fn());
@@ -19,5 +20,16 @@ describe("StatsPage", () => {
     expect(await screen.findByRole("option", { name: "An Operator" })).toBeInTheDocument();
     expect(screen.getByText("Theo Operator")).toBeInTheDocument();
     expect(api.mock.calls.map((c) => String(c[0])).some((u) => u.includes("/technicians"))).toBe(false);
+  });
+
+  it("changing the period resets the Operator filter", async () => {
+    api.mockResolvedValue(STATS);
+    render(<QueryClientProvider client={new QueryClient()}><StatsPage /></QueryClientProvider>);
+    await screen.findByRole("option", { name: "An Operator" });
+    const select = screen.getByRole("combobox") as HTMLSelectElement;
+    await userEvent.selectOptions(select, "7");
+    expect(select.value).toBe("7");
+    await userEvent.click(screen.getByRole("button", { name: "Tuần này" }));
+    await waitFor(() => expect(select.value).toBe(""));
   });
 });
