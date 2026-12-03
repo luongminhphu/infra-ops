@@ -29,6 +29,18 @@ SDP = "https://sdp-e2e.test.local:8080"
 BS = "https://bs-e2e.test.local"
 
 
+@pytest.fixture(autouse=True)
+def _allocation_today(monkeypatch):  # type: ignore[no-untyped-def]
+    """The fixture RTRs start in November 2026: pin "today" of the allocation
+    window and of the sync (jobs past their date start) so the tests do not drift with the clock."""
+    from datetime import date
+
+    from app.modules.lifecycle import inventory_api, sync
+
+    for mod in (inventory_api, sync):
+        monkeypatch.setattr(mod, "today_vn", lambda: date(2026, 12, 2))
+
+
 def mock_systems(router: respx.MockRouter) -> dict[str, respx.Route]:
     routes = {}
     routes["list"] = router.get(f"{SDP}/api/v3/requests").mock(

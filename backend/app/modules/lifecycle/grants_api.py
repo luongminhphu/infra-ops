@@ -27,7 +27,7 @@ from app.core.xlsx import header, safe
 from app.modules.lifecycle import grants
 from app.modules.lifecycle.grant_status import evaluate, requirements
 from app.modules.lifecycle.models import AssetMovement, SyncRun
-from app.modules.lifecycle.settings import MODULE_ID, MatrixDevice
+from app.modules.lifecycle.settings import MODULE_ID, LifecycleSettings, MatrixDevice, matrix_from_standard
 from app.modules.lifecycle.settings import load as load_lifecycle
 
 router = APIRouter(prefix="/grants", tags=["lifecycle"])
@@ -40,10 +40,34 @@ EXPORT_LIMIT = 5000
 KIND = {"handover": "lifecycle.handover", "return": "lifecycle.return"}
 
 
+def _level_matrix(settings: LifecycleSettings) -> dict[str, Any]:
+    """Read-only Ma trận phân cấp nhân viên for the grants page; license / software fields stay out."""
+    m = settings.allocation_matrix or matrix_from_standard(settings.allocation_standard)
+    return {
+        "devices": [{"label": d.label, "note": d.note} for d in m.devices],
+        "levels": [
+            {
+                "name": lv.name,
+                "group": lv.group,
+                "titles": lv.titles,
+                "bands": lv.bands,
+                "departments": lv.departments,
+            }
+            for lv in m.levels
+        ],
+        "cells": [
+            [c.model_dump(mode="json", include={"on", "quantity", "tier", "reuse_only"}) for c in r]
+            for r in m.cells
+        ],
+        "saved": settings.allocation_matrix is not None,
+    }
+
+
 async def _out(session: AsyncSession) -> dict[str, Any]:
     row = await session.get(ModuleSetting, (MODULE_ID, grants.SETTINGS_KEY))
     policy = await grants.load(session)
-    matrix = grants.matrix_devices(await load_lifecycle(session))
+    settings = await load_lifecycle(session)
+    matrix = grants.matrix_devices(settings)
     u = await session.get(User, row.updated_by) if row and row.updated_by else None
     default = row is None or policy == grants.default_policy()
     known = {fold(d.label) for d in matrix}
@@ -58,6 +82,7 @@ async def _out(session: AsyncSession) -> dict[str, Any]:
         "updated_at": None if default else (row.updated_at if row else None),
         "updated_by": None if default else ((u.display_name or u.upn) if u else None),
         "return_requirements": grants.RETURN_REQUIREMENTS,
+        "level_matrix": _level_matrix(settings),
     }
 
 

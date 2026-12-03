@@ -20,7 +20,7 @@ HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", 
 HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
 
 const mk = (key: string, code: string, context: string, name: string, when: [string, boolean][], approvals: string[], steps: string[] = ["Ticket SDP", "Head of IT duyệt"]): GrantType => ({
-  key, code, context, name, when: when.map(([question, answer]) => ({ question, answer })), self_approval: approvals.length ? "Tự duyệt nếu là FH" : "",
+  key, code, context, name, summary: `Khi ${code} xảy ra`, when: when.map(([question, answer]) => ({ question, answer })), self_approval: approvals.length ? "Tự duyệt nếu là FH" : "",
   approvals: approvals.map((label, i) => ({ key: `ap${i}`, label })), steps, evidence: [{ key: "ticket", label: `Ticket ${code}`, auto: "none" }],
   requester: "Nhân viên", basis: "Căn cứ", source: "Kho", fa_impact: "Sổ", note: `Ghi chú ${code}`,
 });
@@ -49,7 +49,19 @@ const POLICY: GrantPolicy = {
   ],
 };
 const DEVICES = ["PC", "Laptop", "Màn hình", "Chuột", "Bàn phím", "Điện thoại IP Phone", "UPS", "Tay arm", "Headset"].map((label) => ({ label, product_types: [label] }));
-const POLICY_OUT = { policy: POLICY, devices: DEVICES, is_default: true, updated_by: null };
+const LEVEL_MATRIX = {
+  devices: [{ label: "PC", note: "" }, { label: "Màn hình", note: "" }],
+  levels: [
+    { name: "Manager", group: "Manager / Senior Manager", titles: ["Manager"], bands: [], departments: [] },
+    { name: "Mặc định", group: "", titles: [], bands: [], departments: [] },
+  ],
+  cells: [
+    [{ on: true, quantity: 1, tier: "PC - Performance", reuse_only: false }, { on: true, quantity: 2, tier: "", reuse_only: true }],
+    [{ on: false, quantity: 1, tier: "", reuse_only: false }, { on: true, quantity: 1, tier: "", reuse_only: false }],
+  ],
+  saved: false,
+};
+const POLICY_OUT = { policy: POLICY, devices: DEVICES, is_default: true, updated_by: null, level_matrix: LEVEL_MATRIX };
 const item = (key: string, label: string, over: object = {}) => ({ key, label, auto: null, done: false, via: "none", by: null, note: "", ...over });
 const MOVE = {
   id: 7, at: "2026-12-02T03:00:00+00:00", direction: "handover", asset: { id: "a1", name: "Laptop Dell", tag: "TAG1", fa_code: "FA1" },
@@ -114,10 +126,32 @@ describe("Matrix tab", () => {
     expect(link.getAttribute("href")).toBe("/lifecycle/settings?tab=devices");
   });
 
+  it("opens the read-only level matrix from the Adhoc/Exception split", async () => {
+    mount();
+    await userEvent.click(within(await screen.findByRole("group", { name: /^Phân biệt/ })).getByRole("button"));
+    const dlg = await screen.findByRole("dialog", { name: /Ma trận phân cấp nhân viên \(chỉ xem\)/ });
+    const table = within(dlg).getByRole("table", { name: /Thiết bị được cấp theo từng cấp bậc/ });
+    expect(within(table).getByRole("rowheader", { name: /Manager/ })).toBeTruthy();
+    expect(within(table).getByRole("columnheader", { name: /PC.*Giá trị lớn/ })).toBeTruthy();
+    expect(within(table).getByText("PC - Performance")).toBeTruthy();
+    expect(within(table).getAllByText("Chỉ máy cũ")).toHaveLength(1);
+    expect(within(table).getAllByText("Không cấp")).toHaveLength(1);
+    expect(within(dlg).getByText(/Chưa lưu ma trận/)).toBeTruthy();
+    expect(within(dlg).queryByRole("link")).toBeNull();
+  });
+
+  it("level matrix links to the settings only with the settings permission", async () => {
+    perms.add("lifecycle.settings.manage");
+    mount();
+    await userEvent.click(within(await screen.findByRole("group", { name: /^Phân biệt/ })).getByRole("button"));
+    const dlg = await screen.findByRole("dialog", { name: /Ma trận phân cấp nhân viên/ });
+    expect(within(dlg).getByRole("link").getAttribute("href")).toBe("/lifecycle/settings?tab=devices");
+  });
+
   it("builds 3 lanes and 7 cards from the policy; picking a card shows its flow and approvals", async () => {
     mount();
     expect(await screen.findAllByRole("group", { name: /^Làn / })).toHaveLength(3);
-    const cards = screen.getAllByRole("button", { pressed: false }).concat(screen.getAllByRole("button", { pressed: true }));
+    const cards = screen.getAllByRole("group", { name: /^Làn / }).flatMap((g) => within(g).getAllByRole("button"));
     expect(cards.filter((b) => /^(A|B|C)\d/.test(b.textContent ?? ""))).toHaveLength(7);
     await userEvent.click(screen.getByRole("button", { name: /A2.*Mua mới Onboard/ }));
     expect(screen.getByRole("button", { name: /A2.*Mua mới Onboard/ }).getAttribute("aria-pressed")).toBe("true");
@@ -125,6 +159,30 @@ describe("Matrix tab", () => {
     expect(within(flow).getByText("Head of IT duyệt")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: /A1.*Cấp từ kho/ }));
     expect(screen.getByText("Không cần phê duyệt mua sắm")).toBeTruthy();
+  });
+
+  it("says 'Phân loại thiết bị', shows summaries and no 'Điều kiện:' line", async () => {
+    mount();
+    await screen.findAllByRole("group", { name: /^Làn / });
+    expect(screen.getAllByText("Phân loại thiết bị").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Tự nhận theo loại thiết bị/)).toBeNull();
+    expect(screen.queryByText(/Điều kiện:/)).toBeNull();
+    expect(within(screen.getByRole("list", { name: "Tình huống làn Onboard" })).getByText(/Cấp từ kho: Khi A1 xảy ra/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /A2.*Mua mới Onboard/ }));
+    expect(screen.getByText("Áp dụng khi: Khi A2 xảy ra")).toBeTruthy();
+  });
+
+  it("matrix table: 7 rows + 3 group rows, Có/Không/– cells, clicking a row selects it", async () => {
+    mount();
+    const table = within(await screen.findByRole("region", { name: "Bảng ma trận cấp phát" })).getByRole("table");
+    expect(within(table).getAllByRole("row")).toHaveLength(1 + 3 + 7);
+    const a2 = within(table).getByRole("button", { name: "A2" }).closest("tr")!;
+    expect(within(a2).getByText("Không")).toBeTruthy();
+    expect(within(a2).getAllByText("Có")).toHaveLength(1);
+    expect(within(a2).getAllByText("Không xét")).toHaveLength(3);
+    await userEvent.click(within(table).getByRole("button", { name: "C1" }));
+    expect(within(table).getByRole("button", { name: "C1" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Áp dụng khi: Khi C1 xảy ra")).toBeTruthy();
   });
 
   it("hides the edit button without the manage permission", async () => {
@@ -194,6 +252,16 @@ describe("Editor", () => {
     expect(added.approvals).toEqual([{ key: "giam_doc_it", label: "Giám đốc IT" }]);
     expect(init.json.types[0].key).toBe("a1");
     expect(init.json.value_devices).toEqual(["PC", "Laptop"]);
+  });
+
+  it("sends the 'Áp dụng khi' summary", async () => {
+    const dlg = await open();
+    const f = within(dlg).getByLabelText(/Áp dụng khi/);
+    await userEvent.clear(f);
+    await userEvent.type(f, "Mô tả mới");
+    await userEvent.click(within(dlg).getByRole("button", { name: "Lưu ma trận" }));
+    await waitFor(() => expect(calls("PUT")).toHaveLength(1));
+    expect(calls("PUT")[0]![1].json.types[0].summary).toBe("Mô tả mới");
   });
 
   it("moves a situation up inside its context", async () => {
@@ -402,5 +470,12 @@ describe("Reconcile tab", () => {
     ledger = { ...LEDGER, items: [], summary: { total: 0, complete: 0, missing: 0, unclassified: 0, unreconciled: 0, new_after_reconcile: 0 } };
     mount("/lifecycle/grants?tab=reconcile");
     expect(await screen.findByText("Chưa có lần bàn giao / thu hồi nào trong kỳ")).toBeTruthy();
+  });
+
+  it("draws the decision block that splits Adhoc from Exception above their lanes", async () => {
+    mount();
+    const block = await screen.findByRole("group", { name: /Phân biệt .* và / });
+    expect(within(block).getByText(/Có/)).toBeTruthy();
+    expect(within(block).getByText(/Không/)).toBeTruthy();
   });
 });
