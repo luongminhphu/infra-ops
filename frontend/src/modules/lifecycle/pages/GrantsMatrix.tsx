@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Check, ChevronRight, CircleCheck, Gem, Grid3x3, Laptop, Pencil, TriangleAlert, X } from "lucide-react";
+import { Check, ChevronRight, CircleCheck, Gem, Grid3x3, Laptop, Pencil, Table2, TriangleAlert, X, Zap } from "lucide-react";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { cn } from "@/core/lib/cn";
 import { Button } from "@/core/ui/button";
@@ -44,6 +44,25 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
   const [sel, setSel] = useState(policy.types[0]?.key ?? "");
   const [editing, setEditing] = useState(false);
   const [levels, setLevels] = useState(false);
+  const [table, setTable] = useState(false);
+  const detail = useRef<HTMLDivElement>(null);
+  // Bumped only by a user pick (not on first render), so the detail is brought into view and announced by focusing its heading.
+  const [picked, setPicked] = useState(0);
+  const pick = (key: string) => {
+    setSel(key);
+    setPicked((n) => n + 1);
+  };
+  useEffect(() => {
+    if (picked === 0) return;
+    const h = detail.current?.querySelector("h2");
+    if (!h) return;
+    h.tabIndex = -1;
+    // At 2xl the detail sits beside the diagram (sticky) and is already in view: focus it without moving the page.
+    // Below 2xl it sits under the diagram: bring its heading to the top and focus it.
+    const side = window.matchMedia?.("(min-width: 1536px)").matches ?? false;
+    h.focus({ preventScroll: true });
+    if (!side) h.scrollIntoView?.({ block: "start", behavior: "smooth" });
+  }, [picked]);
   const t: GrantType | undefined = policy.types.find((x) => x.key === sel) ?? policy.types[0];
   const tone = toneOf(policy.contexts, t?.context);
   const ctx = policy.contexts.find((c) => c.key === t?.context);
@@ -51,11 +70,11 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
   return (
     <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="min-w-0 max-w-3xl text-sm text-muted">
+        <p className="min-w-0 max-w-3xl text-sm text-muted text-pretty">
           Đi theo các câu hỏi từ trên xuống để ra tình huống cấp phát. Bấm một tình huống để xem quy trình, người duyệt và bằng chứng.
         </p>
         {can("lifecycle.grant.manage") && (
-          <Button variant="primary" onClick={() => setEditing(true)}>
+          <Button variant="secondary" onClick={() => setEditing(true)}>
             <Pencil className="size-4" aria-hidden="true" />
             Sửa ma trận
           </Button>
@@ -64,12 +83,6 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
 
       <Panel
         title="Danh mục thiết bị"
-        actions={
-          <Button variant="secondary" onClick={() => setLevels(true)}>
-            <Grid3x3 className="size-4" aria-hidden="true" />
-            Xem ma trận phân cấp nhân viên
-          </Button>
-        }
         description={
           <>
             Các cột của Ma trận cấp phát thiết bị; nhóm giá trị lớn đổi được khi sửa ma trận.
@@ -97,9 +110,17 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
             ))}
           </ul>
         )}
+        {/* in the body (not the header actions) so the title never gets squeezed into a narrow column on phones */}
+        <div className="mt-3">
+          <Button variant="secondary" onClick={() => setLevels(true)}>
+            <Grid3x3 className="size-4" aria-hidden="true" />
+            Xem ma trận phân cấp nhân viên
+          </Button>
+        </div>
         {(data.unknown_value_devices?.length ?? 0) > 0 && <UnknownValueWarning labels={data.unknown_value_devices!} />}
       </Panel>
 
+      <div className="grid items-start gap-4 2xl:grid-cols-[minmax(0,1fr)_26rem]">
       <Panel
         title={
           <span className="inline-flex items-center gap-1">
@@ -107,27 +128,15 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
             <HelpTip title="Cách đọc sơ đồ">
               <span className="block">Mỗi làn là một ngữ cảnh; nét đứt là câu hỏi còn lại trong làn; thẻ là tình huống cấp phát.</span>
               <span className="block">Tình huống được chọn là tình huống đầu tiên (theo thứ tự trong ma trận) khớp mọi điều kiện.</span>
+              <span className="block">"Bị … che": có một tình huống đứng trước (mã ghi trên thẻ) luôn khớp trước, nên tình huống này không bao giờ được chọn tự động; chỉ gán tay được.</span>
             </HelpTip>
           </span>
         }
       >
-        <GrantsTree policy={policy} selected={t?.key ?? ""} onSelect={setSel} onOpenMatrix={() => setLevels(true)} />
+        <GrantsTree policy={policy} selected={t?.key ?? ""} onSelect={pick} onOpenMatrix={() => setLevels(true)} />
       </Panel>
-
-      <Panel
-        title={
-          <span className="inline-flex items-center gap-1">
-            Bảng ma trận
-            <HelpTip title="Cách đọc bảng">
-              <span className="block">Mỗi dòng là một tình huống; cột câu hỏi cho biết câu trả lời cần có (– là không xét).</span>
-            </HelpTip>
-          </span>
-        }
-      >
-        <MatrixTable policy={policy} selected={t?.key ?? ""} onSelect={setSel} />
-      </Panel>
-
       {t && (
+        <div ref={detail} className="min-w-0 scroll-mt-4 2xl:sticky 2xl:top-4 2xl:max-h-[calc(100dvh-2rem)] 2xl:self-start 2xl:overflow-y-auto">
         <Panel
           title={
             <span className="inline-flex flex-wrap items-center gap-2">
@@ -135,11 +144,19 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
               {ctx && <span className="text-sm font-normal text-muted">Ngữ cảnh {ctx.name}</span>}
             </span>
           }
-          description={t.summary ? `Áp dụng khi: ${t.summary}` : undefined}
+          description={t.summary ? <span className="text-pretty">{`Áp dụng khi: ${t.summary}`}</span> : undefined}
           bodyClassName="space-y-4"
         >
           <div>
-            <h3 className="mb-1.5 text-sm font-semibold text-muted">Quy trình</h3>
+            <h3 className="mb-1.5 text-sm font-semibold text-muted">
+              Quy trình
+              <HelpTip title="Thuật ngữ">
+                <span className="block"><strong>RTR</strong>: request tuyển dụng / thuyên chuyển / nghỉ việc do HR tạo trên ServiceDesk Plus.</span>
+                <span className="block"><strong>FAD</strong>: phòng Tài chính – Kế toán: rà soát ngân sách và xác nhận thanh toán; không phải cấp duyệt.</span>
+                <span className="block"><strong>TSCĐ</strong>: tài sản cố định; "Sổ TSCĐ" là sổ Finance ghi nhận tài sản.</span>
+                <span className="block"><strong>Green Policy</strong>: thay thế thiết bị theo Green Policy của công ty.</span>
+              </HelpTip>
+            </h3>
             <ol aria-label="Quy trình" className="flex flex-wrap items-center gap-1.5">
               {t.steps.map((s, i) => (
                 <li key={i} className="flex items-center gap-1.5">
@@ -179,7 +196,7 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
                     <CircleCheck className="mt-0.5 size-4 shrink-0 text-done" aria-hidden="true" />
                     <span>
                       {e.label}
-                      {e.auto !== "none" && <span className="ml-1.5 rounded-full bg-done-soft px-1.5 text-xs text-done">Tự động</span>}
+                      {e.auto !== "none" && <span className="ml-1.5 inline-flex items-center gap-0.5 rounded-full bg-surface-2 px-1.5 text-xs text-muted"><Zap className="size-3" aria-hidden="true" />Tự động</span>}
                     </span>
                   </li>
                 ))}
@@ -205,7 +222,29 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
             </dl>
           </div>
         </Panel>
+        </div>
       )}
+      </div>
+
+      <Panel
+        actions={
+          <Button variant="secondary" aria-expanded={table} aria-controls="grants-table" onClick={() => setTable((v) => !v)}>
+            <Table2 className="size-4" aria-hidden="true" />
+            {table ? "Ẩn dạng bảng" : "Xem dạng bảng"}
+          </Button>
+        }
+        bodyClassName={table ? undefined : "hidden"}
+        title={
+          <span className="inline-flex items-center gap-1">
+            Bảng ma trận
+            <HelpTip title="Cách đọc bảng">
+              <span className="block">Mỗi dòng là một tình huống; cột câu hỏi cho biết câu trả lời cần có (– là không xét).</span>
+            </HelpTip>
+          </span>
+        }
+      >
+        <div id="grants-table">{table && <MatrixTable policy={policy} selected={t?.key ?? ""} onSelect={pick} />}</div>
+      </Panel>
 
       {editing && <GrantsEditor data={data} onClose={() => setEditing(false)} />}
       <GrantsLevelMatrix open={levels} onClose={() => setLevels(false)} policy={policy} matrix={data.level_matrix} />

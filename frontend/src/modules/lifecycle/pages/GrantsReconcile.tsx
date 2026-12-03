@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDownToLine, ArrowUpFromLine, ClipboardList, Download, History, ListChecks, TriangleAlert } from "lucide-react";
+import { ArrowDownToLine, ArrowUpFromLine, ClipboardList, Download, History, ListChecks, Pencil, TriangleAlert } from "lucide-react";
 import { formatInTimeZone } from "date-fns-tz";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/core/api/client";
@@ -13,6 +13,7 @@ import { ConfirmDialog } from "@/core/ui/confirm-dialog";
 import { Dialog } from "@/core/ui/dialog";
 import { EmptyState, ErrorState, LoadingRows, Mono, Panel } from "@/core/ui/feedback";
 import { Field, Input, Select, Textarea } from "@/core/ui/field";
+import { HelpTip } from "@/core/ui/help-tip";
 import { StatusBadge } from "@/core/ui/status";
 import { API, GONE_LABEL, NEUTRAL_TONE, toneOf, type GrantPolicy } from "./grantsShared";
 import { DeviceTag, TypeBadge } from "./GrantsMatrix";
@@ -26,7 +27,7 @@ interface Item {
   by: string | null;
   note: string;
 }
-interface Movement {
+export interface Movement {
   id: number;
   at: string;
   direction: "handover" | "return";
@@ -46,7 +47,7 @@ interface Movement {
   reconcile_note: string | null;
   job_id?: string | null;
 }
-interface Ledger {
+export interface Ledger {
   items: Movement[];
   summary: { total: number; complete: number; missing: number; unclassified: number; unreconciled: number; new_after_reconcile: number };
   truncated: boolean;
@@ -98,12 +99,21 @@ export function GrantsReconcile({ policy }: { policy: GrantPolicy }) {
   const [reconcileOpen, setReconcileOpen] = useState(false);
   const [undo, setUndo] = useState<Movement | null>(null);
   const [busy, setBusy] = useState(false);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  // Row whose "Sửa loại cấp phát" button gets focus back once its select closes (by choice or Esc, not by clicking elsewhere).
+  const refocus = useRef<number | null>(null);
+  useEffect(() => {
+    if (editingId !== null || refocus.current === null) return;
+    document.querySelector<HTMLElement>(`[data-edit-type="${refocus.current}"]`)?.focus();
+    refocus.current = null;
+  }, [editingId]);
   const [retype, setRetype] = useState<{ row: Movement; type_key: string | null } | null>(null);
 
   const setType = useMutation({
     mutationFn: (v: { id: number; type_key: string | null }) =>
       api(`${API}/movements/${v.id}/type`, { method: "PUT", json: { type_key: v.type_key } }),
     onSuccess: () => {
+      setEditingId(null);
       toast.success("Đã lưu loại cấp phát");
       void refresh();
     },
@@ -147,13 +157,14 @@ export function GrantsReconcile({ policy }: { policy: GrantPolicy }) {
     else setType.mutate({ id: row.id, type_key });
   };
 
-  const cards = d
+  // filter = the status filter a card applies on click (null: informational only); alert = highlight when > 0
+  const cards: { label: string; n: number; filter: (typeof FILTERS)[number]["key"] | null; alert?: boolean }[] = d
     ? [
-        ["Lần cấp / thu hồi trong kỳ", d.summary.total],
-        ["Đủ duyệt + bằng chứng", d.summary.complete],
-        ["Thiếu bằng chứng", d.summary.missing],
-        ["Chưa phân loại", d.summary.unclassified],
-        ["Chưa đối soát", d.summary.unreconciled],
+        { label: "Lần cấp / thu hồi trong kỳ", n: d.summary.total, filter: "all" },
+        { label: "Đủ duyệt + bằng chứng", n: d.summary.complete, filter: null },
+        { label: "Thiếu bằng chứng", n: d.summary.missing, filter: "missing", alert: true },
+        { label: "Chưa phân loại", n: d.summary.unclassified, filter: "unclassified", alert: true },
+        { label: "Chưa đối soát", n: d.summary.unreconciled, filter: "unreconciled" },
       ]
     : [];
 
@@ -178,10 +189,24 @@ export function GrantsReconcile({ policy }: { policy: GrantPolicy }) {
       {d && (
         <>
           <dl className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3">
-            {cards.map(([label, n]) => (
-              <div key={label} className="rounded-md border border-line bg-surface p-3">
-                <dt className="text-sm text-muted">{label}</dt>
-                <dd className="tabular text-2xl font-semibold">{n}</dd>
+            {cards.map((c) => (
+              <div key={c.label} className={cn("relative rounded-md border bg-surface p-3", c.alert && c.n > 0 ? "border-failed" : "border-line")}>
+                <dt className="text-sm text-muted">{c.label}</dt>
+                <dd className="tabular text-2xl font-semibold">
+                  {c.filter ? (
+                    <button
+                      type="button"
+                      aria-pressed={status === c.filter}
+                      onClick={() => setParam("status", c.filter!, "all")}
+                      className={cn("cursor-pointer after:absolute after:inset-0 after:rounded-md", c.alert && c.n > 0 && "text-failed")}
+                    >
+                      {c.n}
+                      <span className="sr-only">{` – lọc: ${c.label}`}</span>
+                    </button>
+                  ) : (
+                    c.n
+                  )}
+                </dd>
               </div>
             ))}
           </dl>
@@ -202,15 +227,7 @@ export function GrantsReconcile({ policy }: { policy: GrantPolicy }) {
           <Panel
             title="Danh sách đối soát"
             bodyClassName="space-y-3 p-0"
-            actions={
-              canReconcile && (
-                <Button variant="primary" disabled={pickedRows.length === 0} onClick={() => setReconcileOpen(true)}>
-                  <ListChecks className="size-4" aria-hidden="true" />
-                  Đánh dấu đã đối soát{pickedRows.length > 0 && ` (${pickedRows.length})`}
-                </Button>
-              )
-            }
-          >
+>
             <div className="flex flex-wrap items-center gap-3 px-4 pt-3">
               <div role="group" aria-label="Lọc" className="inline-flex flex-wrap gap-1 rounded-md bg-surface-2 p-1">
                 {FILTERS.map((f) => (
@@ -230,16 +247,28 @@ export function GrantsReconcile({ policy }: { policy: GrantPolicy }) {
                 <option value="handover">Bàn giao</option>
                 <option value="return">Thu hồi</option>
               </Select>
+              {/* in the wrapping filter row (not the panel header) so it never pushes the page wider than a phone */}
+              {canReconcile && (
+                <span className="flex min-w-0 flex-wrap items-center gap-2 sm:ml-auto">
+                  {pickedRows.length === 0 && (
+                    <span id="reconcile-hint" className="min-w-0 text-sm text-muted">Chọn ít nhất một dòng chưa đối soát.</span>
+                  )}
+                  <Button variant="primary" disabled={pickedRows.length === 0} aria-describedby={pickedRows.length === 0 ? "reconcile-hint" : undefined} onClick={() => setReconcileOpen(true)}>
+                    <ListChecks className="size-4" aria-hidden="true" />
+                    Đánh dấu đã đối soát{pickedRows.length > 0 && ` (${pickedRows.length})`}
+                  </Button>
+                </span>
+              )}
             </div>
 
             {rows.length === 0 ? (
               <EmptyState icon={ClipboardList} title="Chưa có lần bàn giao / thu hồi nào trong kỳ">
-                Sổ chỉ ghi từ khi cập nhật Phase 85; các lần bàn giao / thu hồi trước đó không có trong sổ.
+                Sổ chỉ ghi các lần bàn giao / thu hồi từ khi sổ bàn giao được bật; các lần trước đó không có trong sổ.
               </EmptyState>
             ) : (
-              <div className="relative overflow-x-auto" tabIndex={0} role="region" aria-label="Danh sách đối soát">
-                <table className="w-full min-w-[1100px] border-collapse text-sm">
-                  <thead>
+              <div className="relative overflow-x-auto max-sm:overflow-visible" tabIndex={0} role="region" aria-label="Danh sách đối soát">
+                <table className="w-full border-collapse text-sm sm:min-w-[960px] max-sm:block">
+                  <thead className="max-sm:hidden">
                     <tr className="bg-surface-2 text-left text-muted">
                       {canReconcile && (
                         <th scope="col" className="w-9 p-2.5">
@@ -251,38 +280,48 @@ export function GrantsReconcile({ policy }: { policy: GrantPolicy }) {
                           />
                         </th>
                       )}
-                      {["Ngày", "Hướng", "Người", "Tài sản", "Nguồn", "Loại", "Phê duyệt & bằng chứng", "Đối soát"].map((h) => (
+                      {["Ngày / nguồn", "Hướng", "Người", "Tài sản", "Loại", "Phê duyệt & bằng chứng", "Đối soát"].map((h) => (
                         <th key={h} scope="col" className="p-2.5 font-semibold">{h}</th>
                       ))}
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody className="max-sm:block">
                     {rows.map((r) => {
                       const t = r.type_key ? typeByKey.get(r.type_key) : undefined;
                       const total = r.status.items.length;
                       const ok = r.status.items.filter((i) => i.done).length;
                       const label = r.asset.name ?? r.asset.tag ?? r.asset.id;
                       return (
-                        <tr key={r.id} className="border-t border-line align-top">
+                        <tr key={r.id} className="border-t border-line align-top max-sm:mb-3 max-sm:block max-sm:rounded-md max-sm:border max-sm:p-2">
                           {canReconcile && (
-                            <td className="p-2.5">
+                            <td className="p-2.5 max-sm:block max-sm:py-1 max-sm:before:mr-2 max-sm:before:text-muted max-sm:before:content-[attr(data-label)]">
                               {!r.reconciled_at && (
                                 <input type="checkbox" aria-label={`Chọn dòng ${label}`} checked={picked.has(r.id)} onChange={() => toggle(r.id)} />
                               )}
                             </td>
                           )}
-                          <td className="tabular p-2.5 whitespace-nowrap">{formatDate(r.at)}</td>
-                          <td className="p-2.5">
+                          <td data-label="Ngày / nguồn" className="tabular p-2.5 max-sm:block max-sm:py-1 max-sm:before:mr-2 max-sm:before:text-muted max-sm:before:content-[attr(data-label)]">
+                            <span className="whitespace-nowrap">{formatDate(r.at)}</span>
+                            <span className="block text-xs text-muted">
+                              {r.source === "job" ? (
+                                r.job_id ? <Link className="text-primary underline-offset-2 hover:underline" to={`/lifecycle/jobs/${r.job_id}`}>Job</Link> : "Job"
+                              ) : (
+                                "Đồng bộ SDP"
+                              )}
+                              {r.request_ref && <> · <Mono>{r.request_ref}</Mono></>}
+                            </span>
+                          </td>
+                          <td data-label="Hướng" className="p-2.5 max-sm:block max-sm:py-1 max-sm:before:mr-2 max-sm:before:text-muted max-sm:before:content-[attr(data-label)]">
                             <span className="inline-flex items-center gap-1 whitespace-nowrap">
                               {r.direction === "handover" ? <ArrowDownToLine className="size-4 text-done" aria-hidden="true" /> : <ArrowUpFromLine className="size-4 text-waiting" aria-hidden="true" />}
                               {r.direction === "handover" ? "Bàn giao" : "Thu hồi"}
                             </span>
                           </td>
-                          <td className="p-2.5">
+                          <td data-label="Người" className="p-2.5 max-sm:block max-sm:py-1 max-sm:before:mr-2 max-sm:before:text-muted max-sm:before:content-[attr(data-label)]">
                             {r.person_name ?? "—"}
                             {r.employee_id && <> · <Mono>{r.employee_id}</Mono></>}
                           </td>
-                          <td className="p-2.5">
+                          <td data-label="Tài sản" className="p-2.5 max-sm:block max-sm:py-1 max-sm:before:mr-2 max-sm:before:text-muted max-sm:before:content-[attr(data-label)]">
                             {r.asset.name ?? "—"}
                             <span className="block text-muted">
                               {r.asset.tag && <Mono>{r.asset.tag}</Mono>}
@@ -295,23 +334,26 @@ export function GrantsReconcile({ policy }: { policy: GrantPolicy }) {
                               </span>
                             )}
                           </td>
-                          <td className="p-2.5">
-                            {r.source === "job" ? (
-                              r.job_id ? <Link className="text-primary underline-offset-2 hover:underline" to={`/lifecycle/jobs/${r.job_id}`}>Job</Link> : "Job"
-                            ) : (
-                              "Đồng bộ SDP"
-                            )}
-                            {r.request_ref && <span className="block text-muted"><Mono>{r.request_ref}</Mono></span>}
-                          </td>
-                          <td className="p-2.5">
+                          <td data-label="Loại" className="p-2.5 max-sm:block max-sm:py-1 max-sm:before:mr-2 max-sm:before:text-muted max-sm:before:content-[attr(data-label)]">
                             {r.direction === "return" ? (
                               <span className="text-muted">—</span>
-                            ) : canClassify && !r.reconciled_at ? (
+                            ) : canClassify && !r.reconciled_at && editingId === r.id ? (
                               <Select
                                 aria-label={`Loại cấp phát: ${label}`}
-                                className="w-52"
+                                className="w-52 max-w-full"
+                                autoFocus
                                 value={t ? r.type_key! : ""}
-                                onChange={(e) => changeType(r, e.target.value || null)}
+                                onBlur={() => setEditingId(null)}
+                                onKeyDown={(e) => {
+                                  if (e.key !== "Escape") return;
+                                  refocus.current = r.id;
+                                  setEditingId(null);
+                                }}
+                                onChange={(e) => {
+                                  changeType(r, e.target.value || null);
+                                  refocus.current = r.id;
+                                  setEditingId(null);
+                                }}
                               >
                                 <option value="">{r.type_key && !t ? GONE_LABEL : "Chưa phân loại"}</option>
                                 {policy.contexts.map((c) => (
@@ -321,7 +363,7 @@ export function GrantsReconcile({ policy }: { policy: GrantPolicy }) {
                                 ))}
                               </Select>
                             ) : (
-                              <>
+                              <span className="inline-flex flex-wrap items-center gap-1">
                                 {r.status.frozen ? (
                                   r.type_name ? (
                                     <TypeBadge code={r.type_code} name={r.type_name} tone={toneOf(policy.contexts, t?.context)} />
@@ -335,22 +377,40 @@ export function GrantsReconcile({ policy }: { policy: GrantPolicy }) {
                                 ) : (
                                   <StatusBadge status="warning" label="Chưa phân loại" />
                                 )}
-                              </>
+                                {canClassify && !r.reconciled_at && (
+                                  <Button size="sm" data-edit-type={r.id} aria-label={`Sửa loại cấp phát: ${label}`} onClick={() => setEditingId(r.id)}>
+                                    <Pencil className="size-3.5" aria-hidden="true" />
+                                    Sửa
+                                  </Button>
+                                )}
+                              </span>
+                            )}
+                            {canClassify && !r.reconciled_at && r.direction === "handover" && (
+                              <Link
+                                className="mt-1 block text-primary underline-offset-2 hover:underline"
+                                to={`/lifecycle/grants?tab=classify&movement=${r.id}`}
+                              >
+                                Phân loại dòng này<span className="sr-only">{` – ${label}`}</span>
+                              </Link>
                             )}
                             {r.status.device_mismatch && (
                               <span className="mt-1 block">
                                 <StatusBadge status="mismatch" label="Lệch nhóm thiết bị" />
+                                <HelpTip title="Lệch nhóm thiết bị">
+                                  Thiết bị thực tế thuộc nhóm khác với nhóm mà loại cấp phát này giả định (giá trị lớn / thông thường).
+                                  <span className="block">Cách sửa: bấm Sửa và chọn loại đúng nhóm, hoặc kiểm tra loại sản phẩm của tài sản trong SDP rồi đồng bộ lại.</span>
+                                </HelpTip>
                               </span>
                             )}
                           </td>
-                          <td className="p-2.5">
+                          <td data-label="Phê duyệt & bằng chứng" className="p-2.5 max-sm:block max-sm:py-1 max-sm:before:mr-2 max-sm:before:text-muted max-sm:before:content-[attr(data-label)]">
                             <Button variant="link" onClick={() => setDetailId(r.id)}>
                               <span className="tabular">{ok}/{total}</span>
                               {r.direction === "handover" && !r.type_key ? " · chưa phân loại" : " · chi tiết"}
                               <span className="sr-only">{` – ${label}`}</span>
                             </Button>
                           </td>
-                          <td className="p-2.5">
+                          <td data-label="Đối soát" className="p-2.5 max-sm:block max-sm:py-1 max-sm:before:mr-2 max-sm:before:text-muted max-sm:before:content-[attr(data-label)]">
                             {r.reconciled_at ? (
                               <span className="block">
                                 <StatusBadge status="done" label="Đã đối soát" />
@@ -439,7 +499,7 @@ function ItemRow({ row, item, canEdit, onChanged }: { row: Movement; item: Item;
         <span>{item.label}</span>
         {item.via === "auto" && <StatusBadge status="match" label="Tự động" />}
         {item.via === "manual" && <StatusBadge status="done" label="Đã tick" />}
-        {item.via === "none" && <StatusBadge status="failed" label="Thiếu" />}
+        {item.via === "none" && (item.auto !== null ? <StatusBadge status="pending" label="Chờ tự động" /> : <StatusBadge status="failed" label="Thiếu" />)}
       </div>
       {item.via === "manual" && (
         <p className="text-sm text-muted">
