@@ -12,6 +12,7 @@ from typing import Any
 
 from app.core.modules.manifest import (
     NAV_GROUPS,
+    NAV_PLAYBOOK,
     NAV_REPORT_GROUPS,
     DocumentKind,
     FactSource,
@@ -87,7 +88,11 @@ class ModuleRegistry:
                                 "group_order": NAV_GROUPS.index(i.group)
                                 if i.group in NAV_GROUPS
                                 else len(NAV_GROUPS),
-                                "section": "reports" if i.group in NAV_REPORT_GROUPS else "tools",
+                                "section": "playbook"
+                                if i.group == NAV_PLAYBOOK
+                                else "reports"
+                                if i.group in NAV_REPORT_GROUPS
+                                else "tools",
                             }
                             for i in items
                         ],

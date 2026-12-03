@@ -8,7 +8,7 @@ and `docs/adding-a-module.md` before structural changes; `docs/design-system.md`
 - `backend/app/core/*` – platform core. `backend/app/modules/<id>/` – modules (manifest.py required).
 - `frontend/src/core/*` – shell, design system (`ui/`), core pages. `frontend/src/modules/<id>/` – module UI.
 - `backend/migrations/<branch>/versions` – one Alembic branch per module (`core`, `lifecycle`, `workload`, `playbook`).
-- `docs/phase-0-proposal.md` – decisions and open questions; add a section per phase (latest: §87).
+- `docs/phase-0-proposal.md` – decisions and open questions; add a section per phase (latest: §88).
 
 ## Conventions
 
@@ -55,7 +55,8 @@ and `docs/adding-a-module.md` before structural changes; `docs/design-system.md`
   Printable records with personal data set `DocumentKind.view_all_permission` (row scope by Job / creator); drafts made
   by a Job pass `create_draft(job_id=…)`. Never show raw exception text to users (generic message + log reference).
 - Playbook is the entry point (`/`): module pages are tools a step opens (key = page path without slashes, keep
-  paths stable). Data a check step tests is a `FactSource` in the module manifest (read from synced data, None when
+  paths stable); a reference page every role reads sits in the Playbook rail via nav group `NAV_PLAYBOOK`; the Công cụ rail
+  and `/tools` exist only when the user can open a tool page (`hasTools`). Data a check step tests is a `FactSource` in the module manifest (read from synced data, None when
   unknown). Only Administrator / Manager / Supervisor design playbooks.
   A step the app's Job runs is a `job` step (`{workflow, step}`): its title/checklist come from the workflow – never
   copy a Job checklist into a Playbook note.

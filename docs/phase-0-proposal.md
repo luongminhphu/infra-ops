@@ -2211,3 +2211,21 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
   - API `GET /grants/policy` trả `level_matrix`, cùng quyền xem, không có license / phần mềm.
   - Sửa vẫn ở Cấu hình module (link chỉ hiện với người có quyền).
 - **Test:** cố định "hôm nay" trong các test kế hoạch cấp phát / kho (`test_lifecycle_api`, `test_stock_sites`). Dữ liệu mẫu có RTR ngày 02/11/2026; cửa sổ 30 ngày làm test lỗi từ 03/12/2026.
+
+## 88. Viewer không thấy Công cụ; Ma trận cấp phát tài sản lên Playbook (03/12/2026)
+
+- **Viewer chỉ còn** Playbook (gồm Ma trận cấp phát tài sản), Việc của tôi, Thông báo và Báo cáo (Tổng quan số liệu, Thống kê công việc).
+  Bỏ `viewer` khỏi `default_roles` của `lifecycle.job.view`, `lifecycle.job.view_all`, `lifecycle.reconciliation.view`,
+  `lifecycle.documents.view`, `lifecycle.stocktake.view`, `lifecycle.stocktake.view_all`, `workload.tickets.view`.
+  Giữ `workload.tickets.view_all` (chỉ mở rộng phạm vi số liệu của Thống kê, không mở trang nào).
+- `sync_permissions` không thu quyền, nên migration dữ liệu trong nhánh của từng module (lifecycle 0015, workload 0008) xoá
+  các quyền này của role hệ thống `viewer` trên DB đang chạy. Role tự tạo không bị đụng: người dùng gán role tự tạo vẫn thấy
+  Công cụ nếu role đó có quyền trang. Downgrade cấp lại (kể cả mã admin đã gỡ tay).
+- **Không có quyền `core.tools.view`:** mục Công cụ, trang `/tools` (chuyển về `/`) và link "Mở trực tiếp một công cụ" chỉ có
+  khi người dùng mở được ít nhất một trang công cụ (`hasTools`) – một nguồn sự thật với quyền từng trang.
+- **Dữ liệu nhân sự theo Mã NV:** chạy Playbook theo Mã NV cần quyền mới `playbook.guides.run` (Manager/Supervisor/Operator);
+  tab "Đối soát" của Ma trận cấp phát (danh sách + xuất Excel sổ bàn giao) cần `lifecycle.grant.classify`. Chặn cả UI lẫn API.
+- **Nav:** nhóm `NAV_PLAYBOOK` → `section: "playbook"`; mục nằm trong rail Playbook ngay dưới "Tình huống" (không còn trong
+  Công cụ, với mọi role). Mục "Ma trận cấp phát tài sản" giữ path `/lifecycle/grants` (key bước Playbook không đổi).
+- Thống kê công việc dựng danh sách Operator từ chính response `/stats` (không gọi `/technicians`); Tổng quan số liệu có
+  empty state khi người dùng không có ô số liệu nào.

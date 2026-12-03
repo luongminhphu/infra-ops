@@ -86,6 +86,13 @@ async def test_month_boundary_and_job_visibility(admin, client) -> None:  # type
     assert "job_id" not in v["items"][0] and "document_number" not in v["items"][0]
     assert (await client.get(f"{G}/movements", params={"month": "x"})).status_code == 400
     assert (await client.get(f"{G}/movements", params={"month": M, "status": "missing"})).json()["items"]
+    assert (await client.get(f"{G}/movements/export", params={"month": M})).status_code == 200
+    await _login(
+        admin, client, "gl-view@test.local", "viewer"
+    )  # Phase 88: viewer sees the matrix, not employee rows
+    assert (await client.get(f"{G}/policy")).status_code == 200
+    assert (await client.get(f"{G}/movements", params={"month": M})).status_code == 403
+    assert (await client.get(f"{G}/movements/export", params={"month": M})).status_code == 403
 
 
 async def test_permissions(admin, client) -> None:  # type: ignore[no-untyped-def]

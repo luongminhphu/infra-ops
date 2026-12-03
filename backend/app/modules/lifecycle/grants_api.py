@@ -286,7 +286,7 @@ async def list_movements(
     month: str | None = None,
     status: str = Query("all", pattern="^(all|unclassified|missing|unreconciled)$"),
     direction: str | None = Query(None, pattern="^(handover|return)$"),
-    user: CurrentUser = Depends(view_perm),
+    user: CurrentUser = Depends(classify_perm),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     rows = await _month_rows(session, month, direction, LIST_LIMIT + 1)
@@ -572,7 +572,7 @@ async def unreconcile(
 @router.get("/movements/export")
 async def export_movements(
     month: str | None = None,
-    user: CurrentUser = Depends(view_perm),
+    user: CurrentUser = Depends(classify_perm),
     session: AsyncSession = Depends(get_session),
 ) -> Response:
     rows = await _month_rows(session, month, None, EXPORT_LIMIT + 1)

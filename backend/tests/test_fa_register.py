@@ -397,11 +397,19 @@ async def test_reconciliation_api_export_sheets_and_record_counts(admin, client)
     zone = (await admin.get(f"{base}/export?zone_id=none")).content
     assert "Mẫu 05-TSCĐ" not in load_workbook(io.BytesIO(zone)).sheetnames
 
-    for role in ("operator", "viewer"):
+    await admin.post(
+        "/api/core/roles",
+        json={
+            "code": "st_look",
+            "name": "St look",
+            "permissions": ["lifecycle.stocktake.view", "lifecycle.stocktake.view_all"],
+        },
+    )
+    for role in ("operator", "st_look"):
         await _user(admin, role, f"rc-{role}@test.local")
         await client.login(f"rc-{role}@test.local")
         assert (await client.get(f"{base}/reconciliation")).status_code == 403
-    await client.login("rc-viewer@test.local")  # sees the whole stocktake, but not the money sheets
+    await client.login("rc-st_look@test.local")  # sees the whole stocktake, but not the money sheets
     plain = await client.get(f"{base}/export")
     assert (
         plain.status_code == 200 and "Mẫu 05-TSCĐ" not in load_workbook(io.BytesIO(plain.content)).sheetnames

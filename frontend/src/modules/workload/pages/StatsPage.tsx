@@ -1,13 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChartColumn } from "lucide-react";
 import { api } from "@/core/api/client";
+import { useAuth } from "@/core/auth/AuthProvider";
 import { Button } from "@/core/ui/button";
 import { DateInput } from "@/core/ui/date-input";
 import { EmptyState, ErrorState, LoadingRows, PageHeader, Panel } from "@/core/ui/feedback";
 import { Field, Select } from "@/core/ui/field";
 import { formatDate } from "@/core/lib/format";
-import { useTechnicians, type Stats } from "../api";
+import type { Stats } from "../api";
 import { PRESETS, bucketLabel, presetRange, todayVn, type PresetKey } from "../periods";
 
 const BUCKET_LABEL = { day: "ngày", week: "tuần", month: "tháng" } as const;
@@ -116,13 +117,19 @@ export function StatsPage() {
   const [range, setRange] = useState(presetRange("month", today));
   const [custom, setCustom] = useState(range);
   const [tech, setTech] = useState("");
-  const techs = useTechnicians();
+  const { can } = useAuth();
+  const viewAll = can("workload.tickets.view_all");
+  const [options, setOptions] = useState<{ id: string; name: string }[]>([]);
   const customValid = Boolean(custom.from && custom.to && custom.from <= custom.to);
   const stats = useQuery({
     queryKey: ["workload", "stats", range.from, range.to, tech],
     queryFn: () => api<Stats>(`/api/workload/stats?${new URLSearchParams({ from: range.from, to: range.to, technician_id: tech })}`),
   });
   const d = stats.data;
+  // Operator choices come from the unfiltered response (a filtered one lists only that Operator).
+  useEffect(() => {
+    if (d && !tech) setOptions(d.technicians.flatMap((t) => (t.technician_id && t.name ? [{ id: t.technician_id, name: t.name }] : [])));
+  }, [d, tech]);
   const choose = (k: PresetKey) => {
     setPreset(k);
     if (k !== "custom") setRange(presetRange(k, today));
@@ -132,9 +139,9 @@ export function StatsPage() {
       <PageHeader
         title="Thống kê công việc"
         description={
-          techs.data && !techs.data.view_all
-            ? "Task Infra Support của bạn: tiếp nhận, hoàn tất và quá hạn. Ngày tính theo giờ Việt Nam."
-            : "Task Infra Support tiếp nhận, hoàn tất và quá hạn theo Operator. Ngày tính theo giờ Việt Nam."
+          viewAll
+            ? "Task Infra Support tiếp nhận, hoàn tất và quá hạn theo Operator. Ngày tính theo giờ Việt Nam."
+            : "Task Infra Support của bạn: tiếp nhận, hoàn tất và quá hạn. Ngày tính theo giờ Việt Nam."
         }
       />
       <div className="mb-4 flex flex-wrap items-end gap-3">
@@ -160,11 +167,11 @@ export function StatsPage() {
             <Button type="submit" size="sm" variant="primary" disabled={!customValid} className="mb-1">Xem</Button>
           </form>
         )}
-        {techs.data?.view_all && (
+        {viewAll && (
         <Field label="Operator" className="ml-auto w-60">
           <Select value={tech} onChange={(e) => setTech(e.target.value)}>
             <option value="">Tất cả</option>
-            {techs.data?.items.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            {options.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </Select>
         </Field>
         )}
@@ -188,7 +195,7 @@ export function StatsPage() {
           ) : (
             <EmptyState icon={ChartColumn} title="Không có task trong kỳ này">Chọn kỳ khác hoặc kiểm tra lần đồng bộ gần nhất.</EmptyState>
           )}
-          {techs.data?.view_all && <Panel title="Theo Operator" bodyClassName="p-0">
+          {viewAll && <Panel title="Theo Operator" bodyClassName="p-0">
             <div className="overflow-x-auto" tabIndex={0} aria-label="Bảng theo Operator (cuộn ngang)">
               <table className="w-full text-left text-sm">
                 <caption className="sr-only">Thống kê theo Operator</caption>

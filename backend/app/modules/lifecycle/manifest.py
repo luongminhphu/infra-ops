@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.modules.manifest import (
     NAV_ASSETS,
+    NAV_PLAYBOOK,
     NAV_REVIEWS,
     NAV_SETUP,
     NAV_SOURCES,
@@ -92,16 +93,14 @@ manifest = ModuleManifest(
     name="Vòng đời nhân sự",
     description="Onboard/Offboard nhân sự và đối soát tài khoản, tài sản, ra vào.",
     permissions=[
-        Permission(
-            "lifecycle.job.view", "Xem Job onboard/offboard", ("manager", "supervisor", "operator", "viewer")
-        ),
+        Permission("lifecycle.job.view", "Xem Job onboard/offboard", ("manager", "supervisor", "operator")),
         Permission(
             "lifecycle.job.execute", "Thực thi Job onboard/offboard", ("manager", "supervisor", "operator")
         ),
         Permission(
             "lifecycle.job.view_all",
             "Xem Job onboard/offboard của mọi người (không có: chỉ Job của mình và Job chưa ai nhận)",
-            ("manager", "supervisor", "viewer"),
+            ("manager", "supervisor"),
         ),
         Permission(
             "lifecycle.job.assign",
@@ -109,9 +108,7 @@ manifest = ModuleManifest(
             ("manager", "supervisor"),
         ),
         Permission("lifecycle.job.override_close", "Đóng Job khi chưa có biên bản đã ký", ("manager",)),
-        Permission(
-            "lifecycle.reconciliation.view", "Xem đối soát", ("manager", "supervisor", "operator", "viewer")
-        ),
+        Permission("lifecycle.reconciliation.view", "Xem đối soát", ("manager", "supervisor", "operator")),
         Permission(
             "lifecycle.reconciliation.sync",
             "Đồng bộ dữ liệu và đánh dấu lệch đã biết",
@@ -120,7 +117,7 @@ manifest = ModuleManifest(
         Permission(
             "lifecycle.documents.view",
             "Xem biên bản bàn giao/thu hồi",
-            ("manager", "supervisor", "operator", "viewer"),
+            ("manager", "supervisor", "operator"),
         ),
         Permission(
             "lifecycle.documents.create",
@@ -154,12 +151,12 @@ manifest = ModuleManifest(
         Permission(
             "lifecycle.stocktake.view",
             "Xem kỳ kiểm kê tài sản IT và xuất file đối chiếu cho Hành chánh / Kế toán",
-            ("manager", "supervisor", "operator", "viewer"),
+            ("manager", "supervisor", "operator"),
         ),
         Permission(
             "lifecycle.stocktake.view_all",
             "Xem toàn bộ kỳ kiểm kê (tiến độ mọi khu, chênh lệch, danh mục khu) và tải file Excel",
-            ("manager", "supervisor", "viewer"),
+            ("manager", "supervisor"),
         ),
         Permission(
             "lifecycle.stocktake.count",
@@ -234,7 +231,11 @@ manifest = ModuleManifest(
         ),
         NavItem("Kho thiết bị", "/lifecycle/stock", "package", "lifecycle.job.view", NAV_ASSETS),
         NavItem(
-            "Ma trận loại cấp phát", "/lifecycle/grants", "layout-grid", "lifecycle.grant.view", NAV_ASSETS
+            "Ma trận cấp phát tài sản",
+            "/lifecycle/grants",
+            "layout-grid",
+            "lifecycle.grant.view",
+            NAV_PLAYBOOK,
         ),
         NavItem("Biên bản", "/lifecycle/documents", "file-text", "lifecycle.documents.view", NAV_ASSETS),
         NavItem(

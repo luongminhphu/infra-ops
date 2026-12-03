@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from app.core.modules.manifest import ModuleManifest, NavItem, NextActionSource, Permission
 from app.modules.playbook import next_actions
-from app.modules.playbook.api import EDIT, PUBLISH, VIEW, router
+from app.modules.playbook.api import EDIT, PUBLISH, RUN, VIEW, router
 from app.modules.playbook.jobs_api import router as jobs_router
 from app.modules.playbook.search import SEARCH
 
@@ -20,6 +20,11 @@ manifest = ModuleManifest(
             EDIT,
             "Soạn Playbook: thêm, sửa, thay thế bước (bản nháp, ảnh minh hoạ)",
             ("manager", "supervisor"),
+        ),
+        Permission(
+            RUN,
+            "Chạy Playbook theo Mã NV (xem dữ kiện nhân sự)",
+            ("manager", "supervisor", "operator"),
         ),
         Permission(PUBLISH, "Xuất bản và xoá Playbook", ("manager", "supervisor")),
     ],

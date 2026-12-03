@@ -28,6 +28,7 @@ export function railSections(nav: NavGroup[]): RailSection[] {
   let home: NavItem | undefined;
   let mine: NavItem | undefined;
   const entry: NavItem[] = [];
+  const pbItems: NavItem[] = [];
   const tools: NavItem[] = [];
   const reports: NavItem[] = [];
   for (const g of nav) {
@@ -39,12 +40,15 @@ export function railSections(nav: NavGroup[]): RailSection[] {
     } else if (g.module === ENTRY) {
       entry.push(...g.items);
     } else {
-      for (const i of g.items) (i.section === "reports" ? reports : tools).push({ ...i, group: i.group || g.label });
+      for (const i of g.items) {
+        if (i.section === "playbook") pbItems.push({ ...i, group: undefined }); // no stray heading in the sub-nav
+        else (i.section === "reports" ? reports : tools).push({ ...i, group: i.group || g.label });
+      }
     }
   }
   if (home) {
     const start = { ...home, label: "Tình huống", icon: "book-open" };
-    out.push({ id: "home", label: "Playbook", title: "Infra Playbook", icon: "book-open", items: [start, ...entry] });
+    out.push({ id: "home", label: "Playbook", title: "Infra Playbook", icon: "book-open", items: [start, ...pbItems, ...entry] });
   }
   if (mine) out.push({ id: "mine", label: "Việc của tôi", title: "Việc của tôi", icon: mine.icon, items: [mine] });
   if (tools.length && home) {
@@ -66,6 +70,10 @@ export function activeFor(sections: RailSection[], path: string): { section: Rai
   if (best) return best;
   // Pages without their own nav entry (e.g. /lifecycle/jobs/:id) belong to their module's section.
   const seg = path.split("/")[1];
-  const section = sections.find((s) => s.items.some((i) => i.path.split("/")[1] === seg && seg)) ?? null;
+  // Playbook-section items are skipped so /lifecycle/jobs/:id stays in Công cụ.
+  const section = sections.find((s) => s.items.some((i) => i.section !== "playbook" && i.path.split("/")[1] === seg && seg)) ?? null;
   return { section, item: null };
 }
+
+/** Whether the user has any tool page (the Công cụ rail entry, /tools and its links exist only then). */
+export const hasTools = (nav: NavGroup[]) => railSections(nav).some((s) => s.id === "tools");

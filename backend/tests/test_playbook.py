@@ -213,6 +213,13 @@ async def test_lifecycle_facts_and_run_endpoint(admin, client) -> None:  # type:
     assert res["status"] == "outcome" and res["outcome"]["result"] == "exception"
     unknown = (await client.post(f"/api/playbook/guides/{gid}/run", json={"employee_id": "999999"})).json()
     assert unknown["status"] == "missing_data"
+    for upn, role, code in (("pb-op@test.local", "operator", 200), ("pb-view@test.local", "viewer", 403)):
+        await admin.post(
+            "/api/core/users", json={"upn": upn, "display_name": role, "role_ids": [roles[role]]}
+        )
+        await client.login(upn)
+        got = await client.post(f"/api/playbook/guides/{gid}/run", json={"employee_id": "8801"})
+        assert got.status_code == code, got.text
     async with get_sessionmaker()() as s:  # the far-future run must not become other tests' "latest sync"
         await s.delete(await s.get(SyncRun, run.id))
         await s.commit()

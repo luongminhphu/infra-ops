@@ -5,6 +5,7 @@ import { ArrowRight, BookOpen, ChevronRight, Search } from "lucide-react";
 import { api, ApiError } from "@/core/api/client";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { EmptyState, ErrorState, LoadingRows } from "@/core/ui/feedback";
+import { hasTools } from "@/core/layout/nav";
 import { FROM_QUEUE, LEVEL, useNextActions } from "@/core/lib/nextActions";
 import { WidgetSlot } from "@/core/ui/widget-slot";
 import { StatusBadge } from "@/core/ui/status";
@@ -95,9 +96,11 @@ export function PlaybookHome() {
               ))}
             </div>
           )}
-          <p className="mt-6 text-sm">
-            <Link to="/tools" className="inline-flex items-center gap-1 font-medium text-primary hover:underline">Mở trực tiếp một công cụ<ArrowRight className="size-4" aria-hidden="true" /></Link>
-          </p>
+          {hasTools(me?.nav ?? []) && (
+            <p className="mt-6 text-sm">
+              <Link to="/tools" className="inline-flex items-center gap-1 font-medium text-primary hover:underline">Mở trực tiếp một công cụ<ArrowRight className="size-4" aria-hidden="true" /></Link>
+            </p>
+          )}
         </section>
         <aside aria-labelledby="home-next" className="min-w-0">
           <h2 id="home-next" className="mb-1 text-sm font-medium text-muted">Đang chờ bạn</h2>

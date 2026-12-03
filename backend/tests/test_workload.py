@@ -251,7 +251,9 @@ async def test_sync_operator_scope_and_stats(admin, client, sdp) -> None:  # typ
     assert resp.status_code == 403
     assert (await client.get("/api/workload/settings")).status_code == 403
     await client.login("wl-view@test.local")
-    assert (await client.get("/api/workload/tickets")).status_code == 200
+    assert (
+        await client.get("/api/workload/tickets")
+    ).status_code == 403  # Phase 88: viewer has no tool pages
     assert (await client.post("/api/workload/sync")).status_code == 403
 
 

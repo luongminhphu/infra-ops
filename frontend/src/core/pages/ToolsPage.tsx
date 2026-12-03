@@ -1,13 +1,14 @@
-import { Link } from "react-router-dom";
+import { Link, Navigate } from "react-router-dom";
 import { ChevronRight } from "lucide-react";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { PageHeader } from "@/core/ui/feedback";
 import { iconFor } from "@/core/ui/icons";
-import { railSections } from "@/core/layout/nav";
+import { hasTools, railSections } from "@/core/layout/nav";
 
 /** Every page of the app you may open (Công cụ, then Báo cáo), by menu heading – the same tools Playbook steps open. */
 export function ToolsPage() {
   const { me } = useAuth();
+  if (!hasTools(me?.nav ?? [])) return <Navigate to="/" replace />;
   const tools = railSections(me?.nav ?? [])
     .filter((s) => s.id === "tools" || s.id === "reports")
     .flatMap((s) => s.items.filter((t) => t.path !== "/tools").map((t) => ({ ...t, group: t.group || s.title })));

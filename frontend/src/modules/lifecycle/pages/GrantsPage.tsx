@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { api } from "@/core/api/client";
+import { useAuth } from "@/core/auth/AuthProvider";
 import { ErrorState, LoadingRows, PageHeader } from "@/core/ui/feedback";
 import { HelpTip } from "@/core/ui/help-tip";
 import { Tabs } from "@/core/ui/tabs";
@@ -17,7 +18,9 @@ const TABS = [
 
 export function GrantsPage() {
   const [params, setParams] = useSearchParams();
-  const tab = TABS.find((t) => t.key === params.get("tab"))?.key ?? "matrix";
+  const { can } = useAuth();
+  const tabs = TABS.filter((t) => t.key !== "reconcile" || can("lifecycle.grant.classify"));
+  const tab = tabs.find((t) => t.key === params.get("tab"))?.key ?? "matrix";
   const policy = useQuery({ queryKey: POLICY_KEY, queryFn: () => api<PolicyOut>(`${API}/policy`) });
   const data = policy.data;
   return (
@@ -30,7 +33,7 @@ export function GrantsPage() {
             <HelpTip title="Cách dùng trang này">
               <span className="block">Ma trận: xem (và Manager sửa) sơ đồ và quy định cho từng tình huống cấp phát.</span>
               <span className="block">Phân loại nhanh: trả lời vài câu Có / Không để biết yêu cầu thuộc tình huống nào.</span>
-              <span className="block">Đối soát: mỗi lần bàn giao / thu hồi trong tháng; IT phân loại và xác nhận bằng chứng, Finance đánh dấu đã đối soát.</span>
+              {can("lifecycle.grant.classify") && <span className="block">Đối soát: mỗi lần bàn giao / thu hồi trong tháng; IT phân loại và xác nhận bằng chứng, Finance đánh dấu đã đối soát.</span>}
             </HelpTip>
           </>
         }
@@ -41,7 +44,7 @@ export function GrantsPage() {
         <Tabs
           label="Ma trận cấp phát tài sản"
           value={tab}
-          tabs={[...TABS]}
+          tabs={tabs}
           onChange={(k) => setParams(k === "matrix" ? {} : { tab: k }, { replace: false })}
         >
           {tab === "matrix" && <GrantsMatrix data={data} />}
