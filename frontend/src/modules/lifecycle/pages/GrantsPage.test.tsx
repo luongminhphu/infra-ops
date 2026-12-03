@@ -406,6 +406,19 @@ describe("Reconcile tab", () => {
     expect(calls("PUT")[0]).toEqual(["/api/lifecycle/grants/movements/7/checks/evidence%3Artr", { method: "PUT", json: { done: true, note: "INC-9" } }]);
   });
 
+  it("hides the Đối soát tab and its help line without classify or reconcile, and falls back to the matrix", async () => {
+    mount("/lifecycle/grants?tab=reconcile");
+    expect(await screen.findByRole("list", { name: "Danh mục thiết bị" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Đối soát" })).toBeNull();
+  });
+
+  it("shows the Đối soát tab to a role with only reconcile (Finance)", async () => {
+    perms.add("lifecycle.grant.reconcile");
+    mount("/lifecycle/grants?tab=reconcile");
+    expect(await screen.findByRole("tab", { name: "Đối soát" })).toBeTruthy();
+    expect(await screen.findAllByText("Laptop Dell")).toBeTruthy();
+  });
+
   it("reconcile needs the permission, a note for missing rows, and posts ids", async () => {
     perms.add("lifecycle.grant.reconcile");
     mount("/lifecycle/grants?tab=reconcile");
@@ -422,6 +435,7 @@ describe("Reconcile tab", () => {
   });
 
   it("shows the ledger warning and the new-rows banner", async () => {
+    perms.add("lifecycle.grant.classify");
     ledger = { ...LEDGER, ledger_warning: "Không ghi được sổ bàn giao – xem log.", summary: { ...LEDGER.summary, new_after_reconcile: 3 } };
     mount("/lifecycle/grants?tab=reconcile");
     expect(await screen.findByText(/Lần đồng bộ gần nhất chưa ghi được sổ bàn giao: Không ghi được/)).toBeTruthy();
@@ -443,6 +457,7 @@ describe("Reconcile tab", () => {
   });
 
   it("a frozen row shows its stored type name", async () => {
+    perms.add("lifecycle.grant.classify");
     mount("/lifecycle/grants?tab=reconcile");
     await screen.findAllByText("Laptop Dell");
     expect(screen.getAllByText("Onboarding cũ").length).toBeGreaterThan(0);
@@ -461,12 +476,14 @@ describe("Reconcile tab", () => {
   });
 
   it("a type no longer in the matrix gets the neutral badge", async () => {
+    perms.add("lifecycle.grant.classify");
     ledger = { ...LEDGER, items: [{ ...MOVE, type_key: "gone", type_name: null, type_code: null }] };
     mount("/lifecycle/grants?tab=reconcile");
     expect(await screen.findByText("Không còn trong ma trận")).toBeTruthy();
   });
 
   it("shows the empty state", async () => {
+    perms.add("lifecycle.grant.classify");
     ledger = { ...LEDGER, items: [], summary: { total: 0, complete: 0, missing: 0, unclassified: 0, unreconciled: 0, new_after_reconcile: 0 } };
     mount("/lifecycle/grants?tab=reconcile");
     expect(await screen.findByText("Chưa có lần bàn giao / thu hồi nào trong kỳ")).toBeTruthy();

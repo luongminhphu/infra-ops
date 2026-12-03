@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, CalendarClock, ChevronRight, PartyPopper, Plug } from "lucide-react";
+import { ArrowRight, CalendarClock, ChartColumn, ChevronRight, PartyPopper, Plug } from "lucide-react";
 import { api } from "@/core/api/client";
 import type { DashboardWidget } from "@/core/api/types";
 import { useAuth } from "@/core/auth/AuthProvider";
@@ -196,6 +196,7 @@ export function DashboardPage() {
   const firstRun = !!conns && conns.items.length === 0 && can("core.connections.manage");
   // System plumbing (connection health) is for the people who can fix it, after the work.
   const admin = can("core.connections.manage");
+  const widgets = q.data?.filter((w) => !((firstRun || !admin) && ["connections", "expiring_secrets"].includes(w.kind)));
 
   return (
     <>
@@ -214,7 +215,7 @@ export function DashboardPage() {
       {firstRun && <GettingStarted />}
       {!firstRun && <NextActions />}
       <div className="grid gap-4 xl:grid-cols-2 [&>*]:min-w-0">
-        {q.data?.filter((w) => !((firstRun || !admin) && ["connections", "expiring_secrets"].includes(w.kind))).map((w) => (
+        {widgets?.map((w) => (
           <Panel key={w.key} title={w.title} bodyClassName="py-1" className={["lifecycle_team_queue", "lifecycle_reconciliation", "lifecycle_jobs", "workload_next"].includes(w.kind) ? "xl:col-span-2" : undefined}>
             {w.error ? (
               <ErrorState error={new Error(w.error)} />
@@ -239,6 +240,7 @@ export function DashboardPage() {
           </>
         )}
       </div>
+      {widgets?.length === 0 && !firstRun && <EmptyState icon={ChartColumn} title="Chưa có số liệu bạn được xem.">Vai trò của bạn chưa được cấp số liệu nào ở đây. Bạn vẫn dùng được Playbook và Việc của tôi.</EmptyState>}
       {admin && conns && conns.items.length > 0 && (
         <section aria-label="Tình trạng kết nối" className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
           <Tile label="Kết nối hệ thống" value={conns.items.length} />

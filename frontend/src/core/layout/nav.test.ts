@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeFor, railSections } from "./nav";
+import { activeFor, hasTools, railSections } from "./nav";
 
 const NAV = [
   { module: "core", label: "Hệ thống", items: [
@@ -49,3 +49,30 @@ describe("rail navigation", () => {
     expect(activeFor(sections, "/unknown").section).toBeNull();
   });
 });
+
+describe("viewer navigation (Playbook-section grants, no tool pages)", () => {
+  const VIEWER = [
+    NAV[0]!,
+    { module: "lifecycle", label: "Vòng đời nhân sự", items: [
+      { label: "Ma trận cấp phát tài sản", path: "/lifecycle/grants", icon: "grid", permission: "x", group: "Playbook", group_order: 1, section: "playbook" as const },
+    ] },
+    NAV[2]!,
+    { module: "workload", label: "Công việc Infra Support", items: [NAV[3]!.items[1]!] },
+  ];
+  const sections = railSections(VIEWER);
+  it("has no tools rail and hasTools is false", () => {
+    expect(sections.map((s) => s.id)).toEqual(["home", "mine", "reports", "system"]);
+    expect(hasTools(VIEWER)).toBe(false);
+    expect(hasTools(NAV)).toBe(true);
+  });
+  it("puts grants in the Playbook rail after Tình huống, without a group", () => {
+    expect(sections[0]!.items.map((i) => [i.path, i.group])).toEqual([["/", undefined], ["/lifecycle/grants", undefined], ["/playbook", undefined]]);
+  });
+  it("keeps /lifecycle/grants in Playbook and job pages out of it", () => {
+    expect(activeFor(sections, "/lifecycle/grants")).toMatchObject({ section: { id: "home" }, item: { path: "/lifecycle/grants" } });
+    expect(activeFor(sections, "/lifecycle/jobs/x").section).toBeNull();
+    const both = railSections([...NAV.slice(0, 2), VIEWER[1]!, ...NAV.slice(2)]);
+    expect(activeFor(both, "/lifecycle/jobs/x").section!.id).toBe("tools");
+  });
+});
+

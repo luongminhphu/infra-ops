@@ -3,7 +3,7 @@ from fastapi import APIRouter
 
 from app.core.auth.passwords import hash_password, password_problems, verify_password
 from app.core.logging import REDACTED, redact
-from app.core.modules.manifest import NAV_GROUPS, ModuleManifest, NavItem, Permission
+from app.core.modules.manifest import NAV_GROUPS, NAV_PLAYBOOK, ModuleManifest, NavItem, Permission
 from app.core.modules.registry import ModuleRegistry, load_manifest
 
 
@@ -68,9 +68,11 @@ def test_module_pages_are_filed_under_shared_menu_headings() -> None:
     reg = ModuleRegistry([load_manifest(i) for i in ("lifecycle", "workload")])
     nav = reg.nav_for({p.code for _, p in reg.permissions()})
     items = [i for g in nav if g["module"] != "core" for i in g["items"]]  # type: ignore[attr-defined]
-    assert all(i["group"] in NAV_GROUPS for i in items), [
-        i["label"] for i in items if i["group"] not in NAV_GROUPS
+    assert all(i["group"] in (*NAV_GROUPS, NAV_PLAYBOOK) for i in items), [
+        i["label"] for i in items if i["group"] not in (*NAV_GROUPS, NAV_PLAYBOOK)
     ]
+    grants = next(i for i in items if i["path"] == "/lifecycle/grants")
+    assert (grants["section"], grants["label"]) == ("playbook", "Ma trận cấp phát tài sản")
     reports = {i["path"] for i in items if i["section"] == "reports"}
     assert reports == {
         "/lifecycle/attendance",

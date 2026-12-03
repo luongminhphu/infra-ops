@@ -27,12 +27,14 @@ from app.modules.playbook.tree import Tree, job_refs, starter, unnamed_switch_br
 
 MODULE_ID = "playbook"
 VIEW, EDIT, PUBLISH = "playbook.guides.view", "playbook.guides.edit", "playbook.guides.publish"
+RUN = "playbook.guides.run"
 IMAGE_MIME = {"image/png", "image/jpeg"}
 
 router = APIRouter(tags=["playbook"])
 view = require(VIEW)
 edit = require(EDIT)
 publish_perm = require(PUBLISH)
+run_perm = require(RUN)
 
 
 def _summary(g: Guide, editor: bool) -> dict[str, Any]:
@@ -268,7 +270,7 @@ class RunIn(BaseModel):
 async def run_guide(
     guide_id: uuid.UUID,
     body: RunIn,
-    user: CurrentUser = Depends(view),
+    user: CurrentUser = Depends(run_perm),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     """Follow the guide for one employee: checks are decided from the facts (read only, nothing is changed)."""

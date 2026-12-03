@@ -36,6 +36,8 @@ NAV_SOURCES = "Dữ liệu nguồn"
 NAV_SETUP = "Quy trình & cấu hình"
 NAV_STATS = "Thống kê"
 NAV_REVIEWS = "Báo cáo rà soát"
+# Rail "Playbook" (not a menu heading of "Công cụ"): pages that belong beside the guides.
+NAV_PLAYBOOK = "Playbook"
 NAV_GROUPS = (NAV_WORK, NAV_ASSETS, NAV_SOURCES, NAV_SETUP, NAV_STATS, NAV_REVIEWS)
 NAV_REPORT_GROUPS = frozenset({NAV_STATS, NAV_REVIEWS})
 

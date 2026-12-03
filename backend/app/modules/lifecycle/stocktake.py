@@ -8,8 +8,10 @@ from typing import Any, Literal
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
+from pydantic import BaseModel, Field, field_validator
 
 from app.core.branding.service import xlsx_logo
+from app.core.text import fold
 from app.core.xlsx import header, safe
 
 Count = Literal["pending", "found", "missing", "extra"]
@@ -56,8 +58,73 @@ def area_for(user: dict[str, Any] | None, areas: list[dict[str, Any]]) -> str | 
     )
 
 
+class StocktakeExclusions(BaseModel):
+    """Assets a stocktake leaves out (managed elsewhere): by the owner's department or by SDP site. Applies to
+    stocktakes opened afterwards; names match case- and accent-insensitively."""
+
+    departments: list[str] = Field(default_factory=list)
+    sites: list[str] = Field(default_factory=list)
+
+    @field_validator("departments", "sites")
+    @classmethod
+    def _clean(cls, v: list[str]) -> list[str]:
+        seen: dict[str, str] = {}
+        for x in v:
+            if x.strip():
+                seen.setdefault(fold(x), x.strip())  # first spelling wins
+        out = list(seen.values())
+        if len(out) > 200 or any(len(x) > 200 for x in out):
+            raise ValueError("Tối đa 200 mục, mỗi mục tối đa 200 ký tự.")
+        return out
+
+    @property
+    def needs_users(self) -> bool:
+        """The rules look at the asset's SDP user, so a run without users cannot apply them."""
+        return bool(self.departments or self.sites)
+
+
+def excluded(
+    owner: dict[str, Any] | None,
+    asset: dict[str, Any],
+    ex: StocktakeExclusions,
+    area_employee_ids: set[str] | frozenset[str] = frozenset(),
+) -> Literal["department", "site"] | None:
+    """Why an asset is left out of the stocktake: its user's department, or a site (the user's, else the asset's).
+
+    An employee ID listed in an area is never excluded (the area wins)."""
+    if (owner or {}).get("_unknown"):  # the user is missing from the snapshot: keep the asset in the book
+        return None
+    emp = ((owner or {}).get("employee_id") or "").strip()
+    if emp and emp in area_employee_ids:
+        return None
+    if (dept := fold((owner or {}).get("department") or "")) and dept in {fold(d) for d in ex.departments}:
+        return "department"
+    site = fold((owner or {}).get("site") or asset.get("site") or "")
+    return "site" if site and site in {fold(x) for x in ex.sites} else None
+
+
+def exclusion_note(ex: dict[str, Any] | None) -> str | None:
+    """ "Đã loại trừ N tài sản (Phòng ban: …; Site: …)" for a stocktake that was opened with exclusions."""
+    if not ex or not (ex.get("departments") or ex.get("sites")):
+        return None
+    parts = [
+        f"{k}: {', '.join(ex[f])}" for k, f in (("Phòng ban", "departments"), ("Site", "sites")) if ex.get(f)
+    ]
+    return f"Đã loại trừ {ex.get('by_department', 0) + ex.get('by_site', 0)} tài sản ({'; '.join(parts)})"
+
+
 def norm_code(code: str | None) -> str:
     return (code or "").strip().upper()
+
+
+_JUNK_CODES = {"N/A", "NA", "-", "0", "NONE", "NULL"}
+
+
+def exclusion_codes(asset: dict[str, Any]) -> set[str]:
+    """Codes that identify an excluded asset: serial and asset tag only (an accounting code is shared by lots),
+    skipping placeholders and anything shorter than 3 characters."""
+    out = {norm_code(asset.get(k)) for k in ("serial", "asset_tag")}
+    return {c for c in out if len(c) >= 3 and c not in _JUNK_CODES}
 
 
 def book_item(asset: dict[str, Any], fa_field: str) -> dict[str, Any]:
@@ -238,8 +305,20 @@ def _simple(wb: Workbook, title: str, headers: list[str], rows: list[list[Any]])
 
 def _finance_sheets(wb: Workbook, recon: dict[str, Any], head: dict[str, Any]) -> None:
     lines = recon["lines"]
-    _mau05(wb, "Mẫu 05-TSCĐ", [x for x in lines if x["kind"] == "tscd"], head, "BIÊN BẢN KIỂM KÊ TSCĐ")
-    _mau05(wb, "Đối chiếu CCDC", [x for x in lines if x["kind"] == "ccdc"], head, "BIÊN BẢN KIỂM KÊ CCDC")
+    _mau05(
+        wb,
+        "Mẫu 05-TSCĐ",
+        [x for x in lines if x["kind"] == "tscd" and x["status"] != "excluded"],
+        head,
+        "BIÊN BẢN KIỂM KÊ TSCĐ",
+    )
+    _mau05(
+        wb,
+        "Đối chiếu CCDC",
+        [x for x in lines if x["kind"] == "ccdc" and x["status"] != "excluded"],
+        head,
+        "BIÊN BẢN KIỂM KÊ CCDC",
+    )
     _simple(
         wb,
         "Sổ KT chưa có trên SDP",
@@ -314,6 +393,7 @@ def to_xlsx(
         ["Ngày chốt sổ", stocktake["cutoff"]],
         ["Dữ liệu SDP lúc", stocktake.get("source_synced_at") or ""],
         ["Trạng thái", stocktake["status_label"]],
+        *([["Loại trừ", note]] if (note := exclusion_note(stocktake.get("exclusions"))) else []),
         [],
         ["Tài sản trên sổ SDP", s["book"]],
         ["Có trên thực tế", s["found"]],

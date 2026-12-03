@@ -53,7 +53,7 @@ manifest = ModuleManifest(
         Permission(
             "workload.tickets.view",
             "Xem task Infra Support",
-            ("manager", "supervisor", "operator", "viewer"),
+            ("manager", "supervisor", "operator"),
         ),
         Permission(
             "workload.tickets.assign",

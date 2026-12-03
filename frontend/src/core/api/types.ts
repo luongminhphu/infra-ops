@@ -8,7 +8,7 @@ export interface NavItem {
   /** Position of that heading in the menu (set by the backend). */
   group_order?: number;
   /** Rail entry the page belongs to: "Công cụ" or "Báo cáo". */
-  section?: "tools" | "reports";
+  section?: "tools" | "reports" | "playbook";
 }
 
 export interface NavGroup {

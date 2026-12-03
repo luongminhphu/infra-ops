@@ -2211,3 +2211,42 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
   - API `GET /grants/policy` trả `level_matrix`, cùng quyền xem, không có license / phần mềm.
   - Sửa vẫn ở Cấu hình module (link chỉ hiện với người có quyền).
 - **Test:** cố định "hôm nay" trong các test kế hoạch cấp phát / kho (`test_lifecycle_api`, `test_stock_sites`). Dữ liệu mẫu có RTR ngày 02/11/2026; cửa sổ 30 ngày làm test lỗi từ 03/12/2026.
+
+## 88. Viewer không thấy Công cụ; Ma trận cấp phát tài sản lên Playbook (03/12/2026)
+
+- **Viewer chỉ còn** Playbook (gồm Ma trận cấp phát tài sản), Việc của tôi, Thông báo và Báo cáo (Tổng quan số liệu, Thống kê công việc).
+  Bỏ `viewer` khỏi `default_roles` của `lifecycle.job.view`, `lifecycle.job.view_all`, `lifecycle.reconciliation.view`,
+  `lifecycle.documents.view`, `lifecycle.stocktake.view`, `lifecycle.stocktake.view_all`, `workload.tickets.view`.
+  Giữ `workload.tickets.view_all` (chỉ mở rộng phạm vi số liệu của Thống kê, không mở trang nào).
+- `sync_permissions` không thu quyền, nên migration dữ liệu trong nhánh của từng module (lifecycle 0015, workload 0008) xoá
+  các quyền này của role hệ thống `viewer` trên DB đang chạy. Role tự tạo không bị đụng: người dùng gán role tự tạo vẫn thấy
+  Công cụ nếu role đó có quyền trang. Downgrade cấp lại (kể cả mã admin đã gỡ tay).
+- **Không có quyền `core.tools.view`:** mục Công cụ, trang `/tools` (chuyển về `/`) và link "Mở trực tiếp một công cụ" chỉ có
+  khi người dùng mở được ít nhất một trang công cụ (`hasTools`) – một nguồn sự thật với quyền từng trang.
+- **Dữ liệu nhân sự theo Mã NV:** chạy Playbook theo Mã NV cần quyền mới `playbook.guides.run` (Manager/Supervisor/Operator);
+  tab "Đối soát" của Ma trận cấp phát (danh sách + xuất Excel sổ bàn giao) cần `lifecycle.grant.classify` **hoặc** `lifecycle.grant.reconcile`
+  (Finance chỉ có reconcile vẫn đối soát được; dependency `ledger_perm`). Chặn cả UI lẫn API.
+- Migration playbook 0005 (dữ liệu): cấp `playbook.guides.run` cho mọi role không phải `viewer` đang có `playbook.guides.view`
+  (role tự tạo không mất khả năng chạy Playbook); tự đăng ký mã trong `core_permission` để start-up không cấp lại mặc định.
+  Downgrade gỡ mã này khỏi cùng nhóm role (xấp xỉ: cũng gỡ cả quyền admin đã cấp tay). Editor chỉ hiện khung chạy thử khi có `playbook.guides.run`.
+- **Nav:** nhóm `NAV_PLAYBOOK` → `section: "playbook"`; mục nằm trong rail Playbook ngay dưới "Tình huống" (không còn trong
+  Công cụ, với mọi role). Mục "Ma trận cấp phát tài sản" giữ path `/lifecycle/grants` (key bước Playbook không đổi).
+- Thống kê công việc dựng danh sách Operator từ chính response `/stats` (không gọi `/technicians`); Tổng quan số liệu có
+  empty state khi người dùng không có ô số liệu nào.
+
+## 89. Loại trừ phòng ban / site khỏi Kiểm kê tài sản IT (03/12/2026)
+
+- Cấu hình `stocktake_exclusions` (lifecycle, `core.settings.service`, có audit): danh sách **Phòng ban** và **Site SDP**. Xem
+  với `lifecycle.stocktake.view`, sửa với `lifecycle.stocktake.manage` (panel "Loại trừ khỏi kiểm kê" trên trang Kiểm kê).
+- Luật (`stocktake.excluded`, so bằng `core.text.fold`): tài sản của người dùng thuộc phòng ban loại trừ; hoặc site của người dùng
+  (không có người dùng thì site của tài sản) thuộc danh sách site. Mã NV ghi đích danh trong một khu luôn được kiểm (khu thắng).
+  Tài sản có người dùng nhưng người đó không có trong lần đồng bộ thì **giữ trong sổ** (không đoán). Một phòng ban không được vừa
+  thuộc khu vừa bị loại trừ (`department_in_area` / `department_excluded`).
+- Chỉ áp dụng khi **mở kỳ mới**: tài sản bị loại không vào sổ; kỳ lưu `lifecycle_stocktake.exclusions` (migration lifecycle 0016):
+  danh sách, số theo phòng ban/site và mã serial/asset tag (không trả ra API) để quét thấy thì báo "đã loại trừ", không cho thêm
+  thành "Ngoài sổ SDP" (`extra_excluded`). Lần đồng bộ thiếu người dùng SDP mà có luật → từ chối mở kỳ (`sdp_users_unavailable`).
+- Khu kiểm kê hiện "Đã loại trừ: N tài sản" (theo lần đồng bộ gần nhất); đầu kỳ và file xuất ghi "Đã loại trừ N tài sản (Phòng ban: …; Site: …)".
+- Sổ kế toán hiện chỉ có HCM. Phòng hờ: dòng sổ không khớp tài sản nào mà serial thuộc tài sản bị loại có trạng thái
+  "Loại trừ khỏi kỳ kiểm kê", không tính thiếu và không vào Mẫu 05.
+- Hoãn: `area_for` so phòng ban bằng `lower()` (giữ dấu) còn loại trừ dùng `fold` – lệch nếu SDP có hai phòng ban chỉ khác dấu.
+- Chỉ thử với dữ liệu giả; luật site cần SDP điền Site cho người dùng / tài sản Hà Nội.

@@ -137,7 +137,15 @@ async def test_stocktake_end_to_end(admin, client, configured, respx_mock) -> No
     assert actions["items"]
 
     # Viewers only look: no counting, no opening a stocktake.
-    await _user(admin, "viewer", "st-viewer@test.local")
+    await admin.post(
+        "/api/core/roles",
+        json={
+            "code": "st_look",
+            "name": "St look",
+            "permissions": ["lifecycle.stocktake.view", "lifecycle.stocktake.view_all"],
+        },
+    )
+    await _user(admin, "st_look", "st-viewer@test.local")
     await client.login("st-viewer@test.local")
     assert (await client.get(base)).status_code == 200
     assert (await client.post(f"{base}/scan", json={"code": "SN1"})).status_code == 403

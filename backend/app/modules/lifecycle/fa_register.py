@@ -519,7 +519,10 @@ def _line_core(kind: str, rs: list[dict[str, Any]], items: list[dict[str, Any]])
 
 
 def reconcile_registers(
-    rows: list[dict[str, Any]], items: list[dict[str, Any]], rules_version: int = 2
+    rows: list[dict[str, Any]],
+    items: list[dict[str, Any]],
+    rules_version: int = 2,
+    excluded_codes: frozenset[str] | set[str] = frozenset(),
 ) -> dict[str, Any]:
     """Sổ KT ↔ SDP ↔ thực tế. ``rows`` carry ``kind`` (tscd|ccdc); returns lines, off_register and warnings.
 
@@ -527,7 +530,9 @@ def reconcile_registers(
     accepted for symmetry with the stocktake rules (condition does not change whether an asset exists).
     An item matched to the TSCĐ register is not offered to the CCDC one. ``off_register`` (items matched by no
     register, quantity only, never money) is judged only when BOTH registers are imported: with one, the item
-    may simply sit in the other, so ``off_register_complete`` is false and the list is empty."""
+    may simply sit in the other, so ``off_register_complete`` is false and the list is empty.
+    A register row matching no item whose serial (never its accounting code) is in ``excluded_codes`` (assets the stocktake left
+    out) is ``excluded``, not missing."""
     lines: list[dict[str, Any]] = []
     warnings: list[str] = []
     matched: set[int] = set()
@@ -537,7 +542,10 @@ def reconcile_registers(
         codes[kind] = {r["code_norm"] for r in kind_rows if r["code_norm"]}
         for m in match_register(kind_rows, [i for i in items if id(i) not in matched], kind):
             matched.update(id(i) for i in m["items"])
-            lines.append(_line(kind, m["rows"], m["items"]))
+            line = _line(kind, m["rows"], m["items"])
+            if not m["items"] and excluded_codes & {norm_code(r.get("serial")) for r in m["rows"]}:
+                line = {**line, "status": "excluded", "note": "Loại trừ khỏi kỳ kiểm kê"}
+            lines.append(line)
     both = sorted(codes["tscd"] & codes["ccdc"])
     if both:
         warnings.append(f"Mã có ở cả sổ TSCĐ và sổ CCDC (chỉ khớp ở sổ TSCĐ): {', '.join(both[:20])}")
@@ -564,6 +572,8 @@ def register_totals(recon: dict[str, Any]) -> dict[str, int]:
     every asset is counted."""
     out = {f"{k}_{s}": 0 for k in KINDS for s in ("matched", "missing", "partial")}
     for ln in recon["lines"]:
+        if ln["status"] == "excluded":  # left out of the stocktake: neither matched nor missing
+            continue
         s = {"match": "matched", "missing_all": "missing", "not_in_sdp": "missing"}.get(
             ln["status"], "partial"
         )

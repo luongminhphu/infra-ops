@@ -14,11 +14,11 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit.service import record
-from app.core.auth.deps import CurrentUser, require
+from app.core.auth.deps import CurrentUser, current_user, require
 from app.core.auth.models import User
 from app.core.db import get_session
 from app.core.documents.models import Document
-from app.core.errors import AppError, Conflict, NotFound
+from app.core.errors import AppError, Conflict, NotFound, PermissionDenied
 from app.core.settings.models import ModuleSetting
 from app.core.settings.service import save_settings
 from app.core.text import fold
@@ -35,6 +35,15 @@ view_perm = require("lifecycle.grant.view")
 manage_perm = require("lifecycle.grant.manage")
 classify_perm = require("lifecycle.grant.classify")
 reconcile_perm = require("lifecycle.grant.reconcile")
+
+
+async def ledger_perm(user: CurrentUser = Depends(current_user)) -> CurrentUser:
+    """The ledger lists employee rows: whoever classifies or reconciles (`require` demands all codes)."""
+    if not (user.has("lifecycle.grant.classify") or user.has("lifecycle.grant.reconcile")):
+        raise PermissionDenied("Bạn không có quyền thực hiện thao tác này.")
+    return user
+
+
 LIST_LIMIT = 2000
 EXPORT_LIMIT = 5000
 KIND = {"handover": "lifecycle.handover", "return": "lifecycle.return"}
@@ -286,7 +295,7 @@ async def list_movements(
     month: str | None = None,
     status: str = Query("all", pattern="^(all|unclassified|missing|unreconciled)$"),
     direction: str | None = Query(None, pattern="^(handover|return)$"),
-    user: CurrentUser = Depends(view_perm),
+    user: CurrentUser = Depends(ledger_perm),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     rows = await _month_rows(session, month, direction, LIST_LIMIT + 1)
@@ -572,7 +581,7 @@ async def unreconcile(
 @router.get("/movements/export")
 async def export_movements(
     month: str | None = None,
-    user: CurrentUser = Depends(view_perm),
+    user: CurrentUser = Depends(ledger_perm),
     session: AsyncSession = Depends(get_session),
 ) -> Response:
     rows = await _month_rows(session, month, None, EXPORT_LIMIT + 1)

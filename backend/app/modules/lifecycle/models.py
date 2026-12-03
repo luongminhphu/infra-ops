@@ -154,6 +154,11 @@ class Stocktake(UUIDPk, Base):
     fa_registers: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default="{}"
     )
+    # Phase 89: what the stocktake left out when it was opened: departments / sites, counts, and the codes
+    # (norm_code of serial / asset tag / accounting code) of the excluded assets. The book is closed: kept as is.
+    exclusions: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default="{}"
+    )
 
 
 class FaRegisterRow(Base):

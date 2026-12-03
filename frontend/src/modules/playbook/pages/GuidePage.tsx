@@ -77,7 +77,7 @@ export function GuidePage() {
           <Panel title={node?.title ?? "Chọn một bước"}>
             {node && <StepView tree={g.tree} node={node} facts={facts.data ?? []} onSelect={setSelected} />}
           </Panel>
-          {version === "published" && <RunPanel guideId={id} tree={g.tree} version="published" onPath={setPath} onSelect={setSelected} />}
+          {version === "published" && can("playbook.guides.run") && <RunPanel guideId={id} tree={g.tree} version="published" onPath={setPath} onSelect={setSelected} />}
         </div>
       </div>
     </>

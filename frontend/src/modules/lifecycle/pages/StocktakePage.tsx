@@ -17,6 +17,7 @@ import { HelpTip } from "@/core/ui/help-tip";
 import { StatusBadge, type Status } from "@/core/ui/status";
 import { Tabs } from "@/core/ui/tabs";
 import { AreasPanel } from "./StocktakeAreas";
+import { ExclusionsPanel } from "./StocktakeExclusions";
 import { StocktakeFinance } from "./StocktakeFinance";
 import { CONDITION, type Condition } from "./stocktakeShared";
 import { StocktakeWalk } from "./StocktakeWalk";
@@ -92,6 +93,8 @@ interface Head {
   closed_at: string | null;
   /** Not closed and no record yet: the server accepts DELETE. */
   deletable?: boolean;
+  /** Empty object for periods opened before Phase 89. */
+  exclusions?: { departments?: string[]; sites?: string[]; by_department?: number; by_site?: number; codes_count?: number };
 }
 
 const COUNT: Record<Count, { label: string; status: Status }> = {
@@ -186,6 +189,7 @@ export function StocktakesPage() {
         </ul>
       )}
       {can("lifecycle.stocktake.view_all") && <AreasPanel />}
+      {can("lifecycle.stocktake.view_all") && <ExclusionsPanel />}
       <CreateDialog open={open} onClose={() => setOpen(false)} lastSync={q.data?.last_sync ?? null} onCreated={(id) => navigate(`/lifecycle/stocktake/${id}`)} />
     </>
   );
@@ -321,6 +325,9 @@ export function StocktakePage() {
         </div>
       ) : (
       <>
+      {((s.exclusions?.departments?.length ?? 0) > 0 || (s.exclusions?.sites?.length ?? 0) > 0) && (
+        <p className="mb-2 text-sm text-muted">Đã loại trừ {(s.exclusions!.by_department ?? 0) + (s.exclusions!.by_site ?? 0)} tài sản (Phòng ban: {s.exclusions!.departments?.join(", ") || "—"}; Site: {s.exclusions!.sites?.join(", ") || "—"})</p>
+      )}
       <div className="mb-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
         <StatusBadge status={STATUS[s.status]} label={s.status_label} />
         <span className="tabular"><b className="font-semibold">{s.summary.found}</b> / {s.summary.book} tài sản trên sổ đã thấy</span>
