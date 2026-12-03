@@ -44,7 +44,7 @@ async def test_default_get_and_view_permission(admin, client) -> None:  # type: 
     p = j["policy"]
     assert [t["key"] for t in p["types"]] == [
         "a1_stock", "a2_purchase", "b1_adhoc_value", "b2_adhoc_standard",
-        "c3_reuse_laptop", "c1_exception_value", "c2_exception_standard",
+        "c1_exception_value", "c2_exception_standard", "c3_reuse_laptop",
     ]  # fmt: skip
     assert [c["key"] for c in p["contexts"]] == ["a", "b", "c"] and len(p["questions"]) == 5
     assert p["value_devices"] == ["PC", "Laptop"]

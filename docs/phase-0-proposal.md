@@ -2161,7 +2161,7 @@ Gán qua `GET/PUT /api/playbook/settings/job-guides` (audit qua `core.settings`)
   | B2 | Adhoc trong chuẩn | Nhóm thông thường | Line Manager hoặc Function Head → Head of IT |
   | C1 | Exception ngoài chuẩn | Thiết bị giá trị lớn | MD → Head of IT |
   | C2 | Exception ngoài chuẩn | Nhóm thông thường | Function Head → Head of IT |
-  | C3 | Tận dụng laptop cũ | User chưa đạt chuẩn laptop | Head of IT xác nhận (giả định đã được người dùng duyệt) |
+  | C3 | Tận dụng laptop cũ | User chưa đạt chuẩn laptop | Function Head → Head of IT (cập nhật 03/12/2026) |
 
   - **Tối đa 2 cấp duyệt** mỗi tình huống (chặn ở API và màn Sửa ma trận). FAD không phải cấp duyệt: "FAD rà soát ngân sách, xác nhận thanh toán" là một bước quy trình của A2, B và C.
   - A2 cụ thể: IT Helpdesk đăng ký PO, gom PO tổng trình Head of IT duyệt, FAD rà soát ngân sách / xác nhận thanh toán, nhận hàng NCC, nhập kho SDP, cấp phát, ký biên bản.

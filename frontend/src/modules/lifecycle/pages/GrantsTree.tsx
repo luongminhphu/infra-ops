@@ -38,7 +38,7 @@ export function GrantsTree({ policy, selected, onSelect, onOpenMatrix }: { polic
   return (
     <div className="space-y-3">
       <div
-        className="group/lanes grid grid-cols-1 items-stretch gap-4 lg:[grid-template-columns:var(--lanes)]"
+        className="group/lanes grid grid-cols-1 items-stretch gap-x-4 gap-y-3 lg:[grid-template-columns:var(--lanes)]"
         style={{ "--lanes": lanes.map((l) => `minmax(0,${l.ts.length}fr)`).join(" ") } as React.CSSProperties}
       >
         {lanes.map(({ c, ts, own, asked }, li) => {
@@ -86,10 +86,11 @@ export function GrantsTree({ policy, selected, onSelect, onOpenMatrix }: { polic
               key={c.key}
               role="group"
               aria-label={`Làn ${c.name}`}
+              style={{ "--rows": `${splits.length > 0 ? 2 : 1} / span ${4 + maxAsked}` } as React.CSSProperties}
               className={cn(
-                splits.length > 0 && "lg:row-start-2",
                 // A lane is a tinted swimlane; hovering / focusing one lifts it and dims the others (selected lane stays lit).
-                "flex min-w-0 flex-col gap-2 rounded-lg border-2 bg-surface-2 p-2.5 motion-safe:transition-[opacity,border-color,box-shadow] motion-safe:duration-200",
+                // At lg the lanes share one row grid (subgrid): head, list, each question, labels and cards line up and match heights.
+                "flex min-w-0 flex-col gap-2 rounded-lg border-2 bg-surface-2 p-2.5 lg:grid lg:grid-rows-subgrid lg:gap-y-2 lg:[grid-row:var(--rows)] motion-safe:transition-[opacity,border-color,box-shadow] motion-safe:duration-200",
                 "hover:shadow-md focus-within:shadow-md",
                 tone.lane,
                 ts.some((t) => t.key === selected)
@@ -97,7 +98,7 @@ export function GrantsTree({ policy, selected, onSelect, onOpenMatrix }: { polic
                   : "border-transparent lg:group-hover/lanes:[&:not(:hover):not(:focus-within)]:opacity-55",
               )}
             >
-              <div className={cn("flex min-h-16 items-center gap-2.5 rounded-md px-3 py-2", tone.bg)}>
+              <div className={cn("flex h-full items-center gap-2.5 rounded-md px-3 py-2", tone.bg)}>
                 <span aria-hidden="true" className={cn("flex size-7 shrink-0 items-center justify-center rounded-sm border bg-surface font-semibold", tone.fg, tone.ring)}>
                   {c.key.slice(0, 1).toUpperCase()}
                 </span>
@@ -117,9 +118,8 @@ export function GrantsTree({ policy, selected, onSelect, onOpenMatrix }: { polic
               {asked.map((k, i) => {
                 const q = text.get(k);
                 return (
-                  <div key={k} className="flex flex-col items-center gap-1.5">
-                    <span aria-hidden="true" className="h-3 w-0.5 bg-line-strong" />
-                    <div className="flex min-h-16 w-full max-w-sm flex-col items-center justify-center rounded-md border border-dashed border-line-strong bg-surface-2 px-3 py-2 text-center font-medium">
+                  <div key={k} className="flex">
+                    <div className="flex h-full w-full flex-col items-center justify-center rounded-md border border-dashed border-line-strong bg-surface px-3 py-2 text-center font-medium">
                       {q?.auto === "valuable_device" && <span className="block text-xs font-normal text-muted">Phân loại thiết bị</span>}
                       <span>
                         {asked.length > 1 && <span aria-hidden="true">{NUM[i]} </span>}
@@ -130,42 +130,47 @@ export function GrantsTree({ policy, selected, onSelect, onOpenMatrix }: { polic
                 );
               })}
               {Array.from({ length: maxAsked - asked.length }, (_, i) => (
-                <div key={`pad-${i}`} aria-hidden="true" className="hidden min-h-[4.875rem] lg:block" />
+                <div key={`pad-${i}`} aria-hidden="true" className="hidden lg:block" />
               ))}
               <div
-                className="mt-auto grid grid-cols-1 gap-2 pt-1 sm:[grid-template-columns:var(--leaves)]"
+                aria-hidden="true"
+                className="hidden items-end gap-2 sm:grid sm:[grid-template-columns:var(--leaves)]"
                 style={{ "--leaves": `repeat(${ts.length},minmax(0,1fr))` } as React.CSSProperties}
               >
                 {ts.map((t) => (
-                  <div key={t.key} className="flex flex-col gap-1">
-                    <span className="flex min-h-8 items-end justify-center text-center text-xs font-medium text-muted">
-                      <span aria-hidden="true">
-                        {own(t).length === 0
-                          ? " "
-                          : own(t).map((w) => (asked.length > 1 ? `${NUM[asked.indexOf(w.question)] ?? ""} ${yn(w.answer)}` : yn(w.answer))).join(" · ")}
+                  <span key={t.key} className="text-center text-xs font-medium text-muted">
+                    {own(t).length === 0
+                      ? " "
+                      : own(t).map((w) => (asked.length > 1 ? `${NUM[asked.indexOf(w.question)] ?? ""} ${yn(w.answer)}` : yn(w.answer))).join(" · ")}
+                  </span>
+                ))}
+              </div>
+              <div
+                className="grid grid-cols-1 gap-2 sm:[grid-template-columns:var(--leaves)]"
+                style={{ "--leaves": `repeat(${ts.length},minmax(0,1fr))` } as React.CSSProperties}
+              >
+                {ts.map((t) => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    aria-pressed={selected === t.key}
+                    onClick={() => onSelect(t.key)}
+                    className={cn(
+                      "flex h-full cursor-pointer flex-col items-start gap-1 rounded-md border-2 bg-surface p-2.5 text-left",
+                      selected === t.key ? tone.ring : "border-line hover:border-line-strong",
+                    )}
+                  >
+                    <span className={cn("rounded-full px-2 text-sm font-semibold", tone.fg, tone.bg)}>{t.code}</span>
+                    <strong className="font-semibold">{t.name}</strong>
+                    <span className="sr-only">{own(t).map((w) => `${yn(w.answer)}: ${text.get(w.question)?.text ?? w.question}`).join(" · ")}</span>
+                    {shadow.has(t.key) && (
+                      <span className="flex items-center gap-1 text-xs text-waiting">
+                        <TriangleAlert className="size-3.5 shrink-0" aria-hidden="true" />
+                        Bị {shadow.get(t.key)} che
                       </span>
-                      <span className="sr-only">{own(t).map((w) => `${yn(w.answer)}: ${text.get(w.question)?.text ?? w.question}`).join(" · ")}</span>
-                    </span>
-                    <button
-                      type="button"
-                      aria-pressed={selected === t.key}
-                      onClick={() => onSelect(t.key)}
-                      className={cn(
-                        "flex h-full cursor-pointer flex-col items-start gap-1 rounded-md border-2 bg-surface p-2.5 text-left",
-                        selected === t.key ? tone.ring : "border-line hover:border-line-strong",
-                      )}
-                    >
-                      <span className={cn("rounded-full px-2 text-sm font-semibold", tone.fg, tone.bg)}>{t.code}</span>
-                      <strong className="font-semibold">{t.name}</strong>
-                      {shadow.has(t.key) && (
-                        <span className="flex items-center gap-1 text-xs text-waiting">
-                          <TriangleAlert className="size-3.5 shrink-0" aria-hidden="true" />
-                          Bị {shadow.get(t.key)} che
-                        </span>
-                      )}
-                      <span className="text-xs text-muted">{t.approvals.length > 0 ? `${t.approvals.length} cấp duyệt` : "Không cần duyệt mua sắm"}</span>
-                    </button>
-                  </div>
+                    )}
+                    <span className="mt-auto text-xs text-muted">{t.approvals.length > 0 ? `${t.approvals.length} cấp duyệt` : "Không cần duyệt mua sắm"}</span>
+                  </button>
                 ))}
               </div>
             </div>,

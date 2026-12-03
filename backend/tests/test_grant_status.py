@@ -64,3 +64,10 @@ def test_at_most_two_approval_levels() -> None:
     data["types"][0]["approvals"] = [{"key": f"a{i}", "label": f"Cấp {i}"} for i in range(3)]
     with pytest.raises(ValueError):
         GrantPolicy.model_validate(data)
+
+
+def test_c3_reuse_laptop_needs_function_head_then_head_of_it() -> None:
+    from app.modules.lifecycle.grants import default_policy
+
+    c3 = next(t for t in default_policy().types if t.key == "c3_reuse_laptop")
+    assert [a.key for a in c3.approvals] == ["function_head", "head_of_it"]
