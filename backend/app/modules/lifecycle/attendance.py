@@ -5,15 +5,18 @@ from __future__ import annotations
 
 import io
 from collections.abc import Callable
+from copy import copy
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from openpyxl import Workbook
+from openpyxl.cell.cell import Cell
 from openpyxl.drawing.image import Image as XlImage
 from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, OneCellAnchor
 from openpyxl.drawing.xdr import XDRPositiveSize2D
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.styles.cell_style import StyleArray
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.units import pixels_to_EMU
 from openpyxl.worksheet.page import PageMargins
@@ -287,6 +290,7 @@ def _sheet(
     widths: list[int],
     band_key: Callable[[list[Any]], Any],
     center: set[int],
+    cell_style: Callable[[int, Any], tuple[Font, str | None]] | None = None,
 ) -> None:
     """Title block, PRIMARY header, banded body (band flips when ``band_key`` changes), filter, freeze, print."""
     n = len(headers)
@@ -300,6 +304,21 @@ def _sheet(
         c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         c.border = _BOX
     ws.row_dimensions[HEAD_ROW].height = 30
+    # Assigning a style object makes openpyxl hash it into the workbook registry on every cell (~85% of the time of a
+    # 500×62 report): resolve each combination once on a detached cell, then copy its style ids into the cells.
+    cache: dict[tuple[Any, ...], StyleArray] = {}
+
+    def style(font: Font, i: int, band: bool, fmt: str) -> StyleArray:
+        key = (id(font), i in center, band, fmt)
+        if key not in cache:
+            proto = Cell(ws)
+            proto.font, proto.border, proto.number_format = font, _BOX, fmt
+            proto.alignment = _A_CENTER if i in center else _A_LEFT
+            if band:
+                proto.fill = _FILL_BAND
+            cache[key] = proto._style
+        return cache[key]
+
     band, prev = False, None
     for r, values in enumerate(rows, start=HEAD_ROW + 1):
         key = band_key(values)
@@ -307,19 +326,30 @@ def _sheet(
             band = not band
         prev = key
         for i, v in enumerate(values, start=1):
-            c = ws.cell(r, i, v)
-            c.font = _F_BODY
-            c.border = _BOX
-            c.alignment = _A_CENTER if i in center else _A_LEFT
-            if band:
-                c.fill = _FILL_BAND
-            if isinstance(v, datetime):
-                c.number_format = "dd/mm/yyyy hh:mm:ss"
-            elif isinstance(v, date):
-                c.number_format = "dd/mm/yyyy"
+            font, fmt = cell_style(i, v) if cell_style else (_F_BODY, None)
+            if fmt is None:
+                fmt = (
+                    "dd/mm/yyyy hh:mm:ss"
+                    if isinstance(v, datetime)
+                    else "dd/mm/yyyy"
+                    if isinstance(v, date)
+                    else "General"
+                )
+            ws.cell(r, i, v)._style = copy(style(font, i, band, fmt))
     ws.freeze_panes = f"C{HEAD_ROW + 1}"
     ws.auto_filter.ref = f"A{HEAD_ROW}:{get_column_letter(n)}{HEAD_ROW + len(rows)}"
     _print_setup(ws, HEAD_ROW)
+
+
+def _daily_style(i: int, v: Any) -> tuple[Font, str | None]:
+    """Daily sheet: hours as 0.00, weekend days muted, the "no scan" note in the warning colour."""
+    if i == 7:
+        return _F_BODY, "0.00"
+    if i == 4 and v in ("Thứ 7", "Chủ nhật"):
+        return _F_MUTED, None
+    if i == 9 and v:
+        return _F_WARN, None
+    return _F_BODY, None
 
 
 def to_xlsx(report: Report, logo: bytes | None = None, group: str | None = None) -> bytes:
@@ -344,13 +374,8 @@ def to_xlsx(report: Report, logo: bytes | None = None, group: str | None = None)
         [10, 34, 12, 10, 9, 9, 9, 11, 32],
         lambda v: v[0],
         {1, 3, 4, 5, 6, 7, 8},
+        _daily_style,
     )
-    for r in range(HEAD_ROW + 1, HEAD_ROW + 1 + len(rows)):
-        ws.cell(r, 7).number_format = "0.00"
-        if ws.cell(r, 4).value in ("Thứ 7", "Chủ nhật"):
-            ws.cell(r, 4).font = _F_MUTED
-        if ws.cell(r, 9).value:
-            ws.cell(r, 9).font = _F_WARN
     log = wb.create_sheet("Log chi tiết")
     scans = sorted(report.scans, key=lambda s: (s.employee_id, s.at))
     n = [0]
