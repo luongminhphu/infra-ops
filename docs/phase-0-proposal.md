@@ -2299,3 +2299,5 @@ Người dùng muốn file chấm công "chuyên nghiệp và đẹp hơn", dùn
 - Chỉ file chấm công đổi; `core.xlsx.header` của các file xuất khác giữ nguyên.
 - Không đổi dữ liệu hay cột. Họ tên đi qua `safe()`.
 - Kiểm tra: xuất file mẫu, chuyển LibreOffice → PDF → ảnh, xem bản có logo và không logo. Chưa mở thử bằng Microsoft Excel.
+- Tốc độ (500 nhân viên × 62 ngày): khoảng 49 giây sau lần định dạng đầu, khoảng 28 giây sau khi dùng chung kiểu định dạng, còn khoảng 9,5 giây khi mỗi tổ hợp kiểu
+  chỉ đăng ký một lần (`StyleArray` chép vào từng ô; file ra giống hệt). Bản trước Phase 92 mất khoảng 7 giây. `to_xlsx` chạy trong `asyncio.to_thread`.
