@@ -109,7 +109,7 @@ async def test_export_reads_biostar_and_is_audited(admin, client, configured, re
     assert query["conditions"][1]["values"] == ["1003551"]  # only matched users, by their BioStar ID
     assert query["conditions"][0]["values"] == ["2026-11-01T17:00:00.000Z", "2026-11-03T17:00:00.000Z"]
     wb = load_workbook(io.BytesIO(resp.content))
-    daily = list(wb["Tổng hợp theo ngày"].iter_rows(min_row=2, values_only=True))
+    daily = list(wb["Tổng hợp theo ngày"].iter_rows(min_row=6, values_only=True))
     assert [(r[0], r[1], r[4]) for r in daily] == [
         ("003551", "Nguyễn Văn An", "08:00"),
         ("003551", "Nguyễn Văn An", None),

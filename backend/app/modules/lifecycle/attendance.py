@@ -4,15 +4,24 @@ period; IT reads every BioStar system and hands back an Excel file (daily first/
 from __future__ import annotations
 
 import io
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from openpyxl import Workbook
+from openpyxl.drawing.image import Image as XlImage
+from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, OneCellAnchor
+from openpyxl.drawing.xdr import XDRPositiveSize2D
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+from openpyxl.utils.units import pixels_to_EMU
+from openpyxl.worksheet.page import PageMargins
+from openpyxl.worksheet.properties import PageSetupProperties
 from openpyxl.worksheet.worksheet import Worksheet
+from PIL import Image as PILImage
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.branding.service import xlsx_logo
 from app.core.connections.service import open_connection
 from app.core.connectors.base import Purpose
 from app.core.connectors.biostar import BioStarClient
@@ -20,7 +29,7 @@ from app.core.errors import AppError
 from app.core.logging import get_logger
 from app.core.text import fold
 from app.core.timeutil import TZ
-from app.core.xlsx import header, safe
+from app.core.xlsx import safe
 from app.modules.lifecycle.attendance_input import extract, rows_from_text
 from app.modules.lifecycle.normalize import id_key
 from app.modules.lifecycle.parsing import name_key
@@ -191,7 +200,7 @@ def daily_rows(report: Report) -> list[list[Any]]:
             rows.append(
                 [
                     emp,
-                    report.names.get(emp, ""),
+                    safe(report.names.get(emp, "")),
                     day,
                     WEEKDAY[day.weekday()],
                     first.strftime("%H:%M") if first else "",
@@ -205,55 +214,173 @@ def daily_rows(report: Report) -> list[list[Any]]:
     return rows
 
 
-def _sheet(ws: Worksheet, headers: list[str], rows: list[list[Any]], widths: list[int]) -> None:
-    header(ws, headers, widths)
-    for r in rows:
-        ws.append(r)
-    for row in ws.iter_rows(min_row=2):
-        for cell in row:
-            if isinstance(cell.value, datetime):
-                cell.number_format = "dd/mm/yyyy hh:mm:ss"
-            elif isinstance(cell.value, date):
-                cell.number_format = "dd/mm/yyyy"
-    ws.freeze_panes = "C2"
-    ws.auto_filter.ref = ws.dimensions
+PRIMARY, LINE, BAND, INK, MUTED, WARN = "074B9B", "E4E8EE", "F4F6F9", "111827", "5B6472", "B93A0B"
+_EDGE = Side(style="thin", color=LINE)
+_BOX = Border(left=_EDGE, right=_EDGE, top=_EDGE, bottom=_EDGE)
+HEAD_ROW = 5  # rows 1-4 hold the title block
 
 
-def to_xlsx(report: Report, logo: bytes | None = None) -> bytes:
+def _logo_right(ws: Worksheet, logo: bytes, ncols: int) -> None:
+    """Logo (40px high) at the top right, its right edge on the table's right edge (column widths must be set)."""
+    with PILImage.open(io.BytesIO(logo)) as img:
+        w, h = img.size
+    pic = XlImage(io.BytesIO(logo))
+    pic.height, pic.width = 40, max(1, round(w * 40 / h))
+    # Excel column width -> pixels for Calibri 11 (7px per character + 5px padding).
+    px = [
+        round((ws.column_dimensions[get_column_letter(i)].width or 8.43) * 7 + 5) for i in range(1, ncols + 1)
+    ]
+    left, col = max(0, sum(px) - pic.width), 0
+    while col < ncols - 1 and left >= px[col]:
+        left -= px[col]
+        col += 1
+    size = XDRPositiveSize2D(pixels_to_EMU(pic.width), pixels_to_EMU(pic.height))
+    pic.anchor = OneCellAnchor(_from=AnchorMarker(col=col, colOff=pixels_to_EMU(left), row=0), ext=size)
+    ws.add_image(pic)
+
+
+def _title_block(ws: Worksheet, title: str, lines: list[str], ncols: int, logo: bytes | None) -> None:
+    """Rows 1-4: title + info lines at A1, logo at the top right, PRIMARY rule. Set column widths first."""
+    if logo:
+        _logo_right(ws, logo, ncols)
+    styles = [(16, True, False, PRIMARY), (11, False, False, INK), (9, False, True, MUTED)]
+    for i, (text, (size, bold, italic, color)) in enumerate(
+        zip([title, *lines], styles, strict=False), start=1
+    ):
+        c = ws.cell(i, 1, text)
+        c.font = Font(name="Calibri", size=size, bold=bold, italic=italic, color=color)
+        c.alignment = Alignment(vertical="center")
+    for i, h in enumerate([30, 20, 16, 8], start=1):
+        ws.row_dimensions[i].height = h
+    for i in range(1, ncols + 1):
+        ws.cell(4, i).border = Border(bottom=Side(style="medium", color=PRIMARY))
+
+
+def _print_setup(ws: Worksheet, header_row: int | None) -> None:
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
+    ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+    ws.page_margins = PageMargins(left=0.4, right=0.4, top=0.5, bottom=0.75, footer=0.3)
+    ws.oddFooter.center.text = "Trang &P / &N"
+    if header_row:
+        ws.print_title_rows = f"{header_row}:{header_row}"
+
+
+def _sheet(
+    ws: Worksheet,
+    title: str,
+    lines: list[str],
+    logo: bytes | None,
+    headers: list[str],
+    rows: list[list[Any]],
+    widths: list[int],
+    band_key: Callable[[list[Any]], Any],
+    center: set[int],
+) -> None:
+    """Title block, PRIMARY header, banded body (band flips when ``band_key`` changes), filter, freeze, print."""
+    n = len(headers)
+    for i, w in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+    _title_block(ws, title, lines, n, logo)
+    for i, h in enumerate(headers, start=1):
+        c = ws.cell(HEAD_ROW, i, h)
+        c.font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor=PRIMARY)
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        c.border = _BOX
+    ws.row_dimensions[HEAD_ROW].height = 30
+    band, prev = False, None
+    for r, values in enumerate(rows, start=HEAD_ROW + 1):
+        key = band_key(values)
+        if r > HEAD_ROW + 1 and key != prev:
+            band = not band
+        prev = key
+        for i, v in enumerate(values, start=1):
+            c = ws.cell(r, i, v)
+            c.font = Font(name="Calibri", size=11, color=INK)
+            c.border = _BOX
+            c.alignment = Alignment(horizontal="center" if i in center else None, vertical="center")
+            if band:
+                c.fill = PatternFill("solid", fgColor=BAND)
+            if isinstance(v, datetime):
+                c.number_format = "dd/mm/yyyy hh:mm:ss"
+            elif isinstance(v, date):
+                c.number_format = "dd/mm/yyyy"
+    ws.freeze_panes = f"C{HEAD_ROW + 1}"
+    ws.auto_filter.ref = f"A{HEAD_ROW}:{get_column_letter(n)}{HEAD_ROW + len(rows)}"
+    _print_setup(ws, HEAD_ROW)
+
+
+def to_xlsx(report: Report, logo: bytes | None = None, group: str | None = None) -> bytes:
     wb = Workbook()
     ws = wb.active
     assert ws is not None
     ws.title = "Tổng hợp theo ngày"
+    ws.sheet_properties.tabColor = PRIMARY
+    span = f"{report.date_from:%d/%m/%Y} – {report.date_to:%d/%m/%Y}"
+    lines = [
+        f"Kỳ {span}" + (f" · Nhóm: {group}" if group else "") + f" · {len(report.employee_ids)} nhân viên",
+        f"Nguồn: BioStar · Xuất lúc {datetime.now(TZ):%d/%m/%Y %H:%M} (giờ Việt Nam)",
+    ]
+    rows = daily_rows(report)
     _sheet(
         ws,
+        "BÁO CÁO CHẤM CÔNG",
+        lines,
+        logo,
         ["Mã NV", "Họ tên", "Ngày", "Thứ", "Giờ vào", "Giờ ra", "Số giờ", "Số lần quẹt", "Ghi chú"],
-        daily_rows(report),
-        [10, 28, 12, 10, 9, 9, 9, 11, 32],
+        rows,
+        [10, 34, 12, 10, 9, 9, 9, 11, 32],
+        lambda v: v[0],
+        {1, 3, 4, 5, 6, 7, 8},
     )
-    xlsx_logo(ws, logo)
+    for r in range(HEAD_ROW + 1, HEAD_ROW + 1 + len(rows)):
+        ws.cell(r, 7).number_format = "0.00"
+        if ws.cell(r, 4).value in ("Thứ 7", "Chủ nhật"):
+            ws.cell(r, 4).font = Font(name="Calibri", size=11, color=MUTED)
+        if ws.cell(r, 9).value:
+            ws.cell(r, 9).font = Font(name="Calibri", size=11, italic=True, color=WARN)
     log = wb.create_sheet("Log chi tiết")
+    scans = sorted(report.scans, key=lambda s: (s.employee_id, s.at))
+    n = [0]
+
+    def zebra(_: list[Any]) -> int:
+        n[0] += 1
+        return n[0]
+
     _sheet(
         log,
+        "LOG QUẸT THẺ CHI TIẾT",
+        lines,
+        logo,
         ["Mã NV", "Họ tên", "Thời gian", "Thiết bị", "Hệ thống BioStar"],
-        [
-            [s.employee_id, safe(s.name), s.at.replace(tzinfo=None), safe(s.device), s.source]
-            for s in sorted(report.scans, key=lambda s: (s.employee_id, s.at))
-        ],
-        [10, 28, 20, 30, 20],
+        [[s.employee_id, safe(s.name), s.at.replace(tzinfo=None), safe(s.device), s.source] for s in scans],
+        [10, 34, 20, 30, 20],
+        zebra,
+        {1, 3},
     )
     notes = wb.create_sheet("Ghi chú")
     notes.column_dimensions["A"].width = 110
-    for line in [
-        f"Khoảng thời gian: {report.date_from:%d/%m/%Y} – {report.date_to:%d/%m/%Y} (giờ Việt Nam).",
-        f"Số nhân viên yêu cầu: {len(report.employee_ids)}; tìm thấy trên BioStar: "
-        f"{len(report.employee_ids) - len(report.not_found) - len(report.unresolved)}.",
-        "Giờ vào / Giờ ra = lần quẹt thành công đầu tiên / cuối cùng trong ngày (chưa tính ca qua đêm).",
-        *(f"Không tìm thấy trên BioStar: {e}" for e in report.not_found),
-        *(f"Trùng 5 số cuối, không tính lượt quẹt: {c}" for c in report.collisions),
-        *report.notes,
-        *(f"Không đọc được: {e}" for e in report.errors),
-    ]:
-        notes.append([line])
+    _title_block(notes, "GHI CHÚ", lines, 1, logo)
+    for i, line in enumerate(
+        [
+            f"Khoảng thời gian: {report.date_from:%d/%m/%Y} – {report.date_to:%d/%m/%Y} (giờ Việt Nam).",
+            f"Số nhân viên yêu cầu: {len(report.employee_ids)}; tìm thấy trên BioStar: "
+            f"{len(report.employee_ids) - len(report.not_found) - len(report.unresolved)}.",
+            "Giờ vào / Giờ ra = lần quẹt thành công đầu tiên / cuối cùng trong ngày (chưa tính ca qua đêm).",
+            *(f"Không tìm thấy trên BioStar: {e}" for e in report.not_found),
+            *(f"Trùng 5 số cuối, không tính lượt quẹt: {c}" for c in report.collisions),
+            *report.notes,
+            *(f"Không đọc được: {e}" for e in report.errors),
+        ],
+        start=HEAD_ROW,
+    ):
+        c = notes.cell(i, 1, line)
+        c.font = Font(name="Calibri", size=11, color=INK)
+        c.alignment = Alignment(wrap_text=True, vertical="top")
+        c.border = _BOX
+    _print_setup(notes, None)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

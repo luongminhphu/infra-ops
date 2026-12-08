@@ -366,7 +366,7 @@ async def export_group_attendance(
     await session.commit()
     name = attendance_drafts.file_name(group.name, date_to)
     return Response(
-        to_xlsx(report, await logo_bytes(session)),
+        to_xlsx(report, await logo_bytes(session), group.name),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={
             "Content-Disposition": f'attachment; filename="{name}"',

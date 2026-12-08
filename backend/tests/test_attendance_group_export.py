@@ -43,7 +43,7 @@ def test_last_five_digits_collisions_are_not_merged() -> None:
     assert r.unresolved == {"100008", "00008", "003551"} and len(r.collisions) == 2
     out = io.BytesIO(to_xlsx(r))
     notes = [row[0] for row in load_workbook(out)["Ghi chú"].iter_rows(values_only=True)]
-    assert any("Trùng 5 số cuối" in n and "200008" in n for n in notes)
+    assert any("Trùng 5 số cuối" in (n or "") and "200008" in n for n in notes)
     # one requested ID, one BioStar user: fine
     assert match_users(["003551"], [{"user_id": "1003551"}]) == {"1003551": "003551"}
 
@@ -84,7 +84,7 @@ async def test_export_collision_and_truncation(admin, configured, respx_mock, mo
     assert resp.status_code == 200, resp.text
     assert resp.headers["x-not-found"] == "0"  # clashed IDs are unresolved, not "missing"
     wb = load_workbook(io.BytesIO(resp.content))
-    assert [r[0] for r in wb["Tổng hợp theo ngày"].iter_rows(min_row=2, values_only=True)] == ["003551"]
+    assert [r[0] for r in wb["Tổng hợp theo ngày"].iter_rows(min_row=6, values_only=True)] == ["003551"]
     assert sum("Trùng 5 số cuối" in (r[0] or "") for r in wb["Ghi chú"].iter_rows(values_only=True)) == 1
 
     monkeypatch.setattr(attendance, "SEARCH_MAX_ROWS", 1)  # one event == "cut"
@@ -144,9 +144,9 @@ async def test_group_export(admin, client, configured, respx_mock, clean_runs) -
     assert resp.status_code == 200, resp.text
     assert 'filename="ChamCong_ke-toan-dong_2026-11.xlsx"' in resp.headers["content-disposition"]
     wb = load_workbook(io.BytesIO(resp.content))
-    daily = list(wb["Tổng hợp theo ngày"].iter_rows(min_row=2, values_only=True))
+    daily = list(wb["Tổng hợp theo ngày"].iter_rows(min_row=6, values_only=True))
     assert {r[0] for r in daily} == {"1003551", "004000"} and len(daily) == 2 * 31  # 26/10..25/11
-    notes = [r[0] for r in wb["Ghi chú"].iter_rows(values_only=True)]
+    notes = [r[0] or "" for r in wb["Ghi chú"].iter_rows(values_only=True)]
     assert any("26/10/2026 – 25/11/2026" in n for n in notes)
     assert any("Thành viên theo nhóm BioStar (Kế toán) tại 01/01/2100 10:30" in n for n in notes)
     assert any("Không còn hoạt động" in n and "004000" in n for n in notes)

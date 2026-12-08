@@ -73,7 +73,7 @@ async def test_compose_edit_cancel_files(admin, client, configured, respx_mock, 
 
     f = await admin.get(f"{D}/{a['id']}/file")
     assert f.status_code == 200 and f.headers["x-data-at"].startswith("2100-01-01")
-    assert load_workbook(io.BytesIO(f.content))["Tổng hợp theo ngày"].max_row == 32
+    assert load_workbook(io.BytesIO(f.content))["Tổng hợp theo ngày"].max_row == 36
 
     z = await admin.get(f"{D}/files.zip?period=11/2026")
     assert z.status_code == 200

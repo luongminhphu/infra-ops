@@ -2281,3 +2281,21 @@ Người dùng muốn tận dụng tính năng đã có, nên **không thêm c�
 - Họ tên trong file: giữ nguyên tên trên BioStar; tên ở BioStar chính được ưu tiên (người dùng chọn 08/12). Muốn đúng chuẩn HR thì sửa tên trên BioStar.
 - Tên nhóm so bằng `fold` (bỏ dấu); đối soát vẫn dùng `lower()`. Chưa làm: hiện số người bị loại theo từng nhóm chấm công.
 - Chưa làm: ánh xạ thủ công Mã NV → tài khoản BioStar, gộp tài khoản theo tên. Chỉ test với BioStar giả lập.
+
+## 92. File Excel chấm công theo nhận diện HSC (08/12/2026)
+Người dùng muốn file chấm công "chuyên nghiệp và đẹp hơn", dùng logo và màu logo HSC. Màu xanh logo `#074B9B` chính là token `primary`.
+- **Khối tiêu đề:** mỗi sheet có khối tiêu đề ở dòng 1–4:
+  - tên báo cáo;
+  - kỳ, nhóm chấm công (khi xuất theo nhóm hoặc bản nháp) và số nhân viên;
+  - nguồn và giờ xuất;
+  - logo lấy từ trang Thương hiệu, căn theo mép phải bảng;
+  - một đường kẻ xanh bên dưới.
+- **Dòng tiêu đề bảng:** ở dòng 5, nền xanh logo, chữ trắng.
+- **Thân bảng:**
+  - Mỗi nhân viên một dải màu nền riêng.
+  - Thứ 7 và Chủ nhật in chữ nhạt.
+  - "Không có dữ liệu quét chấm công" (đổi từ "Không có dữ liệu quẹt") hiện màu cảnh báo.
+- **In:** A4 ngang, vừa một trang chiều ngang, lặp dòng tiêu đề bảng, chân trang "Trang x / y".
+- Chỉ file chấm công đổi; `core.xlsx.header` của các file xuất khác giữ nguyên.
+- Không đổi dữ liệu hay cột. Họ tên đi qua `safe()`.
+- Kiểm tra: xuất file mẫu, chuyển LibreOffice → PDF → ảnh, xem bản có logo và không logo. Chưa mở thử bằng Microsoft Excel.

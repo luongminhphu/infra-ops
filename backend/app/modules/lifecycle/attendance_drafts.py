@@ -117,7 +117,11 @@ async def _compose_one(
     except TemplateError as exc:
         raise AppError(f"Mẫu email không dùng được: {exc}", code="bad_mail_template") from exc
     stored = await save_file(
-        session, to_xlsx(report, await logo_bytes(session)), file_name(group.name, date_to), XLSX, actor.upn
+        session,
+        to_xlsx(report, await logo_bytes(session), group.name),
+        file_name(group.name, date_to),
+        XLSX,
+        actor.upn,
     )
     draft.file_id, draft.filename = stored.id, file_name(group.name, date_to)
     draft.subject, draft.body = subject, body
