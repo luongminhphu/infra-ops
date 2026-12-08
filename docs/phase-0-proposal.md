@@ -2265,3 +2265,19 @@ Critique `impeccable` 26/40 (P1×3); người dùng chọn ưu tiên bố cục 
   xong quay về Đối soát). Dùng `PUT /movements/{id}/type` sẵn có – không đổi API/quyền.
 - Kiểm trình duyệt 1366 / 390 × sáng / tối: axe 0, không cuộn ngang. Hoãn: dòng không nằm trong cache thì "Gán" không hỏi lại
   (không có endpoint đọc một dòng); bảng → thẻ ở màn hẹp chưa thử với trình đọc màn hình thật.
+
+## 91. Chấm công bỏ qua nhóm BioStar loại trừ (08/12/2026)
+Nhân viên vendor có tài khoản như 1090001150 trùng 5 số cuối với nhân viên 101150 (Mã NV 001150), nên báo cáo báo "trùng, không gộp" và 001150 mất lượt quẹt.
+Người dùng muốn tận dụng tính năng đã có, nên **không thêm cấu hình mới**: dùng lại "Nhóm loại trừ khỏi đối soát" (`biostar_excluded_groups`).
+- Tài khoản BioStar thuộc nhóm loại trừ (tên nhóm lá, so bằng `fold`) bị bỏ ra trước khi khớp 5 số cuối. Áp dụng ở 3 chỗ:
+  - xuất báo cáo (đọc trực tiếp BioStar);
+  - xem trước Mã NV (snapshot);
+  - thành viên nhóm chấm công.
+- Sheet Ghi chú có thêm một dòng cho mỗi hệ thống, liệt kê các tài khoản bị bỏ qua mà trùng 5 số cuối với Mã NV được yêu cầu.
+- Hệ quả đã chấp nhận: người nằm trong nhóm "nghỉ việc" của danh sách này cũng không có trong báo cáo chấm công.
+- Tài khoản bị loại trùng **đúng** Mã NV thì Mã NV đó không được khớp sang tài khoản khác cùng 5 số cuối. Ngược lại, Mã NV vẫn khớp
+  sang tài khoản còn lại (chính là ca vendor). Khi đó Ghi chú nêu "đang tính theo tài khoản …" để IT kiểm tra lại, vì một người đã nghỉ
+  mà tài khoản không trùng đúng Mã NV (vd. 101150) trông giống hệt một vendor.
+- Họ tên trong file: giữ nguyên tên trên BioStar; tên ở BioStar chính được ưu tiên (người dùng chọn 08/12). Muốn đúng chuẩn HR thì sửa tên trên BioStar.
+- Tên nhóm so bằng `fold` (bỏ dấu); đối soát vẫn dùng `lower()`. Chưa làm: hiện số người bị loại theo từng nhóm chấm công.
+- Chưa làm: ánh xạ thủ công Mã NV → tài khoản BioStar, gộp tài khoản theo tên. Chỉ test với BioStar giả lập.

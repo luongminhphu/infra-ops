@@ -18,13 +18,14 @@ from app.core.connectors.base import Purpose
 from app.core.connectors.biostar import BioStarClient
 from app.core.errors import AppError
 from app.core.logging import get_logger
+from app.core.text import fold
 from app.core.timeutil import TZ
 from app.core.xlsx import header, safe
 from app.modules.lifecycle.attendance_input import extract, rows_from_text
 from app.modules.lifecycle.normalize import id_key
 from app.modules.lifecycle.parsing import name_key
+from app.modules.lifecycle.settings import LifecycleSettings, main_biostar
 from app.modules.lifecycle.settings import load as load_settings
-from app.modules.lifecycle.settings import main_biostar
 
 log = get_logger(__name__)
 # Default `max_rows` of BioStarClient.search_events: reaching it means the log was cut short.
@@ -112,6 +113,51 @@ def match_users(
             continue
         out[uids[0]] = emps[0]
     return out
+
+
+def excluded_groups(settings: LifecycleSettings) -> set[str]:
+    """Folded names of the BioStar groups kept out of reconciliation (and so out of attendance)."""
+    return {fold(g) for g in settings.biostar_excluded_groups if g.strip()}
+
+
+def is_excluded(user: dict[str, Any], excluded: set[str]) -> bool:
+    """``user`` is a snapshot row (has ``group``) or a raw ``list_users`` row. Never raises."""
+    if not excluded:
+        return False
+    if "group" in user:
+        group = user["group"]
+    else:
+        group = next(
+            (
+                v["name"]
+                for k in ("user_group_id", "user_group")
+                if isinstance(v := user.get(k), dict) and v.get("name")
+            ),
+            "",
+        )
+    return fold(str(group or "")) in excluded
+
+
+def split_excluded(
+    ids: list[str], users: list[dict[str, Any]], excluded: set[str]
+) -> tuple[list[dict[str, Any]], set[str], dict[str, list[str]]]:
+    """(users kept, requested IDs equal to an excluded account's user_id, requested ID -> excluded uids sharing its key)."""
+    keys: dict[str, list[str]] = {}
+    for e in dict.fromkeys(ids):
+        keys.setdefault(id_key(e), []).append(e)
+    kept: list[dict[str, Any]] = []
+    blocked: set[str] = set()
+    hits: dict[str, list[str]] = {}
+    for u in users:
+        if not (u.get("user_id") and is_excluded(u, excluded)):
+            kept.append(u)
+            continue
+        uid = str(u["user_id"])
+        for emp in keys.get(id_key(uid), []):
+            hits.setdefault(emp, []).append(uid)
+            if emp == uid:
+                blocked.add(emp)
+    return kept, blocked, hits
 
 
 def add_events(report: Report, events: list[dict[str, Any]], by_user: dict[str, str], source: str) -> None:
@@ -233,6 +279,7 @@ async def build_report(
     ``errors``; all failing raises. ``users_cache`` (key per system) lets a run of many groups list each
     system's users once."""
     settings = await load_settings(session)
+    excluded = excluded_groups(settings)
     report = Report(ids, date_from, date_to)
     start, end = period(date_from, date_to)
     found: set[str] = set()
@@ -250,7 +297,22 @@ async def build_report(
                     users = await client.list_users()
                     if users_cache is not None:
                         users_cache[key] = users
-                by_user = match_users(ids, users, report, profile.name)
+                users, blocked, hits = split_excluded(ids, users, excluded)
+                by_user = match_users([e for e in ids if e not in blocked], users, report, profile.name)
+                counted = {emp: uid for uid, emp in by_user.items()}
+                for emp, uids in hits.items():
+                    # A vendor account and a left-company account look alike: say which account is counted.
+                    tail = (
+                        " (không khớp sang tài khoản khác)."
+                        if emp in blocked
+                        else f"; đang tính theo tài khoản {counted[emp]} – kiểm tra lại nếu đây không phải người này."
+                        if emp in counted
+                        else "."
+                    )
+                    report.notes.append(
+                        f"{profile.name}: Mã NV {emp} – bỏ qua tài khoản BioStar {', '.join(uids[:5])}"
+                        f"{'…' if len(uids) > 5 else ''} thuộc nhóm loại trừ khỏi đối soát{tail}"
+                    )
                 names = {str(u.get("user_id")): u.get("name") or "" for u in users}
                 for uid, emp in list(by_user.items()):
                     seen = report.names.get(emp)

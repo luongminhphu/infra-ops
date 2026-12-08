@@ -34,10 +34,12 @@ from app.modules.lifecycle.attendance import (
     MAX_EMPLOYEES,
     Report,
     build_report,
+    excluded_groups,
     match_users,
     parse_ids,
     period_for_label,
     period_label,
+    split_excluded,
     to_xlsx,
 )
 from app.modules.lifecycle.attendance_input import MAX_FILE_BYTES, extract, rows_from_file, rows_from_text
@@ -140,9 +142,12 @@ async def preview_employees(
     for s_ in snaps:
         if s_.system == "sdp_user" and s_.data.get("employee_id"):
             sdp_by_key.setdefault(id_key(s_.data["employee_id"]), []).append(s_.data.get("name") or "")
-    bs_users = [s_.data for s_ in snaps if s_.system == "biostar_user"]
+    excluded = excluded_groups(await load_settings(session))
+    bs_users, blocked, _ = split_excluded(
+        ids, [s_.data for s_ in snaps if s_.system == "biostar_user"], excluded
+    )
     clash = Report(ids, today_vn(), today_vn())
-    by_user = match_users(ids, bs_users, clash)  # one pass over all users
+    by_user = match_users([e for e in ids if e not in blocked], bs_users, clash)  # one pass over all users
     users_by_id = {str(u.get("user_id")): u for u in bs_users}
     bs_by_emp: dict[str, list[dict[str, Any]]] = {}
     for uid, emp in by_user.items():

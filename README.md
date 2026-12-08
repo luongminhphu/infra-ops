@@ -290,6 +290,7 @@ Test không bao giờ gọi hệ thống thật: SDP/BioStar được mock bằn
 | 88 | Viewer không thấy Công cụ (thu quyền trang công cụ, migration dữ liệu), chạy Playbook theo Mã NV và tab Đối soát cấp phát cần quyền riêng; "Ma trận cấp phát tài sản" lên rail Playbook | Xong |
 | 89 | Kiểm kê: cấu hình loại trừ Phòng ban / Site SDP (tài sản do nơi khác quản lý), đếm riêng "Đã loại trừ", quét thấy thì báo đã loại trừ | Xong |
 | 90 | Ma trận cấp phát: sửa theo critique (chi tiết cạnh/dưới sơ đồ, bảng thu gọn, hỏi trước khi bỏ thay đổi, Đối soát gọn hơn + dạng thẻ trên điện thoại, Phân loại nhanh gán cho dòng sổ) | Xong |
+| 91 | Chấm công bỏ qua tài khoản BioStar thuộc "Nhóm loại trừ khỏi đối soát" (vendor trùng 5 số cuối không còn làm mất lượt quẹt của nhân viên) | Xong |
 
 ## Đăng nhập
 

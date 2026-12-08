@@ -586,7 +586,7 @@ export function SettingsPage() {
           <GroupPicker
             id="excluded-groups"
             label="Nhóm loại trừ khỏi đối soát"
-            hint="Người đã nghỉ việc (chuyển sang nhóm nghỉ việc thay vì xoá), nhà cung cấp, khách, nhà thầu…: không đối soát với SDP, không báo “còn hoạt động” hay “không có trên SDP”. Nếu còn request RTR liên quan, người đó vẫn hiện với trạng thái “Nhóm loại trừ”."
+            hint="Người đã nghỉ việc (chuyển sang nhóm nghỉ việc thay vì xoá), nhà cung cấp, khách, nhà thầu…: không đối soát với SDP, không báo “còn hoạt động” hay “không có trên SDP”. Nếu còn request RTR liên quan, người đó vẫn hiện với trạng thái “Nhóm loại trừ”. Tài khoản BioStar trong các nhóm này cũng không tính vào báo cáo chấm công."
             placeholder="0.NGHIVIEC"
             value={excludedGroups}
             onChange={setExcludedGroups}
