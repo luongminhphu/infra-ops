@@ -292,6 +292,7 @@ Test không bao giờ gọi hệ thống thật: SDP/BioStar được mock bằn
 | 89 | Kiểm kê: cấu hình loại trừ Phòng ban / Site SDP (tài sản do nơi khác quản lý), đếm riêng "Đã loại trừ", quét thấy thì báo đã loại trừ | Xong |
 | 90 | Ma trận cấp phát: sửa theo critique (chi tiết cạnh/dưới sơ đồ, bảng thu gọn, hỏi trước khi bỏ thay đổi, Đối soát gọn hơn + dạng thẻ trên điện thoại, Phân loại nhanh gán cho dòng sổ) | Xong |
 | 91 | Chấm công bỏ qua tài khoản BioStar thuộc "Nhóm loại trừ khỏi đối soát" (vendor trùng 5 số cuối không còn làm mất lượt quẹt của nhân viên) | Xong |
+| 92 | File Excel chấm công theo nhận diện HSC (logo, header xanh logo, dải màu theo nhân viên, bản in A4) | Xong |
 
 ## Đăng nhập
 

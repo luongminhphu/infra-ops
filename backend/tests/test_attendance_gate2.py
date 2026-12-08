@@ -96,7 +96,7 @@ def test_found_count_excludes_unresolved() -> None:
     notes = [
         x[0] for x in load_workbook(io.BytesIO(attendance.to_xlsx(r)))["Ghi chú"].iter_rows(values_only=True)
     ]
-    assert any("tìm thấy trên BioStar: 1." in n for n in notes)
+    assert any("tìm thấy trên BioStar: 1." in (n or "") for n in notes)
 
 
 @respx.mock(assert_all_mocked=True, assert_all_called=False)
