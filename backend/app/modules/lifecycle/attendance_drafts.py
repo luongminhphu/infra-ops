@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import uuid
 from datetime import date, datetime, timedelta
@@ -118,7 +119,7 @@ async def _compose_one(
         raise AppError(f"Mẫu email không dùng được: {exc}", code="bad_mail_template") from exc
     stored = await save_file(
         session,
-        to_xlsx(report, await logo_bytes(session), group.name),
+        await asyncio.to_thread(to_xlsx, report, await logo_bytes(session), group.name),
         file_name(group.name, date_to),
         XLSX,
         actor.upn,

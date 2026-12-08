@@ -217,15 +217,25 @@ def daily_rows(report: Report) -> list[list[Any]]:
 PRIMARY, LINE, BAND, INK, MUTED, WARN = "074B9B", "E4E8EE", "F4F6F9", "111827", "5B6472", "B93A0B"
 _EDGE = Side(style="thin", color=LINE)
 _BOX = Border(left=_EDGE, right=_EDGE, top=_EDGE, bottom=_EDGE)
+_F_BODY = Font(name="Calibri", size=11, color=INK)
+_F_MUTED = Font(name="Calibri", size=11, color=MUTED)
+_F_WARN = Font(name="Calibri", size=11, italic=True, color=WARN)
+_A_CENTER = Alignment(horizontal="center", vertical="center")
+_A_LEFT = Alignment(vertical="center")
+_FILL_BAND = PatternFill("solid", fgColor=BAND)
 HEAD_ROW = 5  # rows 1-4 hold the title block
 
 
 def _logo_right(ws: Worksheet, logo: bytes, ncols: int) -> None:
-    """Logo (40px high) at the top right, its right edge on the table's right edge (column widths must be set)."""
+    """Logo (40px high, at most 200px wide) at the top right, its right edge on the table's right edge (column
+    widths must be set)."""
     with PILImage.open(io.BytesIO(logo)) as img:
         w, h = img.size
     pic = XlImage(io.BytesIO(logo))
-    pic.height, pic.width = 40, max(1, round(w * 40 / h))
+    if w * 40 > 200 * h:  # wider than 200px at 40px high: scale to 200px wide instead
+        pic.width, pic.height = 200, max(1, round(h * 200 / w))
+    else:
+        pic.width, pic.height = max(1, round(w * 40 / h)), 40
     # Excel column width -> pixels for Calibri 11 (7px per character + 5px padding).
     px = [
         round((ws.column_dimensions[get_column_letter(i)].width or 8.43) * 7 + 5) for i in range(1, ncols + 1)
@@ -298,11 +308,11 @@ def _sheet(
         prev = key
         for i, v in enumerate(values, start=1):
             c = ws.cell(r, i, v)
-            c.font = Font(name="Calibri", size=11, color=INK)
+            c.font = _F_BODY
             c.border = _BOX
-            c.alignment = Alignment(horizontal="center" if i in center else None, vertical="center")
+            c.alignment = _A_CENTER if i in center else _A_LEFT
             if band:
-                c.fill = PatternFill("solid", fgColor=BAND)
+                c.fill = _FILL_BAND
             if isinstance(v, datetime):
                 c.number_format = "dd/mm/yyyy hh:mm:ss"
             elif isinstance(v, date):
@@ -338,9 +348,9 @@ def to_xlsx(report: Report, logo: bytes | None = None, group: str | None = None)
     for r in range(HEAD_ROW + 1, HEAD_ROW + 1 + len(rows)):
         ws.cell(r, 7).number_format = "0.00"
         if ws.cell(r, 4).value in ("Thứ 7", "Chủ nhật"):
-            ws.cell(r, 4).font = Font(name="Calibri", size=11, color=MUTED)
+            ws.cell(r, 4).font = _F_MUTED
         if ws.cell(r, 9).value:
-            ws.cell(r, 9).font = Font(name="Calibri", size=11, italic=True, color=WARN)
+            ws.cell(r, 9).font = _F_WARN
     log = wb.create_sheet("Log chi tiết")
     scans = sorted(report.scans, key=lambda s: (s.employee_id, s.at))
     n = [0]

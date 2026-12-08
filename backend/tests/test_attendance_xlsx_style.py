@@ -6,6 +6,7 @@ import io
 from datetime import date, datetime
 
 from openpyxl import load_workbook
+from openpyxl.utils.units import pixels_to_EMU
 from PIL import Image
 
 from app.core.timeutil import TZ
@@ -66,3 +67,18 @@ def test_logo_adds_one_image_per_sheet_and_moves_title() -> None:
     assert ws["A1"].value == "BÁO CÁO CHẤM CÔNG"
     assert ws._images[0].anchor._from.col > 0  # logo sits at the top right, not over the title
     assert wb["Tổng hợp theo ngày"].freeze_panes == "C6"
+
+
+def test_wide_logo_is_capped_and_stays_right_of_title() -> None:
+    buf = io.BytesIO()
+    Image.new("RGB", (2000, 16), "#074B9B").save(buf, "PNG")
+    ws = _load(buf.getvalue())["Tổng hợp theo ngày"]
+    anchor = ws._images[0].anchor  # a loaded image keeps its native size; the drawn size is the anchor's
+    assert anchor.ext.width <= pixels_to_EMU(200) and anchor._from.col > 0
+
+
+def test_name_starting_with_equals_is_neutralised() -> None:
+    r = sample_report()
+    r.names["001"] = "=cmd|x"
+    ws = load_workbook(io.BytesIO(to_xlsx(r)))["Tổng hợp theo ngày"]
+    assert ws["B6"].value == "'=cmd|x"
