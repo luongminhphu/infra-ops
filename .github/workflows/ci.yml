@@ -3,11 +3,24 @@ name: CI
 on:
   push:
     branches: [main]
+    # Doc / plan-only changes run nothing (no image is built from them either).
+    paths-ignore: ["docs/**", "**/*.md", ".vibe/**", "graphify-out/**"]
   pull_request:
+    paths-ignore: ["docs/**", "**/*.md", ".vibe/**", "graphify-out/**"]
+  workflow_dispatch: {}
+
+# A new push to a PR cancels its older run; every main commit is tested (its result gates the image build).
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     defaults: { run: { working-directory: backend } }
     services:
       postgres:
@@ -21,7 +34,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-        with: { python-version: "3.13" }
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
       - name: LibreOffice for PDF rendering tests
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libreoffice-writer-nogui fonts-dejavu
       - run: uv sync --frozen
@@ -32,6 +48,7 @@ jobs:
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults: { run: { working-directory: frontend } }
     steps:
       - uses: actions/checkout@v4

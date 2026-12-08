@@ -198,7 +198,7 @@ def daily_rows(report: Report) -> list[list[Any]]:
                     last.strftime("%H:%M") if last and len(times) > 1 else "",
                     hours,
                     len(times),
-                    "" if times else "Không có dữ liệu quẹt",
+                    "" if times else "Không có dữ liệu quét chấm công",
                 ]
             )
             day += timedelta(days=1)
@@ -228,7 +228,7 @@ def to_xlsx(report: Report, logo: bytes | None = None) -> bytes:
         ws,
         ["Mã NV", "Họ tên", "Ngày", "Thứ", "Giờ vào", "Giờ ra", "Số giờ", "Số lần quẹt", "Ghi chú"],
         daily_rows(report),
-        [10, 28, 12, 10, 9, 9, 9, 11, 22],
+        [10, 28, 12, 10, 9, 9, 9, 11, 32],
     )
     xlsx_logo(ws, logo)
     log = wb.create_sheet("Log chi tiết")

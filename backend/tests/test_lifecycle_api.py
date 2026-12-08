@@ -522,16 +522,33 @@ async def test_stalled_job_goes_to_the_coordinator_not_the_operator(admin, confi
     mock_systems(respx_mock)
     await _sync()
     me = (await admin.get("/api/core/me")).json()
+    # The sync's own onboard job (RTR 1001), picked by key: an unordered .first() hit a random job (flaky), and the
+    # session-wide database keeps it, so it is restored below for later tests that need it as a draft.
     async with get_sessionmaker()() as s:
-        job = (await s.scalars(select(Job).where(Job.workflow_key == "lifecycle.onboard"))).first()
-        assert job is not None
+        job = (
+            await s.scalars(
+                select(Job).where(Job.workflow_key == "lifecycle.onboard", Job.external_ref == "1001")
+            )
+        ).one()
+        saved = (job.status, job.assignee_user_id, job.params, job.updated_at)
         job.status, job.assignee_user_id = "running", me["id"]
         job.params = {**job.params, "effective_date": "2020-01-01"}  # long past
         job.updated_at = datetime.now(UTC) - timedelta(hours=3)
         await s.commit()
+    try:
+        await _check_stalled(admin, job.id)
+    finally:
+        async with get_sessionmaker()() as s:
+            j = await s.get(Job, job.id)
+            assert j is not None
+            j.status, j.assignee_user_id, j.params, j.updated_at = saved
+            await s.commit()
+
+
+async def _check_stalled(admin, job_id) -> None:  # type: ignore[no-untyped-def]
     items = {i["key"]: i for i in (await admin.get("/api/core/me/next")).json()["items"]}
     # As assignee: shown apart, not as work. As coordinator (job.assign): one actionable "kiểm tra worker".
-    assert items[f"job:{job.id}"]["passive"] is True
+    assert items[f"job:{job_id}"]["passive"] is True
     assert (
         items["jobs:stalled"]["priority"] == 1
         and items["jobs:stalled"]["href"] == "/lifecycle/jobs?status=needs"
