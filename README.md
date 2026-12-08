@@ -18,6 +18,7 @@ công, nghỉ việc ISO) · Hệ thống. Manager và Supervisor (và Administr
 | Backend | Python 3.13, FastAPI, SQLAlchemy 2 (async), Alembic, PostgreSQL 16, LibreOffice (PDF) |
 | Frontend | React 18, Vite, TypeScript, Tailwind CSS 4, TanStack Query/Table |
 | Triển khai | Docker / docker compose (1 máy chủ), Helm (Kubernetes / Rancher) |
+| CI / image | `ci.yml` (lint + test mỗi PR và main, bỏ qua thay đổi chỉ có tài liệu); `build-push.yml` đẩy `ghcr.io/luongminhphu/infra-ops-api` / `-web` (`latest`, `sha-<7 ký tự>`) sau khi CI trên main xanh |
 
 Tài liệu: [cài đặt Ubuntu + Docker](docs/install-ubuntu-docker.md) · [kiến trúc](docs/architecture.md) ·
 [thêm module](docs/adding-a-module.md) · [design system](docs/design-system.md) ·
