@@ -63,7 +63,7 @@ async def test_cross_source_collision_is_not_merged(monkeypatch) -> None:  # typ
 
     monkeypatch.setattr(attendance, "open_connection", fake_open)
     monkeypatch.setattr(attendance, "BioStarClient", _Client)
-    monkeypatch.setattr(attendance, "load_settings", _async(SimpleNamespace(biostar_sources=[
+    monkeypatch.setattr(attendance, "load_settings", _async(SimpleNamespace(biostar_excluded_groups=[], biostar_sources=[
         SimpleNamespace(profile_id="S2")])))  # fmt: skip
     monkeypatch.setattr(attendance, "main_biostar", lambda s: {"profile_id": "S1"})
     r = await attendance.build_report(None, ["003551"], date(2026, 11, 2), date(2026, 11, 2))  # type: ignore[arg-type]

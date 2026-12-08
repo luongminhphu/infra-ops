@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.settings.service import load_settings
 from app.core.text import fold
-from app.modules.lifecycle.attendance import MAX_EMPLOYEES
+from app.modules.lifecycle.attendance import MAX_EMPLOYEES, excluded_groups
 from app.modules.lifecycle.biostar_tree import NodeKey, Tree, assign, build, descendants, path_label
 from app.modules.lifecycle.id_suggest import failed_sources
 from app.modules.lifecycle.models import Snapshot, SyncRun
@@ -213,9 +213,7 @@ async def group_members(session: AsyncSession, settings: AttendanceSettings) -> 
         return {"synced_at": None, "error": NO_RUN, "groups": [], "tree_missing": False, "tree_error": None, "overlaps": [],
                 "unassigned": {"count": 0, "groups": {}, "excluded": 0}}  # fmt: skip
     users, tree = await snapshot_tree(session, run)
-    excluded = {
-        fold(g) for g in (await load_lifecycle_settings(session)).biostar_excluded_groups if g.strip()
-    }
+    excluded = excluded_groups(await load_lifecycle_settings(session))
     owned: dict[str, list[dict[str, Any]]] = {g.id: [] for g in settings.groups}
     left: Counter[str] = Counter()
     left_excluded = 0
@@ -233,7 +231,8 @@ async def group_members(session: AsyncSession, settings: AttendanceSettings) -> 
         by_name = {fold(b): g.id for g in settings.groups for b in g.biostar_groups}
         for u in users:
             if gid := by_name.get(fold(u.get("group") or "")):
-                owned[gid].append(u)
+                if fold(u.get("group") or "") not in excluded:
+                    owned[gid].append(u)
             else:
                 leftover(u, u.get("group") or "")
     else:
@@ -249,7 +248,8 @@ async def group_members(session: AsyncSession, settings: AttendanceSettings) -> 
             if key is None:
                 leftover(u, u.get("group") or "")
             elif gid := owner.get(key):
-                owned[gid].append(u)
+                if fold(u.get("group") or "") not in excluded:
+                    owned[gid].append(u)
             else:
                 node = tree.nodes[key]
                 leftover(u, path_label(node) or node.name)
