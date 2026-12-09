@@ -503,6 +503,8 @@ async def get_stocktake(
         items = [i for i in items if i["zone_id"] in mine]
     out = {**_stocktake_out(s), "summary": summary(items, rv), "zones": zone_progress(zones, items, rv)}
     out["items"], out["record"] = items, None
+    types = (t.strip() for t in (await load_settings(session)).asset_product_types)
+    out["product_types"] = list(dict.fromkeys(t for t in types if t))  # catalog for the add-extra dialog
     if user.has(
         "lifecycle.stocktake.view_all"
     ):  # the whole-period record and the unzoned warning: managers only

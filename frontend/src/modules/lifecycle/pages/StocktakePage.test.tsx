@@ -322,6 +322,44 @@ describe("finance tab", () => {
     expect(extraBody()!.sdp_user_id).toBeNull();
   });
 
+  it("picks Loại from the catalog, or types one after Khác…, and blocks an empty Khác…", async () => {
+    stocktake.current = head({ product_types: ["Laptop", "Màn hình"] });
+    sdpUsers.current = { items: [], available: true, as_of: null };
+    perms.add("lifecycle.stocktake.view");
+    perms.add("lifecycle.stocktake.view_all");
+    perms.add("lifecycle.stocktake.count");
+    renderPage("/lifecycle/stocktake/s1?mode=manage");
+    fireEvent.click(await screen.findByRole("button", { name: /Thêm tài sản ngoài sổ/ }));
+    const dlg = (await screen.findByText("Thêm tài sản ngoài sổ SDP")).closest("dialog")!;
+    fireEvent.change(within(dlg).getByLabelText(/Tên tài sản/), { target: { value: "Máy lạ" } });
+    fireEvent.change(within(dlg).getByLabelText("Serial"), { target: { value: "SNX" } });
+    const sel = within(dlg).getByLabelText("Loại");
+    fireEvent.change(sel, { target: { value: "__other__" } });
+    fireEvent.click(within(dlg).getByRole("button", { name: "Thêm" }));
+    expect(await within(dlg).findByText("Nhập tên loại.")).toBeTruthy();
+    expect(extraBody()).toBeUndefined();
+    fireEvent.change(within(dlg).getByLabelText(/Loại khác/), { target: { value: " Máy in " } });
+    fireEvent.click(within(dlg).getByRole("button", { name: "Thêm" }));
+    await waitFor(() => expect(extraBody()).toBeTruthy());
+    expect(extraBody()!.product_type).toBe("Máy in");
+  });
+
+  it("sends the catalog type that was picked", async () => {
+    stocktake.current = head({ product_types: ["Laptop", "Màn hình"] });
+    perms.add("lifecycle.stocktake.view");
+    perms.add("lifecycle.stocktake.view_all");
+    perms.add("lifecycle.stocktake.count");
+    renderPage("/lifecycle/stocktake/s1?mode=manage");
+    fireEvent.click(await screen.findByRole("button", { name: /Thêm tài sản ngoài sổ/ }));
+    const dlg = (await screen.findByText("Thêm tài sản ngoài sổ SDP")).closest("dialog")!;
+    fireEvent.change(within(dlg).getByLabelText(/Tên tài sản/), { target: { value: "Máy lạ" } });
+    fireEvent.change(within(dlg).getByLabelText("Serial"), { target: { value: "SNX" } });
+    fireEvent.change(within(dlg).getByLabelText("Loại"), { target: { value: "Laptop" } });
+    fireEvent.click(within(dlg).getByRole("button", { name: "Thêm" }));
+    await waitFor(() => expect(extraBody()).toBeTruthy());
+    expect(extraBody()!.product_type).toBe("Laptop");
+  });
+
   it("keeps the Ngoài sổ SDP badge on an extra row that has a user", async () => {
     perms.add("lifecycle.stocktake.view");
     perms.add("lifecycle.stocktake.view_all");
