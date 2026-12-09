@@ -2301,3 +2301,10 @@ Người dùng muốn file chấm công "chuyên nghiệp và đẹp hơn", dùn
 - Kiểm tra: xuất file mẫu, chuyển LibreOffice → PDF → ảnh, xem bản có logo và không logo. Chưa mở thử bằng Microsoft Excel.
 - Tốc độ (500 nhân viên × 62 ngày): khoảng 49 giây sau lần định dạng đầu, khoảng 28 giây sau khi dùng chung kiểu định dạng, còn khoảng 9,5 giây khi mỗi tổ hợp kiểu
   chỉ đăng ký một lần (`StyleArray` chép vào từng ô; file ra giống hệt). Bản trước Phase 92 mất khoảng 7 giây. `to_xlsx` chạy trong `asyncio.to_thread`.
+
+## 93. Kiểm kê: chọn "Loại" từ danh mục khi thêm tài sản ngoài sổ (09/12/2026)
+- Hộp "Thêm tài sản ngoài sổ SDP": ô Loại là danh sách chọn từ "Loại tài sản SDP" (`asset_product_types`, Cấu hình vòng đời).
+  - Thêm "Khác…" để gõ loại chưa có trong danh mục; để trống báo "Nhập tên loại.".
+  - Loại vẫn không bắt buộc.
+- Danh mục trả kèm `GET /stocktakes/{id}` (`product_types`), cùng quyền xem kiểm kê, nên người kiểm kê không cần quyền cấu hình.
+- Danh mục trống thì vẫn là ô nhập tự do. Chọn "Khác" không bổ sung vào danh mục.

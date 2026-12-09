@@ -93,6 +93,8 @@ interface Head {
   closed_at: string | null;
   /** Not closed and no record yet: the server accepts DELETE. */
   deletable?: boolean;
+  /** Asset type catalog; missing on an older server. */
+  product_types?: string[];
   /** Empty object for periods opened before Phase 89. */
   exclusions?: { departments?: string[]; sites?: string[]; by_department?: number; by_site?: number; codes_count?: number };
 }
@@ -424,7 +426,7 @@ export function StocktakePage() {
         </Tabs>
       ) : content}
       {confirmDelete && <DeleteDialog stocktakeId={id} name={s.name} onClose={() => setConfirmDelete(false)} />}
-      {extra && <ExtraDialog stocktakeId={id} code={extra.code} zoneId={extra.zoneId} onClose={() => setExtra(null)} onSaved={refresh} />}
+      {extra && <ExtraDialog stocktakeId={id} productTypes={s.product_types ?? []} code={extra.code} zoneId={extra.zoneId} onClose={() => setExtra(null)} onSaved={refresh} />}
       <Dialog
         open={confirmClose}
         onClose={() => setConfirmClose(false)}
@@ -759,15 +761,19 @@ function ItemRow({ item: i, heading, zoneName, zones, stocktakeId, status, canCo
   );
 }
 
-function ExtraDialog({ stocktakeId, code, zoneId, onClose, onSaved }: { stocktakeId: string; code: string; zoneId?: string; onClose: () => void; onSaved: () => void }) {
+const OTHER_TYPE = "__other__";
+
+function ExtraDialog({ stocktakeId, productTypes, code, zoneId, onClose, onSaved }: { stocktakeId: string; productTypes: string[]; code: string; zoneId?: string; onClose: () => void; onSaved: () => void }) {
   const [f, setF] = useState({ name: "", product_type: "", serial: code, asset_tag: "", fa_code: "", condition: "good" as Condition, seen_at: "", note: "" });
   const [user, setUser] = useState<SdpUser | null>(null);
   const [touched, setTouched] = useState(false);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const [other, setOther] = useState(false);
   const nameError = f.name.trim() ? "" : "Nhập tên tài sản.";
+  const typeError = other && !f.product_type.trim() ? "Nhập tên loại." : "";
   const codeError = f.serial.trim() || f.asset_tag.trim() || f.fa_code.trim() ? "" : "Nhập ít nhất serial, asset tag hoặc Mã TSCĐ.";
   const add = useMutation({
-    mutationFn: () => api(`/api/lifecycle/stocktakes/${stocktakeId}/extras`, { method: "POST", json: { ...f, zone_id: zoneId ?? null, sdp_user_id: user?.id ?? null } }),
+    mutationFn: () => api(`/api/lifecycle/stocktakes/${stocktakeId}/extras`, { method: "POST", json: { ...f, product_type: f.product_type.trim(), zone_id: zoneId ?? null, sdp_user_id: user?.id ?? null } }),
     onSuccess: () => {
       toast.success("Đã thêm tài sản ngoài sổ.");
       onSaved();
@@ -784,7 +790,7 @@ function ExtraDialog({ stocktakeId, code, zoneId, onClose, onSaved }: { stocktak
       footer={
         <>
           <Button onClick={onClose}>Huỷ</Button>
-          <Button variant="primary" loading={add.isPending} onClick={() => { setTouched(true); if (!nameError && !codeError) add.mutate(); }}>Thêm</Button>
+          <Button variant="primary" loading={add.isPending} onClick={() => { setTouched(true); if (!nameError && !codeError && !typeError) add.mutate(); }}>Thêm</Button>
         </>
       }
     >
@@ -794,7 +800,31 @@ function ExtraDialog({ stocktakeId, code, zoneId, onClose, onSaved }: { stocktak
         <Field label="Serial" error={codeError} showError={touched}><Input value={f.serial} onChange={set("serial")} className="font-mono" maxLength={128} /></Field>
         <Field label="Asset tag"><Input value={f.asset_tag} onChange={set("asset_tag")} className="font-mono" maxLength={128} /></Field>
         <Field label="Mã TSCĐ"><Input value={f.fa_code} onChange={set("fa_code")} className="font-mono" maxLength={128} /></Field>
-        <Field label="Loại"><Input value={f.product_type} onChange={set("product_type")} placeholder="vd. Laptop" maxLength={128} /></Field>
+        {productTypes.length === 0 ? (
+          <Field label="Loại"><Input value={f.product_type} onChange={set("product_type")} placeholder="vd. Laptop" maxLength={128} /></Field>
+        ) : (
+          <>
+            <Field label="Loại">
+              <Select
+                value={other ? OTHER_TYPE : f.product_type}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setOther(v === OTHER_TYPE);
+                  setF({ ...f, product_type: v === OTHER_TYPE ? "" : v });
+                }}
+              >
+                <option value="">— Chọn loại —</option>
+                {productTypes.map((t) => <option key={t} value={t}>{t}</option>)}
+                <option value={OTHER_TYPE}>Khác…</option>
+              </Select>
+            </Field>
+            {other && (
+              <Field label="Loại khác" required error={typeError} showError={touched}>
+                <Input value={f.product_type} onChange={set("product_type")} placeholder="vd. Máy in" maxLength={128} autoFocus />
+              </Field>
+            )}
+          </>
+        )}
         <Field label="Tình trạng">
           <Select value={f.condition} onChange={set("condition")}>
             {Object.entries(CONDITION).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
