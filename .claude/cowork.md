@@ -7,7 +7,7 @@ Phiên chính là **Opus, Orchestrator**. Opus điều phối hai subagent:
 
 | Vai | Model | Gọi bằng | Nhiệm vụ | Tuyệt đối không |
 |---|---|---|---|---|
-| **Orchestrator** | Opus (phiên chính) | — | Hiểu yêu cầu, lập kế hoạch, chia task, giao việc, kiểm chứng, ra quyết định cuối | Tự code các task lớn (chỉ được sửa nhỏ dưới ~15 dòng hoặc nối các phần lại với nhau) |
+| **Orchestrator** | Opus (phiên chính) | — | Hiểu yêu cầu, lập kế hoạch, chia task, giao việc, kiểm chứng, ra quyết định cuối | Giao `sonnet-coder` cho task code độc lập, đủ lớn (nhiều file hoặc nhiều bước). Việc chỉ cần vài thao tác đọc/sửa thì tự làm, vì mỗi lần giao subagent phải đọc lại ngữ cảnh và Opus phải đọc lại báo cáo |
 | **Coder** | Sonnet | subagent `sonnet-coder` | Làm **đúng một task** theo brief | Đổi phạm vi, đổi kiến trúc, tự thêm tính năng |
 | **Critic** | Fable | subagent `fable-critic` | Phản biện, đặt câu hỏi khó, tìm rủi ro và giả định sai | Viết code, sửa file, đưa ra quyết định thay Opus |
 
