@@ -11,7 +11,7 @@ Thực hiện vòng cowork đúng theo quy trình trong `CLAUDE.md`:
 
 1. Đọc `.vibe/PLAN.md`, `.vibe/CHALLENGES.md`, `.vibe/LOG.md` nếu đã có, để nối tiếp công việc cũ thay vì làm lại từ đầu.
 2. Bước 0–1: hiểu yêu cầu, đọc code liên quan, viết/cập nhật PLAN.md.
-3. Bước 2–3: gọi `fable-critic` phản biện plan (Gate 1), rồi tự quyết từng finding và ghi vào CHALLENGES.md.
+3. Bước 2–3: gọi `fable-critic` phản biện plan (Gate 1) theo điều kiện ở Bước 2 của `.claude/cowork.md` (bắt buộc / được bỏ qua và ghi lý do vào LOG.md), rồi tự quyết từng finding và ghi vào CHALLENGES.md.
 4. Trước khi giao Sonnet, gửi người dùng một tóm tắt ngắn: plan, các Blocker/Major đã xử lý thế nào, câu hỏi cần họ quyết (nếu có).
    - Có câu hỏi thì chờ trả lời.
    - Không có câu hỏi thì tiếp tục luôn.
