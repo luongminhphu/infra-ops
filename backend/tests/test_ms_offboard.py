@@ -115,7 +115,13 @@ EMP = {"id": "002100", "full_name": "Phạm Thị Bình"}
 def ctx(options: dict | None = None, outputs: dict | None = None, emp: dict | None = None):  # type: ignore[no-untyped-def]
     return SimpleNamespace(
         session=None,
-        params={"employee": emp or EMP, "microsoft": True, "kind": "offboard", "options": options or {}},
+        params={
+            "employee": emp or EMP,
+            "microsoft": True,
+            "kind": "offboard",
+            "options": options or {},
+            "effective_date": "2026-01-01",  # the lock time has passed
+        },
         step=SimpleNamespace(output={}),
         input={},
         outputs=outputs or {},
@@ -124,8 +130,8 @@ def ctx(options: dict | None = None, outputs: dict | None = None, emp: dict | No
 
 def test_offboard_order_and_flags() -> None:
     assert [s.key for s in OFFBOARD.steps] == [
-        "check_request", "biostar_offboard", "find_sdp_user", "account_disable", "mailbox_handover",
-        "ad_move_ban", "collect_assets", "return_assets", "return_doc", "rtr_checklist", "close_request",
+        "account_disable", "account_lock_manual", "biostar_offboard", "check_request", "find_sdp_user",
+        "mailbox_handover", "ad_move_ban", "collect_assets", "return_assets", "return_doc", "rtr_checklist", "close_request",
     ]  # fmt: skip
     s = {x.key: x for x in OFFBOARD.steps}
     for k in ("account_disable", "mailbox_handover", "ad_move_ban", "rtr_checklist"):
@@ -139,7 +145,8 @@ def test_offboard_order_and_flags() -> None:
 
 
 async def test_disable_order_revoke_disable_wait_revoke(env) -> None:  # type: ignore[no-untyped-def]
-    w = await ms.account_disable(ctx())
+    c = ctx()  # the engine keeps step.output between runs
+    w = await ms.account_disable(c)
     assert w.status == "waiting" and w.retry_in_seconds == 300
     assert w.before_state == {
         "dn": DN,
@@ -149,21 +156,20 @@ async def test_disable_order_revoke_disable_wait_revoke(env) -> None:  # type: i
         "entra_id": GUID,
     }
     # AD is disabled first (independent of Graph); the best-effort revoke comes after it
-    assert env.graph.calls == [("revoke", ["disable"])] and [c[0] for c in env.ad.calls] == ["disable"]
+    locked = ["disable", "pwd", "pwd"]  # disabled, then two random passwords
+    assert env.graph.calls == [("revoke", locked)] and [c[0] for c in env.ad.calls] == locked
     env.graph.synced = True
-    done = await ms.account_disable(ctx())
+    done = await ms.account_disable(c)
     assert done.status == "done" and done.output == {
         "dn": DN,
         "sam": "binh.pt",
         "upn": "binh.pt@corp.vn",
         "entra_id": GUID,
         "entra_checked": True,
+        "locked": True,
     }
-    assert len(env.graph.calls) == 2 and env.graph.calls[1] == (
-        "revoke",
-        ["disable"],
-    )  # revoke again, no 2nd disable
-    assert [c[0] for c in env.ad.calls] == ["disable"]
+    assert len(env.graph.calls) == 2 and env.graph.calls[1] == ("revoke", locked)  # again, no 2nd disable
+    assert [c[0] for c in env.ad.calls] == locked
 
 
 async def test_disable_already_disabled_and_no_entra_user(env) -> None:  # type: ignore[no-untyped-def]
@@ -172,7 +178,7 @@ async def test_disable_already_disabled_and_no_entra_user(env) -> None:  # type:
     out = await ms.account_disable(ctx())
     assert out.status == "done" and out.output["entra_id"] is None and out.output["entra_checked"] is False
     assert "Không thấy user trên Entra" in out.message
-    assert env.ad.calls == [] and env.graph.calls == []
+    assert [c[0] for c in env.ad.calls] == ["pwd", "pwd"] and env.graph.calls == []
 
 
 @pytest.mark.parametrize(
@@ -307,8 +313,9 @@ async def test_previews_show_the_real_account_and_ban_warning(env) -> None:  # t
 
 async def test_skipped_when_microsoft_disabled(env) -> None:  # type: ignore[no-untyped-def]
     env.settings = cfg(microsoft_enabled=False)
-    for fn in (ms.account_disable, ms.ad_move_ban):
-        assert (await fn(ctx())).status == "skipped"
+    assert (await ms.ad_move_ban(ctx())).status == "skipped"
+    out = await ms.account_disable(ctx())  # an offboard never finishes with the account left unlocked
+    assert out.status == "failed" and "đang tắt" in out.message
     assert env.ad.calls == [] and env.graph.calls == []
 
 
@@ -431,7 +438,7 @@ async def test_offboard_end_to_end_with_microsoft(admin, systems, ms_on) -> None
     e.ad.users = [acct()]
     e.graph.users = [entra(employeeId="002100", userPrincipalName="binh.pt@corp.vn", accountEnabled=True)]
     j = await fresh_job(admin, "9102")
-    assert [s["key"] for s in j["steps"]] == [s.key for s in OFFBOARD.steps]
+    assert [s["key"] for s in j["steps"]] == [s.key for s in OFFBOARD.steps if s.when({"microsoft": True})]
     j = (await admin.post(f"/api/core/jobs/{j['id']}/start", json={"version": j["version"]})).json()
     j = await settle(admin, j["id"])
     assert (

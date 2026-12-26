@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from datetime import date, datetime
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Response
-from pydantic import BaseModel, Field
-from sqlalchemy import select
+from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit.service import Actor, record
@@ -20,17 +21,19 @@ from app.core.db import get_session
 from app.core.errors import AppError, Conflict, NotFound, PermissionDenied, PersonalCredentialMissing
 from app.core.permissions import DRY_RUN_PERMISSION
 from app.core.scheduler.service import request_run
+from app.core.timeutil import TZ, today_vn
 from app.core.workflow import engine
 from app.core.workflow.api import check_job_scope, job_out
 from app.core.workflow.models import Job
 from app.modules.lifecycle.assignment import ASSIGN, JOB_WORKFLOWS, assign_from_request, assignment_params
 from app.modules.lifecycle.models import LifecycleRequest, ReconRow, Snapshot
+from app.modules.lifecycle.offboard_lock import LOCK_STEPS, default_lock_time, lock_time
 from app.modules.lifecycle.parsing import fold, split_person
 from app.modules.lifecycle.queries import latest_run
-from app.modules.lifecycle.settings import FIELD_TITLES, MODULE_ID, main_biostar
+from app.modules.lifecycle.settings import FIELD_TITLES, MODULE_ID, main_biostar, offboard_biostars
 from app.modules.lifecycle.settings import load as load_module_settings
 from app.modules.lifecycle.site_scope import in_stock_scope
-from app.modules.lifecycle.workflows import WORKFLOW_BY_KIND
+from app.modules.lifecycle.workflows import ASSET_DEBT_KEY, OFFBOARD, WORKFLOW_BY_KIND
 
 router = APIRouter(tags=["lifecycle-jobs"])
 view = require("lifecycle.job.view")
@@ -128,19 +131,25 @@ async def _dry_run_preflight(session: AsyncSession, settings: Any, wf: Any, para
     }
     missing: list[str] = []
     for system in sorted(systems):
-        which = main_biostar(settings) if system == "biostar" else {"profile_id": chosen[system]}
-        profile = await select_profile(session, system, **which)
-        label = _SYSTEM_LABEL[system]
-        if profile is None:
-            missing.append(f"Chưa cấu hình kết nối {label}")
-        elif not profile.enabled:
-            missing.append(f"Kết nối {profile.name} ({label}) đang tắt")
-        elif not await session.scalar(
-            select(Credential.id).where(
-                Credential.profile_id == profile.id, Credential.purpose == Purpose.READ.value
+        if system != "biostar":
+            targets = [{"profile_id": chosen[system]}]
+        else:  # an offboard also locks the extra BioStar systems
+            targets = (
+                offboard_biostars(settings) if params.get("kind") == "offboard" else [main_biostar(settings)]
             )
-        ):
-            missing.append(f"Kết nối {profile.name} ({label}) chưa có credential Read")
+        for which in targets:
+            profile = await select_profile(session, system, **which)
+            label = _SYSTEM_LABEL[system]
+            if profile is None:
+                missing.append(f"Chưa cấu hình kết nối {label}")
+            elif not profile.enabled:
+                missing.append(f"Kết nối {profile.name} ({label}) đang tắt")
+            elif not await session.scalar(
+                select(Credential.id).where(
+                    Credential.profile_id == profile.id, Credential.purpose == Purpose.READ.value
+                )
+            ):
+                missing.append(f"Kết nối {profile.name} ({label}) chưa có credential Read")
     if missing:
         raise AppError(
             "Chưa chạy thử được: " + "; ".join(missing) + ". Chạy thử đọc dữ liệu thật bằng credential Read.",
@@ -227,7 +236,8 @@ async def _requests_for(session: AsyncSession, jobs: list[Job]) -> dict[str, Lif
 async def cancel_closed_jobs(session: AsyncSession) -> int:
     """Called after a sync: a draft Job, or a failed one where no step did any work, whose RTR request is now closed
     on SDP leaves the queues – cancelled with the reason, marked `auto_cancelled_at` (= its closed_at) and audited.
-    A failed job is cancelled only when the request itself was cancelled or it failed at the first check."""
+    A failed job is cancelled only when the request itself was cancelled or (not for offboard: a closed request
+    still locks the leaver) it failed at the first check."""
     settings = await load_module_settings(session)
     jobs = (
         await session.scalars(
@@ -244,9 +254,8 @@ async def cancel_closed_jobs(session: AsyncSession) -> int:
         req = reqs.get(job.external_ref or "")
         if req is None or not settings.is_closed(req.status) or engine.steps_with_work(job):
             continue
-        if job.status == "failed" and not (
-            settings.is_cancelled(req.status) or job.current_step == "check_request"
-        ):
+        closed_counts = job.workflow_key != "lifecycle.offboard" and job.current_step == "check_request"
+        if job.status == "failed" and not (settings.is_cancelled(req.status) or closed_counts):
             continue
         tail = "Job nháp tự huỷ." if job.status == "draft" else "Job chưa ghi gì ra hệ thống nên tự huỷ."
         reason = f"Request #{req.display_id or req.id} đã đóng trên SDP (“{req.status}”) – {tail}"
@@ -255,6 +264,40 @@ async def cancel_closed_jobs(session: AsyncSession) -> int:
         job.params = {**job.params, "auto_cancelled_at": job.closed_at.isoformat()}
         cancelled += 1
     return cancelled
+
+
+async def refresh_last_day(session: AsyncSession, job: Job) -> bool:
+    """Follow the last working day of the synced request: the shown lock time and the overdue alert read it from the
+    Job. (The lock steps look themselves, but only once they were confirmed.)"""
+    row = await session.get(LifecycleRequest, job.external_ref) if job.external_ref else None
+    if row is None or row.effective_date is None:
+        return False
+    old, new = job.params.get("effective_date"), row.effective_date.isoformat()
+    if old == new:
+        return False
+    job.params = {**job.params, "effective_date": new}
+    dropped = " Giờ khoá đã đặt riêng không còn áp dụng." if job.params.get("lock") else ""
+    was = f"{date.fromisoformat(old):%d/%m/%Y}" if old else "chưa có"
+    engine.event(session, job, f"Ngày làm cuối trên SDP đổi: {was} → {row.effective_date:%d/%m/%Y}.{dropped}")
+    return True
+
+
+async def refresh_last_days(session: AsyncSession) -> int:
+    """Called after a sync, for every open offboard."""
+    jobs = await session.scalars(
+        select(Job)
+        .join(LifecycleRequest, LifecycleRequest.id == Job.external_ref)
+        .where(
+            Job.workflow_key == OFFBOARD.key,
+            Job.status.not_in(("completed", "cancelled")),
+            LifecycleRequest.effective_date.is_not(None),
+            Job.params["effective_date"].astext.is_distinct_from(
+                func.to_char(LifecycleRequest.effective_date, "YYYY-MM-DD")
+            ),
+        )
+        .with_for_update(of=Job, skip_locked=True)  # only these: the sync commits much later
+    )
+    return sum([await refresh_last_day(session, j) for j in jobs.all()])
 
 
 async def reopen_reopened_jobs(session: AsyncSession) -> int:
@@ -404,6 +447,7 @@ class ParamsIn(BaseModel):
     sdp_user_name: str | None = Field(None, max_length=200)
     clear_sdp_user: bool = False
     mailbox_handover: bool | None = None  # offboard drafts only
+    lock_at: AwareDatetime | None = None  # offboard: when to lock accounts and door access
 
 
 def _option_open(job: Job) -> bool:
@@ -449,6 +493,26 @@ async def _check_new_assets_in_scope(session: AsyncSession, job: Job, ids: list[
         )
 
 
+def _check_lock_change(user: CurrentUser, job: Job, lock_at: datetime) -> None:
+    if job.workflow_key != "lifecycle.offboard":
+        raise AppError("Chỉ Job offboard có giờ khoá.", code="option_not_applicable")
+    if job.status in ("completed", "cancelled"):
+        raise Conflict("Job đã kết thúc.", code="job_finished")
+    if any(
+        s.key in LOCK_STEPS and (s.before_state is not None or s.status in ("verify", "done"))
+        for s in job.steps
+    ):
+        raise Conflict("Đã bắt đầu khoá – không đổi được giờ khoá.", code="lock_started")
+    eff = job.params.get("effective_date")
+    default = default_lock_time(date.fromisoformat(eff) if eff else None)
+    # Without a last working day there is no default: anything in the future is a postponement.
+    if lock_at > (default or engine.now()) and not user.has(ASSIGN):
+        raise PermissionDenied(
+            "Chỉ người có quyền phân công mới được dời giờ khoá muộn hơn 17:30 ngày làm cuối.",
+            details={"missing": [ASSIGN]},
+        )
+
+
 @router.put("/jobs/{job_id}/params")
 async def update_params(
     job_id: uuid.UUID,
@@ -476,6 +540,9 @@ async def update_params(
                 "Không đổi được tuỳ chọn giữ mailbox: bước chuyển vào Ban_Users đã được xác nhận hoặc đã chạy.",
                 code="option_locked",
             )
+    if body.lock_at is not None:
+        await refresh_last_day(session, job)
+        _check_lock_change(user, job, body.lock_at)
     before = {
         "assets": [a["id"] for a in job.params.get("assets", [])],
         "sdp_user_id": job.params.get("sdp_user_id"),
@@ -490,6 +557,30 @@ async def update_params(
         params["sdp_user_id"] = params["sdp_user_name"] = None
     elif body.sdp_user_id:
         params["sdp_user_id"], params["sdp_user_name"] = body.sdp_user_id, body.sdp_user_name
+    if body.lock_at is not None:
+        old_at = lock_time(job.params)
+        at = body.lock_at.astimezone(TZ).isoformat()
+        params["lock"] = {"at": at, "for": params.get("effective_date")}
+        sooner = old_at is None or body.lock_at < old_at
+        for step in job.steps:
+            if step.key in LOCK_STEPS and step.status == "waiting":  # the worker looks at the new time now
+                step.next_run_at, step.waiting_since = engine.now(), None
+            if (
+                step.key in LOCK_STEPS and sooner and step.confirmed_at is not None
+            ):  # confirmed for a later time
+                step.confirmed_at, step.next_run_at, step.status = None, None, "waiting"
+                step.message = "Giờ khoá đổi sang sớm hơn: nhập lại Mã NV để xác nhận."
+        await record(
+            session,
+            actor=user.actor,
+            module_id=MODULE_ID,
+            action="lifecycle.offboard_lock_changed",
+            target_type="job",
+            target_id=str(job.id),
+            target_label=engine.job_label(job, job.subject_label),
+            before={"lock_at": old_at.isoformat() if old_at else None},
+            after={"lock_at": at},
+        )
     job.params = params
     engine.touch(job)
     await record(
@@ -507,6 +598,8 @@ async def update_params(
             "mailbox_handover": (params.get("options") or {}).get("mailbox_handover"),
         },
     )
+    if body.lock_at is not None and job.status in ("running", "waiting", "failed"):
+        await request_run(session, engine.PUMP_TASK_KEY, user.upn)
     await session.commit()
     await session.refresh(job)
     return job_out(job)
@@ -593,6 +686,101 @@ async def biostar_groups(
         "user_groups": [{"id": str(g.get("id")), "name": g.get("name")} for g in ug],
         "access_groups": [{"id": str(g.get("id")), "name": g.get("name")} for g in ag],
     }
+
+
+# ---------------------------------------------------------------- unreturned assets
+class AssetDebtIn(BaseModel):
+    due: date
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
+    version: int | None = None  # accepted, not checked: the worker bumps it while close_request waits
+
+
+@router.post("/jobs/{job_id}/asset-debt")
+async def approve_asset_debt(
+    job_id: uuid.UUID,
+    body: AssetDebtIn,
+    user: CurrentUser = Depends(require(ASSIGN)),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
+    """Let an offboard close with assets still out: a follow-up Job collects them by the due date."""
+    job = await engine.get_job_for(session, user.permissions, job_id, for_update=True)
+    if job.module_id != MODULE_ID:
+        raise NotFound("Không tìm thấy Job.")
+    check_job_scope(user, job)
+    if job.workflow_key != OFFBOARD.key or job.dry_run:
+        raise AppError("Chỉ Job offboard thật mới duyệt nợ tài sản.", code="option_not_applicable")
+    if job.params.get("debt"):
+        raise Conflict("Job này đã được duyệt nợ tài sản.", code="debt_exists")
+    if job.status in ("completed", "cancelled"):
+        raise Conflict("Job đã kết thúc.", code="job_finished")
+    steps = {s.key: s for s in job.steps}
+    collect = steps.get("collect_assets")
+    returned = (collect.output or {}).get("returned", []) if collect and collect.status == "done" else []
+    debts = [r for r in returned if r.get("condition") == "not_returned"]
+    if not debts:
+        raise Conflict("Chưa có tài sản nào được xác nhận là chưa thu hồi.", code="no_debt")
+    if body.due < today_vn():
+        raise AppError("Hạn thu hồi không được ở quá khứ.", code="due_past")
+
+    due = body.due.isoformat()
+    found = (steps["find_sdp_user"].output or {}) if "find_sdp_user" in steps else {}
+    keep = ("kind", "request_id", "request_display_id", "employee")
+    params = {
+        **{k: job.params.get(k) for k in keep},
+        "sdp_user_id": found.get("sdp_user_id") or job.params.get("sdp_user_id"),
+        "sdp_user_name": found.get("sdp_user_name") or job.params.get("sdp_user_name"),
+        "effective_date": due,
+        "debts": debts,
+    }
+    child, new = await engine.create_job(
+        session,
+        user.actor,
+        ASSET_DEBT_KEY,
+        params=params,
+        subject_key=job.subject_key,
+        subject_label=job.subject_label,
+        external_ref=job.external_ref,
+        idempotency_key=f"lifecycle:asset_debt:{job.id}",
+    )
+    if new:
+        await session.flush()
+        await engine.start_job(session, user.actor, child, None)
+        if job.assignee_name:
+            await engine.set_assignee(
+                session,
+                child,
+                user_id=job.assignee_user_id,
+                name=job.assignee_name,
+                actor="system",
+                source="system",
+            )
+    debt = {
+        "job_id": str(child.id),
+        "by": user.upn,
+        "at": engine.now().isoformat(),
+        "due": due,
+        "reason": body.reason,
+    }
+    job.params = {**job.params, "debt": debt}
+    close = steps.get("close_request")
+    if close is not None and close.status == "waiting":
+        close.next_run_at = engine.now()
+    engine.touch(job)
+    engine.event(session, job, f"Duyệt đóng khi còn nợ {len(debts)} tài sản.", actor=user.upn)
+    await record(
+        session,
+        actor=user.actor,
+        module_id=MODULE_ID,
+        action="lifecycle.asset_debt_approved",
+        target_type="job",
+        target_id=str(job.id),
+        target_label=job.subject_label,
+        after={**debt, "assets": [d.get("name") for d in debts]},
+    )
+    await request_run(session, engine.PUMP_TASK_KEY, user.upn)
+    await session.commit()
+    await session.refresh(job)
+    return job_out(job)
 
 
 # ---------------------------------------------------------------- assignment

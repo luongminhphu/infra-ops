@@ -24,6 +24,7 @@ from app.core.timeutil import TZ
 from app.core.workflow.models import Job
 from app.core.xlsx import header, safe
 from app.modules.lifecycle.models import LifecycleRequest, ReconRow
+from app.modules.lifecycle.offboard_lock import ACCOUNT_STEPS
 from app.modules.lifecycle.queries import latest_run
 from app.modules.lifecycle.settings import LifecycleSettings
 from app.modules.lifecycle.settings import load as load_settings
@@ -53,7 +54,7 @@ HEADERS = [
     "Mã NV",
     "Họ tên",
     "Phòng ban",
-    "Ngày nghỉ việc",
+    "Ngày làm cuối",
     "Request ITSM",
     "Trạng thái xử lý",
     "Ngày IT hoàn tất",
@@ -74,10 +75,17 @@ class ReviewRow:
     biostar: str
     biostar_active: bool | None
     closed_on: date | None = None  # the day IT completed the offboard Job (Vietnam time)
+    account_locked: bool = False  # a lock step of the latest Job did it, or IT confirmed it afterwards
+    can_confirm_account: bool = False
 
     @property
     def done(self) -> bool:
-        return self.job_status == "completed" and self.assets_in_use == 0 and self.biostar_active is False
+        return (
+            self.job_status == "completed"
+            and self.account_locked
+            and self.assets_in_use == 0
+            and self.biostar_active is False
+        )
 
     @property
     def conclusion(self) -> str:
@@ -90,6 +98,8 @@ class ReviewRow:
             todo.append(f"còn {self.assets_in_use} tài sản")
         if self.biostar_active:
             todo.append("BioStar còn hoạt động")
+        if not self.account_locked:
+            todo.append("chưa xác nhận khoá tài khoản")
         return "Cần xử lý: " + ", ".join(todo) if todo else "Chưa đủ dữ liệu đối soát"
 
     @property
@@ -100,6 +110,8 @@ class ReviewRow:
             out.append(f"còn {self.assets_in_use} tài sản")
         if self.biostar_active:
             out.append("thẻ / vân tay ra vào còn hiệu lực")
+        if not self.account_locked:
+            out.append("chưa xác nhận khoá tài khoản")
         return out
 
     @property
@@ -125,7 +137,21 @@ class ReviewRow:
             "conclusion": self.conclusion,
             "hr_status": self.hr_status,
             "closed_on": self.closed_on.isoformat() if self.closed_on else None,
+            "account_locked": self.account_locked,
+            "can_confirm_account": self.can_confirm_account,
         }
+
+
+def account_locked(job: Job) -> bool:
+    if job.params.get("account_confirmed"):
+        return True
+    return any(
+        s.key in ACCOUNT_STEPS
+        and s.status == "done"
+        # Jobs from before the lock time only have account_disable, whose output names the account it disabled.
+        and ((s.output or {}).get("locked") is True or bool((s.output or {}).get("dn")))
+        for s in job.steps
+    )
 
 
 def month_range(month: date) -> tuple[date, date]:
@@ -161,7 +187,7 @@ async def review_rows(session: AsyncSession, month: date) -> list[ReviewRow]:
                 )
             ).all()
         }
-    jobs: dict[str, tuple[str, str, date | None]] = {}
+    jobs: dict[str, Job] = {}
     if emps:
         for j in (
             await session.scalars(
@@ -170,8 +196,7 @@ async def review_rows(session: AsyncSession, month: date) -> list[ReviewRow]:
                 .order_by(Job.created_at)
             )
         ).all():
-            closed = j.closed_at.astimezone(TZ).date() if j.closed_at and j.status == "completed" else None
-            jobs[j.subject_key] = (j.status, str(j.id), closed)  # latest job wins
+            jobs[j.subject_key] = j  # latest job wins
     rows = []
     for r in reqs:
         emp = r.employee_id or ""
@@ -181,7 +206,12 @@ async def review_rows(session: AsyncSession, month: date) -> list[ReviewRow]:
         in_use = None
         if assets and assets.get("status") != "skipped":
             in_use = int(str(assets.get("label", "0")).split()[0] or 0)
-        bs_active = None if not bs or bs.get("status") == "skipped" else bs.get("label") == "Hoạt động"
+        # A disabled user is "skipped" too in the reconciliation: only an unread system is unknown.
+        bs_active = None if not bs or bs.get("label") == "Chưa đọc được" else bs.get("label") == "Hoạt động"
+        job = jobs.get(emp)
+        locked = job is not None and account_locked(job)
+        completed = job is not None and job.status == "completed"
+        closed_at = job.closed_at if job and completed else None
         rows.append(
             ReviewRow(
                 employee_id=emp,
@@ -190,12 +220,14 @@ async def review_rows(session: AsyncSession, month: date) -> list[ReviewRow]:
                 effective_date=r.effective_date or first,
                 request=f"#{r.display_id or r.id}",
                 request_status=SDP_STATUS_VN.get((r.status or "").lower(), r.status or ""),
-                job_status=jobs[emp][0] if emp in jobs else None,
-                job_id=jobs[emp][1] if emp in jobs else None,
+                job_status=job.status if job else None,
+                job_id=str(job.id) if job else None,
                 assets_in_use=in_use,
                 biostar=bs.get("label") or "Chưa đọc",
                 biostar_active=bs_active,
-                closed_on=jobs[emp][2] if emp in jobs else None,
+                closed_on=closed_at.astimezone(TZ).date() if closed_at else None,
+                account_locked=locked,
+                can_confirm_account=completed and not locked,
             )
         )
     return rows
@@ -255,7 +287,7 @@ def render_email(rows: list[ReviewRow], month: date, sender: str) -> tuple[str, 
     )
     asks = [
         "Danh sách đã đủ – không thiếu nhân sự nghỉ việc nào trong tháng.",
-        "Họ tên, phòng ban và ngày nghỉ việc đúng.",
+        "Họ tên, phòng ban và ngày làm cuối đúng.",
     ]
     reply = "Vui lòng điền cột “HR xác nhận” trong file đính kèm và phản hồi email này."
     sign = sender or "IT Infra Support"
@@ -271,7 +303,7 @@ def render_email(rows: list[ReviewRow], month: date, sender: str) -> tuple[str, 
             else []
         ),
         *(
-            f"{i}. {r.employee_id} – {r.full_name} – {r.department or '—'} – nghỉ {r.effective_date:%d/%m/%Y} – "
+            f"{i}. {r.employee_id} – {r.full_name} – {r.department or '—'} – ngày làm cuối {r.effective_date:%d/%m/%Y} – "
             f"{r.request} – {r.hr_status}"
             for i, r in enumerate(rows, 1)
         ),

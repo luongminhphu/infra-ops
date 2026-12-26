@@ -44,7 +44,14 @@ from app.modules.lifecycle.stock import router as stock_router
 from app.modules.lifecycle.stocktake_api import next_action as stocktake_action
 from app.modules.lifecycle.stocktake_api import router as stocktake_router
 from app.modules.lifecycle.stocktake_record import STOCKTAKE_RECORD
-from app.modules.lifecycle.workflows import MAILBOX_RELEASE, OFFBOARD, ONBOARD, TITLE_CHANGE, TRANSFER
+from app.modules.lifecycle.workflows import (
+    ASSET_DEBT,
+    MAILBOX_RELEASE,
+    OFFBOARD,
+    ONBOARD,
+    TITLE_CHANGE,
+    TRANSFER,
+)
 
 
 async def _sync(session: AsyncSession) -> dict[str, Any]:
@@ -216,6 +223,7 @@ manifest = ModuleManifest(
         ONBOARD,
         OFFBOARD,
         MAILBOX_RELEASE,
+        ASSET_DEBT,
         TRANSFER,
         TITLE_CHANGE,
         REASSIGN_JOB,

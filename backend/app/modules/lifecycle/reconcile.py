@@ -360,20 +360,20 @@ def reconcile(
         if (
             row.kind == "offboard"
             and today_eff
-            and today_eff + timedelta(days=settings.offboard_grace_days) <= today
+            and today_eff + timedelta(days=settings.offboard_grace_days) < today  # they still work that day
         ):
             if sources.get("biostar") and bs and bs["active"]:
                 row.issues.append(
                     Issue(
                         "offboard_biostar_active",
-                        f"Nghỉ việc từ {fmt_date(today_eff, '?')} nhưng user BioStar vẫn hoạt động.",
+                        f"Ngày làm cuối {fmt_date(today_eff, '?')} đã qua nhưng user BioStar vẫn hoạt động.",
                     )
                 )
             if sources.get("assets") and in_use:
                 row.issues.append(
                     Issue(
                         "offboard_assets_in_use",
-                        f"Nghỉ việc từ {fmt_date(today_eff, '?')} nhưng còn {len(in_use)} tài sản đang gán.",
+                        f"Ngày làm cuối {fmt_date(today_eff, '?')} đã qua nhưng còn {len(in_use)} tài sản đang gán.",
                     )
                 )
         if (

@@ -592,12 +592,14 @@ async def _sync(
         from app.modules.lifecycle.jobs_api import (
             auto_create_jobs,
             cancel_closed_jobs,
+            refresh_last_days,
             reopen_reopened_jobs,
         )
 
         stats["jobs_created"] = await auto_create_jobs(session)
         stats["jobs_cancelled"] = await cancel_closed_jobs(session)
         stats["jobs_reopened"] = await reopen_reopened_jobs(session)
+        stats["jobs_redated"] = await refresh_last_days(session)
         from app.modules.lifecycle.assignment import sync_assignees
 
         stats["jobs_reassigned"] = await sync_assignees(session)

@@ -30,6 +30,7 @@ JOB_WORKFLOWS = (
     "lifecycle.transfer",
     "lifecycle.title_change",
     "lifecycle.mailbox_release",
+    "lifecycle.asset_debt",
 )
 
 

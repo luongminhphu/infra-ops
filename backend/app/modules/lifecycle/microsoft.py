@@ -30,6 +30,7 @@ from app.core.workflow import engine
 from app.core.workflow.definitions import StepContext, StepOutcome
 from app.modules.lifecycle import accounts
 from app.modules.lifecycle import transfer as tr
+from app.modules.lifecycle.offboard_lock import lock_gate, lock_line, transient
 from app.modules.lifecycle.parsing import name_key
 from app.modules.lifecycle.settings import LifecycleSettings, main_biostar
 from app.modules.lifecycle.settings import load as load_module_settings
@@ -759,12 +760,31 @@ async def _entra(g: GraphClient, eid: str, upn: str | None) -> tuple[dict[str, A
 NO_ENTRA = "Không thấy user trên Entra (theo Mã NV và UPN) – chưa kiểm tra / thu hồi phiên Entra."
 
 
+async def _reset_password(ctx: StepContext, c: AdClient, dn: str) -> str:
+    """Two random passwords, once per Job; returns a warning (disabling stays the main control)."""
+    if (ctx.step.output or {}).get("password_reset"):
+        return ""
+    try:
+        await c.set_password_random(dn)
+        await c.set_password_random(dn)
+    except Exception as exc:
+        return f" Cảnh báo: chưa đặt lại được mật khẩu ({_err(exc)}) – đặt lại thủ công trên ADUC."
+    # Set on the step itself so it survives a waiting run without going into the audit "after".
+    ctx.step.output = {**(ctx.step.output or {}), "password_reset": True}
+    return ""
+
+
 async def account_disable(ctx: StepContext) -> StepOutcome:
     s = await load_module_settings(ctx.session)
-    if not ms_enabled(s):
-        return StepOutcome("skipped", DISABLED)
+    if gate := await lock_gate(ctx, s):
+        return gate
+    if not ms_enabled(s):  # turned off after the Job was created: never finish without locking the account
+        return StepOutcome(
+            "failed", f"{DISABLED} Bật lại rồi chạy lại, hoặc huỷ Job và tạo lại để khoá thủ công."
+        )
     eid = str(_emp(ctx).get("id") or "")
     before: dict[str, Any] | None = None
+    locked = False  # before_state is stored only once the account is locked: until then the lock time applies
     try:
         # AD first and independent of Graph: a Graph outage must never leave a leaver's account enabled.
         async with ad(ctx, Purpose.WRITE) as c:
@@ -781,10 +801,18 @@ async def account_disable(ctx: StepContext) -> StepOutcome:
             newly = not uac & 0x2
             if newly:
                 await c.disable(dn)  # reads UAC again, flips only the disabled bit
+            locked = True
+            warning = await _reset_password(ctx, c, dn)
     except AppError:
         raise
     except Exception as exc:
-        return StepOutcome("failed", f"Không vô hiệu được tài khoản: {_err(exc)}", before_state=before)
+        msg = f"Không vô hiệu được tài khoản: {_err(exc)}"
+        before = before if locked else None
+        if transient(exc):
+            return StepOutcome(
+                "waiting", f"{msg} Thử lại sau 2 phút.", before_state=before, retry_in_seconds=120
+            )
+        return StepOutcome("failed", msg, before_state=before)
     out = {"dn": dn, "sam": user.get("sAMAccountName"), "upn": user.get("userPrincipalName")}
     try:
         async with graph(ctx, Purpose.WRITE) as g:
@@ -841,7 +869,7 @@ async def account_disable(ctx: StepContext) -> StepOutcome:
         if out["entra_checked"]
         else (f"Đã vô hiệu tài khoản {out['sam']} trên AD. {NO_ENTRA}")
     )
-    return StepOutcome("done", msg, out, before_state=before)
+    return StepOutcome("done", msg + warning, {**out, "locked": True}, before_state=before)
 
 
 async def _preview_account(ctx: StepContext) -> list[str]:
@@ -865,7 +893,9 @@ async def _preview_account(ctx: StepContext) -> list[str]:
 async def preview_account_disable(ctx: StepContext) -> list[str]:
     return [
         *await _preview_account(ctx),
-        "Vô hiệu tài khoản AD, thu hồi phiên đăng nhập Entra, chờ Entra ID báo đã vô hiệu rồi thu hồi lần nữa.",
+        "Vô hiệu tài khoản AD, đặt lại mật khẩu ngẫu nhiên, thu hồi phiên đăng nhập Entra, chờ Entra ID báo đã "
+        "vô hiệu rồi thu hồi lần nữa.",
+        lock_line(ctx.params),
     ]
 
 

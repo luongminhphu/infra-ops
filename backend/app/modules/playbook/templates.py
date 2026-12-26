@@ -133,7 +133,8 @@ OFFBOARD: dict[str, Any] = {
                 "Tiếp nhận request nghỉ việc trên SDP",
                 "Request nghỉ việc từ RTR được đồng bộ về infra-ops và tạo **Job offboard nháp**.\n\n"
                 "- Nhận Job trên trang chính (hàng đợi team) hoặc trong Job\n"
-                "- Đọc **ngày nghỉ (ngày hiệu lực)**: khoá ra vào và tài khoản đúng ngày này, không sớm hơn",
+                "- Bắt đầu Job **trước ngày làm cuối**: ngày hiệu lực là ngày làm cuối, app khoá tài khoản và ra vào lúc "
+                "**17:30** ngày đó (đổi giờ được trong Job)",
                 [("", "complete")],
                 [("lifecycle.requests", "Xem request RTR"), ("lifecycle.jobs", "Mở Job offboard")],
             ),
@@ -152,19 +153,17 @@ OFFBOARD: dict[str, Any] = {
                 "Đối soát tài khoản và tài sản theo Mã NV",
                 "Trang Đối soát cho biết nhân viên đang có: user BioStar, user SDP, **tài sản đang gán**.\n\n"
                 "Họ tên hoặc phòng ban khác giữa các hệ thống: xác nhận với HR trước khi khoá.",
-                [("", "biostar")],
+                [("", "account_disable")],
                 [("lifecycle.reconciliation", "Đối soát theo Mã NV")],
             ),
+            "account_disable": _step("Vô hiệu hoá tài khoản AD", "", [("", "account_lock_manual")]),
+            "account_lock_manual": _step("Khoá tài khoản AD / email bằng tay", "", [("", "biostar")]),
             "biostar": _step(
                 "Khoá ra vào BioStar",
-                "Bước đầu của Job offboard: vô hiệu hoá / xoá user BioStar theo cấu hình module, nhập lại Mã NV để "
-                "xác nhận. Khoá ra vào **không chờ** thu hồi thiết bị.",
-                [("", "account_disable")],
+                "",
+                [("", "has_laptop")],
                 [("lifecycle.jobs", "Làm bước trong Job")],
             ),
-            "account_disable": _step("Vô hiệu hoá tài khoản AD", "", [("", "mailbox_handover")]),
-            "mailbox_handover": _step("Bàn giao mailbox", "", [("", "ad_move_ban")]),
-            "ad_move_ban": _step("Chuyển tài khoản sang OU khoá", "", [("", "has_laptop")]),
             "has_laptop": _step(
                 "Nhân viên đang giữ laptop?",
                 "App tự kiểm tra từ lần đối soát gần nhất.",
@@ -190,7 +189,8 @@ OFFBOARD: dict[str, Any] = {
                 "Thiết bị thiếu, hỏng hoặc chưa trả",
                 f"{ADJUST}\n\n"
                 "Ghi rõ trên biên bản, báo quản lý trực tiếp và HR để xử lý theo quy định (bồi hoàn / trừ khi quyết "
-                "toán). Thiết bị chưa trả: hẹn ngày, Job giữ ở trạng thái chờ.",
+                "toán). Thiết bị chưa trả: Supervisor duyệt hạn trả trong Job, app tạo Job **Thu hồi tài sản còn nợ** để theo "
+                "dõi tiếp.",
                 [("", "to_store")],
             ),
             "to_store": _step(
@@ -204,9 +204,11 @@ OFFBOARD: dict[str, Any] = {
                 "Biên bản thu hồi",
                 "Job lập **Biên bản Thu hồi** từ kết quả thu hồi. Chốt số → in → nhân viên và IT ký → tải bản đã ký "
                 "lên (Job đính kèm vào request SDP).",
-                [("", "rtr_checklist")],
+                [("", "mailbox_handover")],
                 [("lifecycle.documents", "Biên bản"), ("lifecycle.jobs", "Mở Job offboard")],
             ),
+            "mailbox_handover": _step("Bàn giao mailbox", "", [("", "ad_move_ban")]),
+            "ad_move_ban": _step("Chuyển tài khoản sang OU khoá", "", [("", "rtr_checklist")]),
             "rtr_checklist": _step("Cập nhật checklist RTR", "", [("", "close")]),
             "close": _step(
                 "Đóng request SDP",
@@ -694,8 +696,9 @@ JOB_STEPS = {
         "close": ("close_request", ""),
     }),
     "offboard": ("lifecycle.offboard", {
-        "biostar": ("biostar_offboard", "Khoá đúng ngày nghỉ – **không chờ** thu hồi thiết bị."),
-        "account_disable": ("account_disable", MS_NOTE),
+        "account_disable": ("account_disable", MS_NOTE + " Nhập Mã NV trước; app tự khoá lúc 17:30 ngày làm cuối, **không chờ** SDP hay thiết bị."),
+        "account_lock_manual": ("account_lock_manual", "Chỉ dùng khi tắt tích hợp Microsoft: IT khoá tay lúc 17:30 ngày làm cuối, kèm bằng chứng."),
+        "biostar": ("biostar_offboard", "Khoá trên mọi hệ thống BioStar cùng giờ khoá tài khoản – **không chờ** thu hồi thiết bị."),
         "mailbox_handover": ("mailbox_handover", MS_NOTE),
         "ad_move_ban": ("ad_move_ban", MS_NOTE + " Làm tay: chuyển tài khoản đã vô hiệu vào OU `Ban_Users`."),
         "collect": ("collect_assets", "Thiếu, hỏng hoặc chưa trả: đi nhánh bên dưới để báo quản lý trực tiếp và HR."),
