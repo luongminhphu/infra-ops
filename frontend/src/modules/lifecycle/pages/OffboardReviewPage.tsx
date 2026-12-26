@@ -1,12 +1,14 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router-dom";
 import { AlertTriangle, ChevronRight, Download, Mail, UserCheck } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/core/api/client";
+import { useAuth } from "@/core/auth/AuthProvider";
 import { Button } from "@/core/ui/button";
+import { Dialog } from "@/core/ui/dialog";
 import { EmptyState, ErrorState, LoadingRows, Mono, PageHeader } from "@/core/ui/feedback";
-import { Field, Select } from "@/core/ui/field";
+import { Field, Select, Textarea } from "@/core/ui/field";
 import { HelpTip } from "@/core/ui/help-tip";
 import { StatusBadge } from "@/core/ui/status";
 import { formatDate } from "@/core/lib/format";
@@ -24,6 +26,8 @@ interface ReviewItem {
   assets_in_use: number | null;
   biostar: string;
   biostar_active: boolean | null;
+  account_locked: boolean;
+  can_confirm_account: boolean;
   done: boolean;
   conclusion: string;
   hr_status: string; // what HR reads in the e-mail and Excel
@@ -115,8 +119,8 @@ export function OffboardReviewPage() {
           <p className="pb-2 text-sm text-muted">
             {d.items.length} người nghỉ việc ({formatDate(d.from)} – {formatDate(d.to)}){d.hr_review_to.length > 0 && <> · Email gửi đến: {d.hr_review_to.join(", ")}</>}
             <HelpTip title="Số liệu lấy từ đâu" className="ml-1">
-              <span className="block">Danh sách: request ITSM (SDP) loại nghỉ việc có ngày hiệu lực trong tháng. Trạng thái xử lý: “Đã thu hồi” khi Job offboard hoàn tất, không còn tài sản và ra vào BioStar đã khoá (theo lần đồng bộ gần nhất).</span>
-              <span className="block">Email và file Excel gửi HR chỉ có Mã NV, họ tên, phòng ban, ngày nghỉ, request, trạng thái và ngày IT hoàn tất – chi tiết kỹ thuật chỉ hiện ở trang này. File có cột “HR xác nhận” để HR điền và gửi lại; lưu email đã gửi làm bằng chứng rà soát.</span>
+              <span className="block">Danh sách: request ITSM (SDP) loại nghỉ việc có ngày làm cuối (ngày hiệu lực) trong tháng. Trạng thái xử lý: “Đã thu hồi” khi Job offboard hoàn tất, tài khoản AD/email đã xác nhận khoá, không còn tài sản và ra vào BioStar đã khoá (theo lần đồng bộ gần nhất).</span>
+              <span className="block">Email và file Excel gửi HR chỉ có Mã NV, họ tên, phòng ban, ngày làm cuối, request, trạng thái và ngày IT hoàn tất – chi tiết kỹ thuật chỉ hiện ở trang này. File có cột “HR xác nhận” để HR điền và gửi lại; lưu email đã gửi làm bằng chứng rà soát.</span>
             </HelpTip>
           </p>
         )}
@@ -134,7 +138,7 @@ export function OffboardReviewPage() {
               {d.items.map((r) => (
                 <li key={`${r.employee_id}-${r.request}`} className="rounded-md border border-line bg-surface p-3">
                   <p className="font-medium">{r.full_name} <Mono className="text-sm text-muted">{r.employee_id}</Mono></p>
-                  <p className="mt-0.5 mb-2 text-sm text-muted">{r.department || "—"} · nghỉ {formatDate(r.effective_date)} · {r.request} {r.request_status}{r.done && r.closed_on ? ` · IT xong ${formatDate(r.closed_on)}` : ""}</p>
+                  <p className="mt-0.5 mb-2 text-sm text-muted">{r.department || "—"} · làm cuối {formatDate(r.effective_date)} · {r.request} {r.request_status}{r.done && r.closed_on ? ` · IT xong ${formatDate(r.closed_on)}` : ""}</p>
                   <Progress r={r} />
                 </li>
               ))}
@@ -144,7 +148,7 @@ export function OffboardReviewPage() {
                 <caption className="sr-only">Nhân sự nghỉ việc tháng {month}</caption>
                 <thead className="bg-surface-2 text-sm text-muted">
                   <tr>
-                    {["Nhân viên", "Ngày nghỉ", "Request ITSM", "Trạng thái xử lý", "Ngày IT hoàn tất"].map((h) => (
+                    {["Nhân viên", "Ngày làm cuối", "Request ITSM", "Trạng thái xử lý", "Ngày IT hoàn tất"].map((h) => (
                       <th key={h} scope="col" className="whitespace-nowrap px-3 py-2 font-semibold">{h}</th>
                     ))}
                   </tr>
@@ -179,6 +183,7 @@ export function OffboardReviewPage() {
 function Progress({ r }: { r: ReviewItem }) {
   if (r.done) return <StatusBadge status="done" label="Đã thu hồi" />;
   const open: string[] = [];
+  if (!r.account_locked) open.push("Tài khoản AD/email: chưa xác nhận khoá");
   if (r.job_status !== "completed") open.push(r.job_status ? `Job offboard: ${JOB_STATUS[r.job_status].label}` : "Chưa có Job offboard");
   if (r.assets_in_use === null) open.push("Tài sản: chưa đối soát");
   else if (r.assets_in_use) open.push(`Còn ${r.assets_in_use} tài sản`);
@@ -188,8 +193,45 @@ function Progress({ r }: { r: ReviewItem }) {
     <div className="grid justify-items-start gap-1">
       <StatusBadge status="warning" label="Đang xử lý" />
       <span className="text-sm text-muted text-pretty">{open.join(" · ")}</span>
+      <ConfirmAccount r={r} />
       <RowAction r={r} />
     </div>
+  );
+}
+
+/** Old jobs have no lock step: a supervisor states that the AD account / mailbox is locked. */
+function ConfirmAccount({ r }: { r: ReviewItem }) {
+  const { can } = useAuth();
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState("");
+  const confirm = useMutation({
+    mutationFn: () => api(`/api/lifecycle/offboard-review/${r.job_id}/confirm-account`, { method: "POST", json: { note: note.trim() } }),
+    onSuccess: () => {
+      setOpen(false);
+      toast.success("Đã ghi nhận xác nhận khoá tài khoản.");
+      void qc.invalidateQueries({ queryKey: ["lifecycle", "offboard-review"] });
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  if (r.account_locked || !r.can_confirm_account || !r.job_id || !can("lifecycle.job.assign")) return null;
+  return (
+    <>
+      <Button size="sm" onClick={() => { setNote(""); setOpen(true); }}>
+        <UserCheck className="size-4" aria-hidden="true" />Xác nhận đã khoá
+      </Button>
+      <Dialog
+        open={open}
+        onClose={() => setOpen(false)}
+        title={`Xác nhận đã khoá AD/email – ${r.full_name}`}
+        size="sm"
+        footer={<><Button onClick={() => setOpen(false)}>Huỷ</Button><Button variant="primary" disabled={note.trim().length < 3} loading={confirm.isPending} onClick={() => confirm.mutate()}>Xác nhận</Button></>}
+      >
+        <Field label="Ghi chú" required hint="Đã kiểm tra gì, ở đâu (ít nhất 3 ký tự). Ghi vào Nhật ký kiểm tra.">
+          <Textarea rows={2} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
+        </Field>
+      </Dialog>
+    </>
   );
 }
 

@@ -1,11 +1,12 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
 
 const perms = vi.hoisted(() => ({ assign: true }));
-vi.mock("@/core/auth/AuthProvider", () => ({ useAuth: () => ({ can: (p: string) => perms.assign && p === "lifecycle.job.assign" }) }));
+vi.mock("@/core/auth/AuthProvider", () => ({ useAuth: () => ({ can: (p: string) => (p === "lifecycle.job.assign" ? perms.assign : p === "lifecycle.job.execute") }) }));
 
-import { AccountPlanForm, DraftConfig, MailboxHandoverPanel, RtrChecklistPanel, TransferPlanForm } from "./JobStepPanels";
+import { AccountPlanForm, AssetDebtPanel, CollectAssetsForm, DraftConfig, LockTimeOption, MailboxHandoverPanel, RtrChecklistPanel, TransferPlanForm } from "./JobStepPanels";
 import type { Job, JobStep } from "../jobs";
 
 const step = (output: Record<string, unknown>) => ({ key: "x", output } as unknown as JobStep);
@@ -55,7 +56,7 @@ describe("RtrChecklistPanel", () => {
   });
 });
 
-const offboard = (params: Record<string, unknown>) => ({ id: "j1", params: { kind: "offboard", ...params } } as unknown as Job);
+const offboard = (params: Record<string, unknown>) => ({ id: "j1", workflow_key: "lifecycle.offboard", status: "draft", steps: [], params: { kind: "offboard", ...params } } as unknown as Job);
 const draft = (job: Job) => render(<QueryClientProvider client={new QueryClient()}><DraftConfig job={job} saving={false} onSave={vi.fn()} /></QueryClientProvider>);
 
 describe("mailbox option", () => {
@@ -179,5 +180,65 @@ describe("TransferPlanForm", () => {
   it("cannot be submitted while the plan is blocked", () => {
     show({ blocked: true, warnings: ["Không đọc được AD"] });
     expect((screen.getByRole("button", { name: "Chốt kế hoạch thuyên chuyển" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("LockTimeOption", () => {
+  beforeAll(() => {
+    HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.setAttribute("open", ""); };
+    HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) { this.removeAttribute("open"); };
+  });
+  beforeEach(() => { perms.assign = true; });
+  const show = (over: Partial<Job> = {}, onSave = vi.fn()) => {
+    render(<LockTimeOption job={{ ...offboard({ effective_date: "2099-12-31" }), ...over } as Job} saving={false} onSave={onSave} />);
+    return onSave;
+  };
+  const change = (value: string) => {
+    fireEvent.click(screen.getByRole("button", { name: "Đổi giờ khoá" }));
+    fireEvent.change(screen.getByLabelText(/Giờ khoá \(giờ Việt Nam\)/), { target: { value } });
+    return screen.getByRole("button", { name: "Lưu giờ khoá" }) as HTMLButtonElement;
+  };
+  it("shows the default and saves a later time as Vietnam time", () => {
+    const onSave = show();
+    expect(screen.getByText(/17:30 ngày 31\/12\/2099 \(ngày làm cuối\)/)).toBeTruthy();
+    fireEvent.click(change("2099-12-31T20:00"));
+    expect(onSave).toHaveBeenCalledWith({ lock_at: "2099-12-31T20:00:00+07:00" });
+  });
+  it("only lets the lock move earlier without lifecycle.job.assign", () => {
+    perms.assign = false;
+    show();
+    expect(change("2099-12-31T17:31").disabled).toBe(true);
+    expect(change("2099-12-31T17:30").disabled).toBe(false);
+  });
+  it("is text only once a lock step has written", () => {
+    show({ steps: [{ key: "biostar_offboard", status: "failed", before_state: {} } as unknown as JobStep] });
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});
+
+describe("AssetDebtPanel", () => {
+  const job = (params: Record<string, unknown> = {}) => ({ ...offboard(params), status: "waiting", version: 3, steps: [{ key: "collect_assets", status: "done", output: { returned: [{ id: "a1", name: "Laptop", condition: "not_returned" }] } }] }) as unknown as Job;
+  const show = (j: Job) => render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><AssetDebtPanel job={j} /></MemoryRouter></QueryClientProvider>);
+  it("lets only an assigner approve", () => {
+    perms.assign = true;
+    const { unmount } = show(job());
+    expect(screen.getByRole("button", { name: "Duyệt đóng khi còn nợ tài sản" })).toBeTruthy();
+    unmount();
+    perms.assign = false;
+    show(job());
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByText(/Chờ Supervisor duyệt/)).toBeTruthy();
+  });
+  it("links to the debt job once approved", () => {
+    show(job({ debt: { job_id: "j2", by: "sup", due: "2026-12-31", reason: "mất" } }));
+    expect(screen.getByRole("link").getAttribute("href")).toBe("/lifecycle/jobs/j2");
+  });
+  it("offers no \"not returned\" in the debt job", () => {
+    const onSubmit = vi.fn();
+    render(<CollectAssetsForm debt busy={false} onSubmit={onSubmit} step={step({ assets: [{ id: "a1", name: "Laptop" }] })} />);
+    expect(screen.queryByRole("option", { name: "Chưa thu hồi" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Tình trạng Laptop"), { target: { value: "good" } });
+    fireEvent.click(screen.getByRole("button", { name: "Xác nhận thu hồi" }));
+    expect(onSubmit).toHaveBeenCalled();
   });
 });

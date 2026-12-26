@@ -1,5 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
+import { formatInTimeZone } from "date-fns-tz";
 import { api } from "@/core/api/client";
+import { TIME_ZONE } from "@/core/lib/format";
 import type { Status } from "@/core/ui/status";
 
 export type JobStatus = "draft" | "scheduled" | "running" | "waiting" | "failed" | "completed" | "cancelled";
@@ -18,6 +20,8 @@ export interface JobStep {
   kind: "auto" | "manual";
   status: StepStatus;
   seq: number;
+  /** Its prerequisites are met (independent steps can be ready next to the current one). */
+  ready: boolean;
   description: string;
   writes: string[];
   skippable: boolean;
@@ -58,7 +62,7 @@ export type JobListStep = Omit<JobStep, "before_state" | "output" | "checklist" 
 export type JobListItem = Omit<Job, "assignments" | "steps"> & { steps: JobListStep[] };
 
 /** Onboard / offboard / transfer (the reassignment workflow is an internal helper). */
-export const JOB_WORKFLOWS = "lifecycle.onboard,lifecycle.offboard,lifecycle.transfer,lifecycle.title_change,lifecycle.mailbox_release";
+export const JOB_WORKFLOWS = "lifecycle.onboard,lifecycle.offboard,lifecycle.transfer,lifecycle.title_change,lifecycle.mailbox_release,lifecycle.asset_debt";
 
 export interface Evidence {
   id: string;
@@ -90,6 +94,10 @@ export interface Job {
     assets?: JobAsset[];
     options?: { mailbox_handover?: boolean };
     microsoft?: boolean;
+    /** Lock time set by a person; only valid while `for` is still the effective date. */
+    lock?: { at: string; for: string };
+    /** Supervisor approved closing the offboard while assets are still out. */
+    debt?: { job_id: string; by: string; at: string; due: string; reason: string };
     sdp_user_id: string | null;
     sdp_user_name: string | null;
   };
@@ -139,7 +147,43 @@ export function idleText(minutes: number): string {
   return minutes >= 60 * 24 ? `${Math.floor(minutes / 1440)} ngày` : minutes >= 60 ? `${Math.floor(minutes / 60)} giờ` : `${minutes} phút`;
 }
 
-export function jobStatusLabel(job: Pick<JobListItem, "status" | "current_step" | "steps"> & { stalled_minutes?: number | null }): string {
+/** Steps that cut the leaver's account / door access; they wait for the lock time. */
+export const LOCK_STEPS = new Set(["account_disable", "account_lock_manual", "biostar_offboard"]);
+type LockParams = Partial<Pick<Job["params"], "effective_date" | "lock">>;
+
+/** 17:30 Vietnam time on the last working day, or null without a date. */
+export function defaultLockTime(effective: string | null | undefined): Date | null {
+  return effective ? new Date(`${effective}T17:30:00+07:00`) : null;
+}
+
+export function lockTime(job: { params?: LockParams }): Date | null {
+  const eff = job.params?.effective_date || null;
+  const lock = job.params?.lock;
+  return lock && (lock.for || null) === eff ? new Date(lock.at) : defaultLockTime(eff);
+}
+
+export const formatLockTime = (d: Date) => formatInTimeZone(d, TIME_ZONE, "HH:mm dd/MM/yyyy");
+
+const awaitsConfirm = (s: JobListStep) => s.status === "waiting" && s.requires_confirm && !s.confirmed_at;
+const later = (iso: string | null | undefined) => !!iso && new Date(iso).getTime() > Date.now();
+
+/** The time a step is deliberately waiting for (nobody has to act before it), else null. */
+export function scheduledAt(job: { params?: LockParams }, s: JobListStep): Date | null {
+  if (s.status !== "waiting" || awaitsConfirm(s) || !later(s.next_run_at)) return null;
+  const lock = LOCK_STEPS.has(s.key) ? lockTime(job) : null;
+  if (lock && lock.getTime() > Date.now()) return lock;
+  // An automatic step past the lock time is only retrying.
+  return s.kind === "manual" ? new Date(s.next_run_at!) : null;
+}
+
+/** A person has to do something on this step now (callers also check `ready`). */
+export function needsPerson(s: JobListStep): boolean {
+  return s.status === "verify" || s.status === "failed" || awaitsConfirm(s) || (s.kind === "manual" && s.status === "waiting" && !later(s.next_run_at));
+}
+
+type Summary = Pick<JobListItem, "status" | "current_step" | "steps"> & { stalled_minutes?: number | null; params?: LockParams };
+
+export function jobStatusLabel(job: Summary): string {
   if (job.stalled_minutes) {
     const cur = job.steps.find((x) => x.key === job.current_step);
     return `Đứng yên ${idleText(job.stalled_minutes)}${cur ? ` ở bước ${cur.seq}` : ""}`;
@@ -147,6 +191,8 @@ export function jobStatusLabel(job: Pick<JobListItem, "status" | "current_step" 
   const s = job.status === "waiting" ? job.steps.find((x) => x.key === job.current_step) : undefined;
   if (!s) return JOB_STATUS[job.status].label;
   const at = `bước ${s.seq}`;
+  const planned = scheduledAt(job, s);
+  if (planned) return `Hẹn ${LOCK_STEPS.has(s.key) ? "khoá" : "chạy"} lúc ${formatLockTime(planned)}`;
   if (s.status === "verify") return `Chờ Operator kiểm tra ${at}`;
   if (s.requires_confirm && !s.confirmed_at && s.status === "waiting") return `Chờ nhập lại Mã NV ở ${at}`;
   if (s.kind === "manual") return `Chờ Operator thực hiện ${at}`;
@@ -154,12 +200,14 @@ export function jobStatusLabel(job: Pick<JobListItem, "status" | "current_step" 
 }
 
 /** What the operator has to do now on a running job – an instruction, or that nothing is needed. */
-export function operatorTask(job: Pick<JobListItem, "status" | "current_step" | "steps"> & { stalled_minutes?: number | null }): { act: boolean; text: string } {
+export function operatorTask(job: Summary): { act: boolean; text: string } {
   const s = job.steps.find((x) => x.key === job.current_step);
   const at = s ? `bước ${s.seq} “${s.title}”` : "bước hiện tại";
-  if (job.status === "failed") return { act: true, text: `Bạn cần: đọc lỗi ở ${at}, sửa nguyên nhân rồi bấm Chạy lại bước (không rõ thì báo Supervisor).` };
+  if (job.status === "failed" && (!s || s.status === "failed")) return { act: true, text: `Bạn cần: đọc lỗi ở ${at}, sửa nguyên nhân rồi bấm Chạy lại bước (không rõ thì báo Supervisor).` };
   if (job.stalled_minutes) return { act: false, text: `Không cần làm gì ở ${at}: hệ thống chưa chạy được bước tự động – báo Quản trị kiểm tra dịch vụ chạy nền, Job tự chạy tiếp sau đó.` };
-  if (job.status === "waiting" && s) {
+  if ((job.status === "waiting" || job.status === "failed") && s) {
+    const planned = scheduledAt(job, s);
+    if (planned) return { act: false, text: `Chưa cần làm gì ở ${at}: hẹn ${LOCK_STEPS.has(s.key) ? "khoá" : "chạy"} lúc ${formatLockTime(planned)}.` };
     if (s.status === "verify") return { act: true, text: `Bạn cần: kiểm tra kết quả ${at} theo danh sách bên dưới rồi xác nhận.` };
     if (s.requires_confirm && !s.confirmed_at) return { act: true, text: `Bạn cần: nhập lại Mã NV để hệ thống chạy ${at}.` };
     if (s.kind === "manual") return { act: true, text: `Bạn cần: thực hiện ${at} rồi xác nhận hoàn tất.` };
@@ -168,7 +216,7 @@ export function operatorTask(job: Pick<JobListItem, "status" | "current_step" | 
   return { act: false, text: `Không cần làm gì: hệ thống đang chạy ${at}, trang tự cập nhật.` };
 }
 
-export const WORKFLOW_LABEL: Record<string, string> = { "lifecycle.onboard": "Onboard", "lifecycle.offboard": "Offboard", "lifecycle.transfer": "Thuyên chuyển", "lifecycle.title_change": "Đổi chức danh", "lifecycle.mailbox_release": "Hết hạn giữ mailbox" };
+export const WORKFLOW_LABEL: Record<string, string> = { "lifecycle.onboard": "Onboard", "lifecycle.offboard": "Offboard", "lifecycle.transfer": "Thuyên chuyển", "lifecycle.title_change": "Đổi chức danh", "lifecycle.mailbox_release": "Hết hạn giữ mailbox", "lifecycle.asset_debt": "Thu hồi tài sản còn nợ" };
 /** Request kinds that get a Job, with the label used on buttons and headings. */
 export const JOB_KIND_LABEL: Record<string, string> = { onboard: "onboard", offboard: "offboard", transfer: "thuyên chuyển", title_change: "đổi chức danh" };
 export const SYSTEM_WRITE_LABEL: Record<string, string> = { sdp: "ServiceDesk Plus", biostar: "BioStar" };
@@ -177,7 +225,12 @@ export function useJob(id: string) {
   return useQuery({
     queryKey: ["job", id],
     queryFn: () => api<Job>(`/api/core/jobs/${id}`),
-    refetchInterval: (q) => (q.state.data && ["running", "waiting", "scheduled"].includes(q.state.data.status) ? 4000 : false),
+    refetchInterval: (q) => {
+      const j = q.state.data;
+      // A failed job keeps running the steps that do not depend on the failed one.
+      const moving = j && (["running", "waiting", "scheduled"].includes(j.status) || (j.status === "failed" && j.steps.some((s) => s.ready && ["pending", "in_progress", "waiting"].includes(s.status))));
+      return moving ? 4000 : false;
+    },
   });
 }
 

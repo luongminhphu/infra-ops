@@ -1,19 +1,22 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Ban, Check, Copy, FileText, Minus, Plus, RefreshCw, Search, ShoppingCart, Trash2, X } from "lucide-react";
-import { api } from "@/core/api/client";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle, Ban, Check, Clock, Copy, FileText, Lock, Minus, Plus, RefreshCw, Search, ShoppingCart, Trash2, X } from "lucide-react";
+import { formatInTimeZone } from "date-fns-tz";
+import { toast } from "sonner";
+import { api, errorMessage } from "@/core/api/client";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { Button } from "@/core/ui/button";
+import { DateInput } from "@/core/ui/date-input";
 import { Dialog } from "@/core/ui/dialog";
 import { EmptyState, LoadingRows, Mono } from "@/core/ui/feedback";
 import { From } from "@/core/ui/wizard";
 import { Field, Input, Select, Switch, Textarea } from "@/core/ui/field";
 import { HelpTip } from "@/core/ui/help-tip";
-import { formatDate, formatDateTime } from "@/core/lib/format";
+import { formatDate, formatDateTime, isoDateVn, TIME_ZONE } from "@/core/lib/format";
 import { useDebounced } from "@/core/lib/useDebounced";
 import { buyLink } from "../buy";
-import type { Job, JobAsset, JobStep } from "../jobs";
+import { defaultLockTime, formatLockTime, LOCK_STEPS, lockTime, type Job, type JobAsset, type JobStep } from "../jobs";
 
 const CONDITIONS = { good: "Tốt", damaged: "Hỏng", missing_accessory: "Thiếu phụ kiện", not_returned: "Chưa thu hồi" } as const;
 type Cond = keyof typeof CONDITIONS;
@@ -86,7 +89,7 @@ export function AssetPicker({ open, onClose, selected, onPick }: { open: boolean
 }
 
 /** Draft configuration of an onboard job: SDP user + assets to assign. */
-export interface ParamsPatch { assets?: JobAsset[]; sdp_user_id?: string; sdp_user_name?: string; clear_sdp_user?: boolean; mailbox_handover?: boolean }
+export interface ParamsPatch { assets?: JobAsset[]; sdp_user_id?: string; sdp_user_name?: string; clear_sdp_user?: boolean; mailbox_handover?: boolean; lock_at?: string }
 
 /** Offboard "keep the mailbox" switch; only for jobs that have the Microsoft steps. Warns when it is on but no retained OU is configured. */
 export function MailboxOption({ job, onSave, saving }: { job: Job; onSave: (patch: ParamsPatch) => void; saving: boolean }) {
@@ -112,6 +115,114 @@ export function MailboxOption({ job, onSave, saving }: { job: Job; onSave: (patc
   );
 }
 
+/** Offboard: when accounts and door access are locked, and changing that time (before any lock step has written). */
+export function LockTimeOption({ job, onSave, saving }: { job: Job; onSave: (patch: ParamsPatch) => void; saving: boolean }) {
+  const { can } = useAuth();
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState("");
+  const at = lockTime(job);
+  const dflt = defaultLockTime(job.params.effective_date);
+  const mayDelay = can("lifecycle.job.assign");
+  const started = (job.steps ?? []).some((s) => LOCK_STEPS.has(s.key) && (!!s.before_state || s.status === "verify" || s.status === "done"));
+  const editable = can("lifecycle.job.execute") && !started && !["completed", "cancelled"].includes(job.status);
+  // datetime-local has no zone: it is always read and written as Vietnam time.
+  const picked = value ? new Date(`${value}:00+07:00`) : null;
+  const tooLate = !mayDelay && !!picked && !!dflt && picked > dflt;
+  const now = new Date();
+  // "Khoá ngay" is pointless once the time has passed, and past the default it would count as a delay.
+  const canNow = (!at || at > now) && (mayDelay || !dflt || now <= dflt);
+  return (
+    <div className="space-y-2 text-sm">
+      <p className="flex items-start gap-1.5 font-medium">
+        <Lock className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+        <span>
+          Khoá tài khoản và ra vào: {at ? `${formatInTimeZone(at, TIME_ZONE, "HH:mm")} ngày ${formatDate(at)}` : "chưa có giờ (request thiếu ngày hiệu lực)"}
+          {at && dflt && at.getTime() === dflt.getTime() ? " (ngày làm cuối)" : at && job.params.lock ? " (đã đổi)" : ""}
+        </span>
+      </p>
+      {editable && (
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" disabled={saving} onClick={() => { setValue(at ? formatInTimeZone(at, TIME_ZONE, "yyyy-MM-dd'T'HH:mm") : ""); setOpen(true); }}>
+            <Clock className="size-4" aria-hidden="true" />Đổi giờ khoá
+          </Button>
+          {canNow && (
+            <Button size="sm" disabled={saving} onClick={() => onSave({ lock_at: new Date().toISOString() })}>
+              <Lock className="size-4" aria-hidden="true" />Khoá ngay
+            </Button>
+          )}
+          <span className="self-center text-muted">Khoá sớm hơn thì phải nhập lại Mã NV ở bước khoá BioStar / tài khoản.</span>
+        </div>
+      )}
+      {editable && !mayDelay && <p className="text-muted">Bạn chỉ đổi được sang sớm hơn{dflt ? ` hoặc bằng ${formatLockTime(dflt)}` : ""}; dời muộn hơn cần quyền “Chuyển Job” (quản lý/giám sát).</p>}
+      <Dialog
+        open={open}
+        onClose={() => setOpen(false)}
+        title="Đổi giờ khoá"
+        size="sm"
+        footer={
+          <>
+            <Button onClick={() => setOpen(false)}>Huỷ</Button>
+            <Button variant="primary" disabled={!picked || tooLate} loading={saving} onClick={() => { onSave({ lock_at: `${value}:00+07:00` }); setOpen(false); }}>Lưu giờ khoá</Button>
+          </>
+        }
+      >
+        <Field label="Giờ khoá (giờ Việt Nam)" required error={`Muộn hơn ${dflt ? formatLockTime(dflt) : ""} cần quyền “Chuyển Job”.`} showError={tooLate}>
+          <Input type="datetime-local" value={value} onChange={(e) => setValue(e.target.value)} />
+        </Field>
+      </Dialog>
+    </div>
+  );
+}
+
+/** Offboard with assets not handed back: a supervisor lets the job close by opening a follow-up "debt" job. */
+export function AssetDebtPanel({ job }: { job: Job }) {
+  const { can } = useAuth();
+  const qc = useQueryClient();
+  const [due, setDue] = useState(() => isoDateVn(7));
+  const [reason, setReason] = useState("");
+  const approve = useMutation({
+    mutationFn: () => api<Job>(`/api/lifecycle/jobs/${job.id}/asset-debt`, { method: "POST", json: { version: job.version, due, reason: reason.trim() } }),
+    onSuccess: (j) => {
+      qc.setQueryData(["job", j.id], j);
+      void qc.invalidateQueries({ queryKey: ["jobs"] });
+      toast.success("Đã duyệt. Đã tạo Job thu hồi tài sản còn nợ.");
+    },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  if (job.workflow_key !== "lifecycle.offboard") return null;
+  const debt = job.params.debt;
+  const collect = job.steps.find((s) => s.key === "collect_assets");
+  const owed = ((collect?.output?.returned as { id: string; name: string; tag?: string | null; condition: string }[] | undefined) ?? []).filter((a) => a.condition === "not_returned");
+  if (!debt && (collect?.status !== "done" || !owed.length || ["completed", "cancelled"].includes(job.status))) return null;
+  return (
+    <section aria-label="Tài sản chưa trả" className="mb-3 space-y-2 rounded-md border border-line bg-surface p-4 text-sm">
+      <h2 className="flex items-center gap-1.5 text-base font-semibold"><AlertTriangle className="size-4 text-waiting" aria-hidden="true" />Tài sản chưa trả</h2>
+      {debt ? (
+        <p>
+          {debt.by} đã duyệt, hạn thu hồi {formatDate(debt.due)}. Lý do: {debt.reason}.{" "}
+          <Link to={`/lifecycle/jobs/${debt.job_id}`} className="font-medium text-primary underline">Mở Job thu hồi tài sản còn nợ</Link>
+        </p>
+      ) : (
+        <>
+          <ul className="list-disc pl-5">{owed.map((a) => <li key={a.id}>{a.name} <Mono className="text-muted">{a.tag || "—"}</Mono></li>)}</ul>
+          {can("lifecycle.job.assign") ? (
+            <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); approve.mutate(); }}>
+              <p className="text-muted">Duyệt để đóng Offboard và tạo Job riêng theo dõi việc thu hồi.</p>
+              <Field label="Hạn thu hồi" required className="max-w-xs"><DateInput value={due} onChange={setDue} /></Field>
+              <Field label="Lý do" required hint="Ít nhất 3 ký tự. Ghi vào Nhật ký kiểm tra." className="max-w-xl">
+                <Textarea rows={2} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} />
+              </Field>
+              <Button type="submit" variant="primary" loading={approve.isPending} disabled={!due || reason.trim().length < 3}>Duyệt đóng khi còn nợ tài sản</Button>
+            </form>
+          ) : (
+            <p role="status">Chờ Supervisor duyệt đóng Offboard khi còn {owed.length} tài sản chưa trả.</p>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 export function DraftConfig({ job, onSave, saving }: { job: Job; onSave: (patch: ParamsPatch) => void; saving: boolean }) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [userQ, setUserQ] = useState("");
@@ -128,7 +239,13 @@ export function DraftConfig({ job, onSave, saving }: { job: Job; onSave: (patch:
     enabled: job.params.kind === "onboard" && assets.length > 0,
   });
   const outOfScope = new Set((prep.data?.allocation?.lines ?? []).flatMap((l) => l.picked).filter((a) => a.out_of_scope).map((a) => a.id));
-  if (job.params.kind === "offboard") return <MailboxOption job={job} onSave={onSave} saving={saving} />;
+  if (job.params.kind === "offboard")
+    return (
+      <div className="space-y-4">
+        <LockTimeOption job={job} onSave={onSave} saving={saving} />
+        <MailboxOption job={job} onSave={onSave} saving={saving} />
+      </div>
+    );
   return (
     <div className="space-y-4">
       <div>
@@ -184,7 +301,7 @@ export function DraftConfig({ job, onSave, saving }: { job: Job; onSave: (patch:
 }
 
 /** Offboard: confirm the condition of each asset received back. */
-export function CollectAssetsForm({ step, onSubmit, busy }: { step: JobStep; onSubmit: (data: Record<string, unknown>) => void; busy: boolean }) {
+export function CollectAssetsForm({ step, onSubmit, busy, debt = false }: { step: JobStep; onSubmit: (data: Record<string, unknown>) => void; busy: boolean; debt?: boolean }) {
   const listed = (step.output.assets as { id: string; name: string; tag: string | null; product_type: string | null }[] | undefined) ?? [];
   const [rows, setRows] = useState(() => listed.map((a) => ({ id: a.id, name: a.name, tag: a.tag ?? "", condition: "" as Cond | "", note: "", manual: false })));
   const [submitted, setSubmitted] = useState(false);
@@ -199,7 +316,7 @@ export function CollectAssetsForm({ step, onSubmit, busy }: { step: JobStep; onS
       }}
       noValidate
     >
-      <p className="mb-2 text-sm text-muted">Danh sách theo {String(step.output.source ?? "SDP")}. Thiết bị nhân viên chưa trả: chọn “Chưa thu hồi” – vẫn in trên biên bản và không chuyển về kho.</p>
+      <p className="mb-2 text-sm text-muted">Danh sách theo {String(step.output.source ?? "SDP")}. {debt ? "Xác nhận khi đã nhận đủ. Không thu hồi được nữa: Supervisor dùng “Kết thúc Job sớm” và ghi lý do." : "Thiết bị nhân viên chưa trả: chọn “Chưa thu hồi” – vẫn in trên biên bản và không chuyển về kho."}</p>
       <div className="overflow-x-auto">
         <table className="w-full text-left">
           <caption className="sr-only">Xác nhận thu hồi tài sản</caption>
@@ -220,7 +337,7 @@ export function CollectAssetsForm({ step, onSubmit, busy }: { step: JobStep; onS
                 <td className="py-1.5 pr-2">
                   <Select aria-label={`Tình trạng ${r.name || `dòng ${i + 1}`}`} aria-invalid={submitted && !r.condition ? "true" : "false"} value={r.condition} onChange={(e) => update(i, { condition: e.target.value as Cond })}>
                     <option value="">Chọn tình trạng</option>
-                    {Object.entries(CONDITIONS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                    {Object.entries(CONDITIONS).filter(([k]) => !debt || k !== "not_returned").map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                   </Select>
                 </td>
                 <td className="py-1.5 pr-2"><Input aria-label={`Ghi chú ${r.name || `dòng ${i + 1}`}`} value={r.note} onChange={(e) => update(i, { note: e.target.value })} /></td>

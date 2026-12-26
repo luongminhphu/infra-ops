@@ -12,10 +12,10 @@ import { EmptyState, ErrorState, LoadingRows, Mono, PageHeader } from "@/core/ui
 import { Field, Input } from "@/core/ui/field";
 import { StatusBadge } from "@/core/ui/status";
 import { From, Wizard, WizardProgress } from "@/core/ui/wizard";
-import { JOB_STATUS, WORKFLOW_LABEL, jobStatusLabel, operatorTask, type Job, type JobAsset } from "../jobs";
+import { JOB_STATUS, STEP_STATUS, WORKFLOW_LABEL, formatLockTime, jobStatusLabel, lockTime, needsPerson, operatorTask, type Job, type JobAsset } from "../jobs";
 import { JobPanels, StepDetail, mailboxOptionOpen, useJobActions } from "./JobPage";
 import { buyLink, proposedFor } from "../buy";
-import { AssetPicker, MailboxOption } from "./JobStepPanels";
+import { AssetDebtPanel, AssetPicker, LockTimeOption, MailboxOption } from "./JobStepPanels";
 import { ClaimCard } from "./AssignJob";
 import { DryRunBanner } from "./DryRunBanner";
 
@@ -70,6 +70,7 @@ export function JobWizard({ job, onFull }: { job: Job; onFull: () => void }) {
   const { can, me } = useAuth();
   useFocusLayout({ highlight: me && job.assignee?.user_id === me.id ? "/me/work" : undefined });
   const act = useJobActions(job);
+  const [picked, setPicked] = useState<string | null>(null);
   const canRun = can("lifecycle.job.execute");
   const ref = job.params.request_display_id ?? job.external_ref;
   const header = (
@@ -111,6 +112,7 @@ export function JobWizard({ job, onFull }: { job: Job; onFull: () => void }) {
             {job.close_reason ?? "Không còn việc cần làm. Xem chi tiết đầy đủ để đọc nhật ký và biên bản."}
           </EmptyState>
         </div>
+        <div className="mx-auto mt-3 max-w-3xl empty:hidden"><AssetDebtPanel job={job} /></div>
         {panels}
       </>
     );
@@ -130,10 +132,12 @@ export function JobWizard({ job, onFull }: { job: Job; onFull: () => void }) {
     );
   }
 
-  // Running / waiting / failed: one step at a time — the current one.
-  const idx = Math.max(0, job.steps.findIndex((s) => s.key === job.current_step));
+  // Running / waiting / failed: one step at a time — the current one, or another ready one the person picked.
+  const pickedIdx = job.steps.findIndex((s) => s.key === picked && s.ready && needsPerson(s));
+  const idx = pickedIdx >= 0 ? pickedIdx : Math.max(0, job.steps.findIndex((s) => s.key === job.current_step));
   const step = job.steps[idx]!;
-  const task = operatorTask(job);
+  const task = operatorTask({ ...job, current_step: step.key });
+  const others = job.steps.filter((s) => s.key !== step.key && (s.key === job.current_step || (s.ready && needsPerson(s))));
   return (
     <>
       {header}
@@ -144,7 +148,22 @@ export function JobWizard({ job, onFull }: { job: Job; onFull: () => void }) {
           {task.text}
         </p>
         {mailboxOptionOpen(job) && canRun && <div className="mb-3 rounded-sm border border-line bg-surface p-3"><MailboxOption job={job} saving={act.params.isPending} onSave={(p) => act.params.mutate(p)} /></div>}
-        <StepDetail job={job} step={step} act={act} focus />
+        {job.workflow_key === "lifecycle.offboard" && <div className="mb-3 rounded-sm border border-line bg-surface p-3"><LockTimeOption job={job} saving={act.params.isPending} onSave={(p) => act.params.mutate(p)} /></div>}
+        <AssetDebtPanel job={job} />
+        <StepDetail key={step.key} job={job} step={step} act={act} focus />
+        {others.length > 0 && (
+          <nav aria-label="Việc khác làm được ngay" className="mt-3 rounded-sm border border-line bg-surface p-3 text-sm">
+            <h2 className="mb-1 font-semibold">Việc khác làm được ngay</h2>
+            <ul className="divide-y divide-line">
+              {others.map((s) => (
+                <li key={s.key} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+                  <span className="flex min-w-0 flex-wrap items-center gap-2">{s.seq}. {s.title}<StatusBadge status={STEP_STATUS[s.status].status} label={STEP_STATUS[s.status].label} /></span>
+                  <Button size="sm" aria-label={`Chuyển sang ${s.title}`} onClick={() => setPicked(s.key)}>Chuyển sang</Button>
+                </li>
+              ))}
+            </ul>
+          </nav>
+        )}
       </section>
       {panels}
     </>
@@ -382,7 +401,7 @@ function PrepareWizard({ job, act, canRun }: { job: Job; act: ReturnType<typeof 
       description="Danh sách việc hệ thống sẽ làm, chưa có gì được ghi lên SDP hay BioStar."
       onBack={back}
       aside={
-        canRun && future && (
+        canRun && future && !offboard && (
           <Button loading={act.start.isPending && !act.start.variables} onClick={() => act.start.mutate(null)}>
             <Play className="size-4" aria-hidden="true" />Bắt đầu ngay
           </Button>
@@ -390,12 +409,20 @@ function PrepareWizard({ job, act, canRun }: { job: Job; act: ReturnType<typeof 
       }
       next={
         canRun
-          ? future
+          ? future && !offboard
             ? { label: <><CalendarClock className="size-4" aria-hidden="true" />Chạy vào ngày hiệu lực {formatDate(eff)}</>, loading: act.start.isPending && !!act.start.variables, onClick: () => act.start.mutate(eff!) }
             : { label: <><Play className="size-4" aria-hidden="true" />Bắt đầu ngay</>, loading: act.start.isPending, onClick: () => act.start.mutate(null) }
           : undefined
       }
     >
+      {offboard && (
+        <div className="mb-4 space-y-2 border-b border-line pb-4">
+          <LockTimeOption job={job} saving={act.params.isPending} onSave={(patch) => act.params.mutate(patch)} />
+          <p className="text-sm">
+            Bắt đầu ngay được: các bước thu hồi chạy trước, còn Job tự chờ tới {lockTime(job) ? formatLockTime(lockTime(job)!) : "giờ khoá"} mới khoá. Cần nhập lại Mã NV trước giờ đó.
+          </p>
+        </div>
+      )}
       {preview.isLoading ? (
         <LoadingRows rows={4} />
       ) : (
