@@ -14,7 +14,7 @@ import { HelpTip } from "@/core/ui/help-tip";
 import { announce } from "@/core/ui/live-region";
 import { Wizard } from "@/core/ui/wizard";
 import type { Purchase } from "../api";
-import { todayVn } from "../periods";
+import { todayVn } from "@/core/lib/periods";
 import { assignSerials, suggestTag, typeCode, type HandoverRow, type Unit } from "../receive";
 
 const STEPS = [

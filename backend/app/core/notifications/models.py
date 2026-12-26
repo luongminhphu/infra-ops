@@ -26,15 +26,20 @@ class NotificationPref(Base):
 
 class NotificationSent(UUIDPk, Base):
     """One digest per (person, channel, slot). Written and committed BEFORE sending: a pending row left by a
-    crash is never re-sent. ``user_id`` is NULL for the team-wide Teams message."""
+    crash is never re-sent. ``user_id`` is NULL for the team-wide Teams message.
+
+    Urgent alerts (``alerts.py``) use channel "alert": one row per (person, item), ``slot`` is a hash of the
+    item key, and a stale ``pending`` row is retried once (``error_code`` "retried")."""
 
     __tablename__ = "core_notification_sent"
 
     user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("core_user.id", ondelete="CASCADE")
     )
-    slot: Mapped[str] = mapped_column(String(16), nullable=False)  # "2026-11-28T08:00", VN time
-    channel: Mapped[str] = mapped_column(String(16), nullable=False)  # email | teams
+    slot: Mapped[str] = mapped_column(
+        String(16), nullable=False
+    )  # "2026-11-28T08:00", VN time; alert: key hash
+    channel: Mapped[str] = mapped_column(String(16), nullable=False)  # email | teams | alert
     item_key: Mapped[str | None] = mapped_column(String(256))
     priority: Mapped[int | None] = mapped_column(Integer)  # most urgent priority in the digest
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")

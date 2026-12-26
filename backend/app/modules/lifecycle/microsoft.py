@@ -802,6 +802,9 @@ async def account_disable(ctx: StepContext) -> StepOutcome:
             if newly:
                 await c.disable(dn)  # reads UAC again, flips only the disabled bit
             locked = True
+            # Kept while later runs only wait for Entra; an account found enabled again is locked anew.
+            if newly or not (ctx.step.output or {}).get("locked_at"):
+                ctx.step.output = {**(ctx.step.output or {}), "locked_at": datetime.now(UTC).isoformat()}
             warning = await _reset_password(ctx, c, dn)
     except AppError:
         raise

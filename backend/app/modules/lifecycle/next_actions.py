@@ -6,7 +6,7 @@ queue shows it apart, never as the next thing to do. Supervisors get the actiona
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import String, func, or_, select
@@ -18,11 +18,12 @@ from app.core.workflow.api import stalled_minutes
 from app.core.workflow.engine import today_vn
 from app.core.workflow.models import Job, JobStep
 from app.modules.lifecycle.assignment import JOB_WORKFLOWS
-from app.modules.lifecycle.offboard_lock import ACCOUNT_STEPS, fmt_at, lock_time
+from app.modules.lifecycle.escalation import open_offboards, without_job
+from app.modules.lifecycle.lateness import LOCK_GRACE, effective, is_late, lock_overdue
+from app.modules.lifecycle.offboard_lock import fmt_at, lock_time
 from app.modules.lifecycle.settings import load as load_module_settings
 
-LOCK_GRACE = timedelta(minutes=5)  # the worker needs a few ticks
-OVERDUE_SHOWN = 5  # late locks listed one by one; the rest is one line
+OVERDUE_SHOWN = 5  # late locks / unclaimed offboards listed one by one; the rest is one line
 
 KIND = {
     "lifecycle.onboard": "Onboard",
@@ -75,26 +76,6 @@ def job_item(job: Job, today: Any) -> dict[str, Any] | None:
     return None
 
 
-def lock_overdue(job: Job, now: datetime) -> bool:
-    """Well past the lock time with an account or door lock still not performed. ``account_disable`` keeps its
-    before_state only once AD is locked: waiting for Entra to follow is not late."""
-    eff = job.params.get("effective_date")
-    at = lock_time(job.params, date.fromisoformat(eff) if eff else None)
-    return (
-        at is not None
-        and at + LOCK_GRACE <= now
-        and any(
-            (
-                s.key in ACCOUNT_STEPS
-                and s.status not in ("done", "verify")
-                and not (s.key == "account_disable" and s.before_state is not None)
-            )
-            or (s.key == "biostar_offboard" and s.status not in ("done", "verify", "skipped"))
-            for s in job.steps
-        )
-    )
-
-
 async def load(session: AsyncSession, user: Any) -> list[dict[str, Any]]:
     jobs = (
         await session.scalars(
@@ -109,14 +90,15 @@ async def load(session: AsyncSession, user: Any) -> list[dict[str, Any]]:
     ).all()
     today = today_vn()
     items = [i for j in jobs if (i := job_item(j, today))]
+    # Unassigned Jobs, except those a hand-over is already on its way for.
+    pending = select(Job.external_ref).where(
+        Job.workflow_key == "lifecycle.assign", Job.status.notin_(["completed", "cancelled", "failed"])
+    )
     if user.has("lifecycle.job.execute"):  # Job steps read/write SDP with the person's own key
         s = await load_module_settings(session)
         if key := await personal_key_item(session, user.id, "sdp", s.sdp_profile_id):
             items.append(key)
         # Unassigned open Jobs (visible to everyone, see check_job_scope): without this the queue claims "nothing to do".
-        pending = select(Job.external_ref).where(
-            Job.workflow_key == "lifecycle.assign", Job.status.notin_(["completed", "cancelled", "failed"])
-        )
         n = await session.scalar(
             select(func.count())
             .select_from(Job)
@@ -152,12 +134,9 @@ async def load(session: AsyncSession, user: Any) -> list[dict[str, Any]]:
                 )  # only status / updated_at are read
             )
         ).all()
-        offboards = await session.scalars(
-            select(Job)
-            .where(Job.workflow_key == "lifecycle.offboard", Job.status.not_in(["completed", "cancelled"]))
-            .options(raiseload(Job.evidence), raiseload(Job.assignments))
-        )
+        offboards = await open_offboards(session)
         now = datetime.now(UTC)
+        s = await load_module_settings(session)
         overdue = [j for j in offboards if lock_overdue(j, now)]
         overdue.sort(key=lambda j: str(j.params.get("effective_date") or ""), reverse=True)
         for j in overdue[:OVERDUE_SHOWN]:  # newest first: old leftovers must not bury today's leaver
@@ -187,6 +166,93 @@ async def load(session: AsyncSession, user: Any) -> list[dict[str, Any]]:
                     "due": None,
                     "href": "/lifecycle/jobs?status=open&workflow=lifecycle.offboard",
                     "action": "Xử lý",
+                }
+            )
+        orphans = await without_job(session, s, now, LOCK_GRACE)
+        for r in orphans[:OVERDUE_SHOWN]:  # one line each: the digest only repeats what is new
+            items.append(
+                {
+                    "key": f"offboard:{r.id}:no_job",
+                    "kind": "job",
+                    "priority": 0,
+                    "title": f"Quá giờ khoá mà không có Job: Offboard {r.full_name or r.employee_id or 'chưa rõ tên'}",
+                    "detail": f"Request #{r.display_id or r.id}. Kiểm tra tài khoản đã khoá chưa rồi tạo Job.",
+                    "due": r.effective_date.isoformat() if r.effective_date else None,
+                    "href": "/lifecycle/requests",
+                    "action": "Kiểm tra",
+                }
+            )
+        if len(orphans) > OVERDUE_SHOWN:
+            items.append(
+                {
+                    "key": "offboards:no_job",
+                    "kind": "job",
+                    "priority": 0,
+                    "title": f"{len(orphans) - OVERDUE_SHOWN} Offboard khác quá giờ khoá mà không có Job",
+                    "detail": "Kiểm tra tài khoản đã khoá chưa rồi tạo Job.",
+                    "due": None,
+                    "href": "/lifecycle/requests",
+                    "action": "Kiểm tra",
+                }
+            )
+        claiming = set(await session.scalars(pending))
+        late = {j.id for j in overdue}
+        limit = today + timedelta(days=s.escalate_unclaimed_days)
+        unclaimed = [
+            (eff, j)
+            for j in offboards
+            if j.assignee_user_id is None
+            and not j.assignee_name
+            and j.id not in late
+            and str(j.id) not in claiming
+            and (eff := effective(j)) is not None
+            and eff <= limit
+        ]
+        unclaimed.sort(key=lambda x: x[0], reverse=True)
+        for eff, j in unclaimed[:OVERDUE_SHOWN]:
+            items.append(
+                {
+                    "key": f"job:{j.id}:unclaimed",
+                    "kind": "job",
+                    "priority": 1,
+                    "title": f"Chưa ai nhận: Offboard {j.subject_label}",
+                    "detail": f"Giờ khoá {fmt_at(at)}. Giao cho một Operator."
+                    if (at := lock_time(j.params, eff))
+                    else "",
+                    "due": eff.isoformat(),
+                    "href": f"/lifecycle/jobs/{j.id}",
+                    "action": "Giao việc",
+                }
+            )
+        if len(unclaimed) > OVERDUE_SHOWN:
+            items.append(
+                {
+                    "key": "jobs:unclaimed_offboard",
+                    "kind": "job",
+                    "priority": 1,
+                    "title": "Còn Offboard khác sắp tới ngày mà chưa ai nhận",
+                    "detail": f"{len(unclaimed) - OVERDUE_SHOWN} Job.",
+                    "due": None,
+                    "href": "/lifecycle/jobs?status=open&workflow=lifecycle.offboard",
+                    "action": "Giao việc",
+                }
+            )
+        waiting = await session.scalars(
+            select(Job)
+            .where(Job.workflow_key.in_(JOB_WORKFLOWS), Job.status.in_(["draft", "waiting", "failed"]))
+            .options(raiseload(Job.steps), raiseload(Job.evidence), raiseload(Job.assignments))
+        )
+        if n_late := sum(is_late(j, s, today) for j in waiting):
+            items.append(
+                {
+                    "key": "jobs:late",
+                    "kind": "job",
+                    "priority": 1,
+                    "title": "Có Job quá hạn chưa xong",  # no count: the digest repeats a retitled item
+                    "detail": f"{n_late} Job quá thời gian cho phép sau ngày hiệu lực.",
+                    "due": None,
+                    "href": "/lifecycle/jobs?status=overdue",
+                    "action": "Xem Job",
                 }
             )
         unreturned = select(JobStep.job_id).where(

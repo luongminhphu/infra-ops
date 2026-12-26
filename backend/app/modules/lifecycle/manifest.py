@@ -16,6 +16,7 @@ from app.core.modules.manifest import (
     NAV_REVIEWS,
     NAV_SETUP,
     NAV_SOURCES,
+    NAV_STATS,
     NAV_WORK,
     DashboardWidget,
     ModuleManifest,
@@ -30,11 +31,13 @@ from app.modules.lifecycle.assignment import REASSIGN_JOB
 from app.modules.lifecycle.attendance_api import router as attendance_router
 from app.modules.lifecycle.documents import HANDOVER, RETURN
 from app.modules.lifecycle.documents_api import router as documents_router
+from app.modules.lifecycle.escalation import ALERT, ESCALATION
 from app.modules.lifecycle.facts import FACTS
 from app.modules.lifecycle.grants_api import next_action as grants_action
 from app.modules.lifecycle.grants_api import router as grants_router
 from app.modules.lifecycle.inventory_api import router as inventory_router
 from app.modules.lifecycle.jobs_api import router as jobs_router
+from app.modules.lifecycle.metrics_api import router as metrics_router
 from app.modules.lifecycle.offboard_review import next_action as offboard_review_action
 from app.modules.lifecycle.offboard_review_api import router as offboard_review_router
 from app.modules.lifecycle.sdp_ids_api import router as sdp_ids_router
@@ -113,6 +116,11 @@ manifest = ModuleManifest(
             "lifecycle.job.assign",
             "Chuyển Job onboard/offboard cho Operator khác (đổi Technician trên SDP)",
             ("manager", "supervisor"),
+        ),
+        Permission(
+            ESCALATION,
+            "Nhận email ngay khi Offboard quá giờ khoá mà chưa khoá (có tên nhân viên)",
+            ("manager",),
         ),
         Permission("lifecycle.job.override_close", "Đóng Job khi chưa có biên bản đã ký", ("manager",)),
         Permission("lifecycle.reconciliation.view", "Xem đối soát", ("manager", "supervisor", "operator")),
@@ -218,6 +226,7 @@ manifest = ModuleManifest(
         stocktake_router,
         sdp_ids_router,
         grants_router,
+        metrics_router,
     ],
     workflows=[
         ONBOARD,
@@ -246,6 +255,7 @@ manifest = ModuleManifest(
             NAV_PLAYBOOK,
         ),
         NavItem("Biên bản", "/lifecycle/documents", "file-text", "lifecycle.documents.view", NAV_ASSETS),
+        NavItem("Chỉ số Job", "/lifecycle/metrics", "gauge", "lifecycle.job.view_all", NAV_STATS),
         NavItem(
             "Báo cáo chấm công", "/lifecycle/attendance", "clock", "lifecycle.attendance.export", NAV_REVIEWS
         ),
@@ -294,6 +304,7 @@ manifest = ModuleManifest(
             timeout_seconds=1800,  # < the scheduler lease (3600)
         ),
     ],
+    alerts=[ALERT],
     next_actions=[
         NextActionSource("lifecycle.jobs", "lifecycle.job.view", next_actions.load, next_actions.summary),
         NextActionSource(

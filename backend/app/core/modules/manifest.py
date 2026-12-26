@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -80,6 +81,21 @@ class NextActionSource:
     # Counts for the summary at the top of "Việc của tôi": ``{key, group, label, count, href}`` where
     # group is done (last 7 days) | late | soon (next 3 days) | open.
     summary: Callable[[AsyncSession, Any], Awaitable[list[dict[str, Any]]]] | None = None
+
+
+@dataclass(frozen=True)
+class AlertSource:
+    """Urgent things mailed at once (not in the digest) to everyone holding ``permission``.
+
+    ``load(session, now)`` returns items ``{key, title, detail, due, href}`` that are true right now. A person gets
+    each key once: put whatever makes it news again (e.g. a new deadline) into the key. ``title`` is the mail
+    subject: no personal data.
+    """
+
+    key: str
+    title: str
+    permission: str
+    load: Callable[[AsyncSession, datetime], Awaitable[list[dict[str, Any]]]]
 
 
 @dataclass(frozen=True)
@@ -183,6 +199,7 @@ class ModuleManifest:
     migrations_branch: str | None = None
     dashboard_widgets: Sequence[DashboardWidget] = ()
     next_actions: Sequence[NextActionSource] = ()
+    alerts: Sequence[AlertSource] = ()
     scheduled_tasks: Sequence[ScheduledTask] = ()
     document_kinds: Sequence[DocumentKind] = ()
     workflows: Sequence[Any] = ()  # WorkflowDefinition (app.core.workflow.definitions)

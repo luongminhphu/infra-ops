@@ -76,6 +76,7 @@ def test_module_pages_are_filed_under_shared_menu_headings() -> None:
     reports = {i["path"] for i in items if i["section"] == "reports"}
     assert reports == {
         "/lifecycle/attendance",
+        "/lifecycle/metrics",
         "/lifecycle/offboard-review",
         "/workload/stats",
     }

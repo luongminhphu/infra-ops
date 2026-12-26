@@ -12,6 +12,7 @@ import { GrantsPage } from "./pages/GrantsPage";
 import { StockPage } from "./pages/StockPage";
 import { JobPage } from "./pages/JobPage";
 import { JobsPage } from "./pages/JobsPage";
+import { MetricsPage } from "./pages/MetricsPage";
 import { OffboardReviewPage } from "./pages/OffboardReviewPage";
 import { ReconciliationPage } from "./pages/ReconciliationPage";
 import { TemplatesPage } from "./pages/TemplatesPage";
@@ -28,6 +29,7 @@ export const lifecycleModule: FrontendModule = {
   id: "lifecycle",
   routes: [
     { path: "lifecycle/jobs", element: <RequirePermission permission="lifecycle.job.view"><JobsPage /></RequirePermission> },
+    { path: "lifecycle/metrics", element: <RequirePermission permission="lifecycle.job.view_all"><MetricsPage /></RequirePermission> },
     { path: "lifecycle/dry-runs", element: <RequirePermission permission="core.workflow.dry_run"><DryRunsPage /></RequirePermission> },
     { path: "lifecycle/dry-runs/:id", element: <RequirePermission permission="core.workflow.dry_run"><DryRunReportPage /></RequirePermission> },
     { path: "lifecycle/flows", element: <RequirePermission permission="core.workflow.checklist.manage"><FlowsPage /></RequirePermission> },

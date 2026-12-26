@@ -8,7 +8,7 @@ and `docs/adding-a-module.md` before structural changes; `docs/design-system.md`
 - `backend/app/core/*` – platform core. `backend/app/modules/<id>/` – modules (manifest.py required).
 - `frontend/src/core/*` – shell, design system (`ui/`), core pages. `frontend/src/modules/<id>/` – module UI.
 - `backend/migrations/<branch>/versions` – one Alembic branch per module (`core`, `lifecycle`, `workload`, `playbook`).
-- `docs/phase-0-proposal.md` – decisions and open questions; add a section per phase (latest: §95).
+- `docs/phase-0-proposal.md` – decisions and open questions; add a section per phase (latest: §96).
 
 ## Conventions
 
@@ -48,6 +48,10 @@ and `docs/adding-a-module.md` before structural changes; `docs/design-system.md`
   Records a person may find from the Ctrl+K palette: declare a `SearchSource` (match only fields the list shows, same
   permission + row scope as the list endpoint, accent-free via `core.text.fold`/`fold_sql`). The opt-in e-mail/Teams
   digest (`core.notifications`) re-uses the queue with the recipient's own permissions – never put names on Teams.
+  Urgent mail that cannot wait for the digest is an `AlertSource` in the manifest (Phase 96): mailed at once to everyone holding its
+  permission, once per item key (prefix the key with the source, put the deadline in it), no names in the title, off with the master switch.
+- An overdue Job (queue line, metrics, `status=overdue` in the Job list) has one definition, `lifecycle/lateness.py`; the personal
+  "Trễ hạn" view stays "past the effective date". A metric never counts an unknown case as on time (`lifecycle/metrics.py`).
 - Mail goes through the shared SMTP profile (`app.core.mail.service.shared_smtp_profile`, page `/settings/smtp`):
   never add a per-feature SMTP picker; `send_mail(auto=True)` only for machine-generated mail.
 - Handover ledger (Phase 85): every handover / return goes through `lifecycle.movements.record_movement` (dedupe + advisory

@@ -20,6 +20,7 @@ const CHIPS: { value: string; label: string }[] = [
   // Waiting for a person or stalled (worker not advancing it): the dashboard's "Cần xử lý tiếp".
   { value: "needs", label: "Cần xử lý tiếp" },
   { value: "late", label: "Trễ hạn" },
+  { value: "overdue", label: "Quá thời hạn xử lý" },
   { value: "draft", label: "Nháp" },
   { value: "waiting", label: "Chờ xử lý" },
   { value: "failed", label: "Lỗi" },
@@ -55,16 +56,20 @@ export function JobsPage() {
   const list = useQuery({
     queryKey: ["jobs", status, workflow, assignee, debounced],
     queryFn: () => api<{ total: number; counts: Record<string, number>; items: JobListItem[] }>(
-      `/api/core/jobs?${new URLSearchParams({ status: VIEWS[status] ? "open" : status, workflow, assignee, workflows: JOB_WORKFLOWS, lean: "1", q: debounced, limit: "500" })}`),
+      `/api/core/jobs?${new URLSearchParams({ status: VIEWS[status] || status === "overdue" ? "open" : status, workflow, assignee, workflows: JOB_WORKFLOWS, lean: "1", q: debounced, limit: "500" })}`),
     // Poll only while a job can still move on its own.
     refetchInterval: (query) => (query.state.data?.items.some((j) => ["running", "scheduled"].includes(j.status)) ? 10000 : false),
   });
-  const items = (list.data?.items ?? []).filter((j) => !VIEWS[status] || VIEWS[status]!(j));
+  const seesOverdue = can("lifecycle.job.assign");
+  // Past the time allowed after the effective date: decided by the server, same rule as the queue line and the metrics.
+  const overdue = useQuery({ queryKey: ["jobs", "overdue-ids"], queryFn: () => api<string[]>("/api/lifecycle/overdue-jobs"), enabled: seesOverdue && status === "overdue" });
+  const view = status === "overdue" ? (j: JobListItem) => !!overdue.data?.includes(j.id) : VIEWS[status];
+  const items = (list.data?.items ?? []).filter((j) => !view || view(j));
   const counts = list.data?.counts ?? {};
   const countOf = (v: string) =>
     v === "open" ? Object.entries(counts).filter(([k]) => !["completed", "cancelled"].includes(k)).reduce((n, [, c]) => n + c, 0)
       : v === "" ? Object.values(counts).reduce((n, c) => n + c, 0)
-      : VIEWS[v] ? (status === v ? items.length : null) : counts[v] ?? 0;
+      : VIEWS[v] || v === "overdue" ? (status === v ? items.length : null) : counts[v] ?? 0;
 
   const columns = useMemo<ColumnDef<JobListItem, unknown>[]>(
     () => [
@@ -134,7 +139,7 @@ export function JobsPage() {
         </p>
       )}
       <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label="Lọc theo trạng thái">
-        {CHIPS.map((c) => {
+        {CHIPS.filter((c) => c.value !== "overdue" || seesOverdue).map((c) => {
           const n = countOf(c.value);
           const on = status === c.value;
           // A status with no job is noise: hidden unless selected ("Đang mở" / "Tất cả" always stay).
@@ -168,9 +173,9 @@ export function JobsPage() {
           </Select>
         </Field>
       </form>
-      {list.isError ? (
-        <ErrorState error={list.error} onRetry={() => list.refetch()} />
-      ) : list.isLoading ? (
+      {list.isError || overdue.isError ? (
+        <ErrorState error={list.error ?? overdue.error} onRetry={() => { void list.refetch(); if (overdue.isError) void overdue.refetch(); }} />
+      ) : list.isLoading || overdue.isLoading ? (
         <div className="rounded-md border border-line bg-surface"><LoadingRows rows={6} /></div>
       ) : (
         <DataTable

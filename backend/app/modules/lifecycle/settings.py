@@ -382,6 +382,19 @@ class LifecycleSettings(BaseModel):
     offboard_grace_days: int = Field(0, ge=0, le=60)
     snapshot_retention_days: int = Field(90, ge=7, le=730)
 
+    # Escalation and Job metrics (Phase 96). Starting values: to be settled after a few weeks of measuring.
+    escalate_unclaimed_days: int = Field(
+        1, ge=0, le=30
+    )  # offboard nobody took, this many days before its last day
+    escalate_lock_hours: int = Field(1, ge=1, le=72)  # past the lock time: e-mail; also the "on time" limit
+    kpi_lock_target: int = Field(100, ge=0, le=100)  # percent
+    kpi_onboard_days: int = Field(
+        0, ge=0, le=30
+    )  # ready this many days before the start day (0 = by its 00:00)
+    kpi_onboard_target: int = Field(95, ge=0, le=100)
+    kpi_assets_days: int = Field(5, ge=0, le=90)  # calendar days after the last working day
+    kpi_assets_target: int = Field(95, ge=0, le=100)
+
     # Device allocation standard by band (inventory check for onboard requests)
     allocation_standard: list[StandardItem] = Field(
         default_factory=lambda: [i.model_copy() for i in DEFAULT_STANDARD]

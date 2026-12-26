@@ -120,7 +120,7 @@ function AdminSettings() {
       >
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" className="size-4 accent-primary" checked={form.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
-          Bật gửi thông báo (công tắc tổng; tắt thì không gửi gì)
+          Bật gửi thông báo (công tắc tổng; tắt thì không gửi gì, kể cả email báo Offboard quá giờ khoá)
         </label>
         <Field label="Giờ gửi (giờ Việt Nam)" hint="Dạng HH:MM, cách nhau bằng dấu phẩy. Ví dụ: 08:00, 13:30">
           <Input value={times} onChange={(e) => setTimes(e.target.value)} />
