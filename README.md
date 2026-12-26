@@ -295,6 +295,7 @@ Test không bao giờ gọi hệ thống thật: SDP/BioStar được mock bằn
 | 92 | File Excel chấm công theo nhận diện HSC (logo, header xanh logo, dải màu theo nhân viên, bản in A4) | Xong |
 | 93 | Kiểm kê: "Loại" của tài sản ngoài sổ chọn từ danh mục loại tài sản SDP, có "Khác…" | Xong |
 | 95 | Offboard an toàn: khoá tài khoản + ra vào lúc 17:30 ngày làm cuối, độc lập với SDP / thiết bị; bước khoá tay khi tắt Microsoft; BioStar mọi hệ thống; Job tài sản còn nợ; rà soát HR cần xác nhận khoá tài khoản | Xong, chưa thử trên hệ thống thật |
+| 96 | Leo thang việc trễ: email ngay cho Manager khi Offboard quá giờ khoá, Offboard chưa ai nhận và Job quá hạn vào Việc tiếp theo của Supervisor/Manager; trang **Chỉ số Job** | Xong, chưa thử trên hệ thống thật |
 
 ## Đăng nhập
 

@@ -2358,3 +2358,22 @@ Người dùng chốt: ngày hiệu lực nghỉ việc là **ngày làm cuối*
 - **Hoãn:** tự gửi thông báo leo thang; đối soát trạng thái AD/Entra; biên bản riêng cho lần trả sau (Job còn nợ dùng bằng chứng đính kèm); tự huỷ Job đang chạy khi request huỷ;
   xử lý riêng request bị **xoá** trên SDP (hiện coi như đọc không được, nên vẫn khoá theo bản đồng bộ).
 - Chỉ thử với dữ liệu giả lập, chưa chạy với AD / Entra / BioStar / SDP thật.
+
+## 96. Leo thang việc trễ và chỉ số Job (26/12/2026)
+- **Email ngay** cho người có quyền `lifecycle.escalation.receive` (mặc định Manager; Administrator có mọi quyền) khi Offboard quá giờ khoá 1 giờ mà tài khoản hoặc
+  BioStar chưa khoá, hoặc request Offboard đang mở mà app không có Job nào. Mỗi người nhận một lần cho mỗi giờ khoá; dời giờ khoá thì báo lại. Không cần bật thư tóm tắt cá nhân,
+  nhưng công tắc tổng ở trang Thông báo tắt thì không gửi. Request đã huỷ trên SDP và Job chạy thử không gửi.
+  - Khoá trùng: `core_notification_sent`, channel `alert` (không cần migration). Gửi lỗi do máy chủ SMTP thì thử lại sau 30 phút; không rõ đã gửi chưa thì gửi lại đúng một lần (có thể trùng thư).
+- **Việc tiếp theo** của người có quyền phân công thêm ba loại: Offboard chưa ai nhận khi còn 1 ngày; Offboard quá giờ khoá mà không có Job (7 ngày gần nhất);
+  một dòng chung cho Job quá hạn. Quá hạn: Offboard sau 5 ngày từ ngày làm cuối, Job nợ tài sản sau hạn đã duyệt, loại khác sau số ngày cho phép trễ của Onboard (3).
+  Dòng này mở danh sách Job "Quá thời hạn xử lý"; bộ lọc "Trễ hạn" cũ vẫn là qua ngày hiệu lực.
+- **Trang Chỉ số Job** (`/lifecycle/metrics`, quyền `lifecycle.job.view_all`), tính trên request RTR theo ngày hiệu lực:
+  - Offboard khoá đúng giờ: khoá xong tài khoản và BioStar trong 1 giờ. AD tính lúc app khoá, không tính thời gian chờ Entra, nhưng app bỏ cuộc chờ Entra (bước lỗi) thì coi là chưa khoá và có email. Khoá tay tính theo lúc bấm xác nhận.
+  - Onboard sẵn sàng: tài khoản và thiết bị xong trước 00:00 ngày vào. Microsoft tắt thì chỉ xét thiết bị và trang ghi rõ điều đó.
+  - Trả đủ tài sản trong 5 ngày lịch. Nợ đã duyệt vẫn là chưa trả đủ.
+  - Chưa tới hạn, request đến muộn và chưa đo được (không có Job, Job cũ thiếu bước) nằm ngoài tỷ lệ và hiện riêng.
+  - Tồn đọng theo người và theo bước đang chờ người, tại thời điểm xem.
+- **Chưa chốt:** các ngưỡng và mục tiêu (100% / 95% / 95%) là số khởi điểm, sửa ở Cấu hình module. Nên đo khoảng 4 tuần rồi chốt.
+- **Khi triển khai:** bật công tắc gửi thông báo và cấu hình SMTP. Dọn Job Offboard cũ còn mở trước, nếu không thư đầu tiên sẽ liệt kê chúng.
+- **Hoãn:** chỉ số "tài khoản còn bật sau nghỉ việc" và "sai lệch mức cao xử lý trong 1 ngày" (chờ đối soát AD/Entra); mốc Onboard trước 5/2/1 ngày; leo thang theo ngày làm việc (hiện theo ngày lịch); cảnh báo qua Teams.
+- Chỉ thử với dữ liệu giả lập, chưa gửi qua máy chủ SMTP thật.
