@@ -88,7 +88,7 @@ export function ConnectionsPage() {
     onSuccess: async (r) => {
       await qc.invalidateQueries({ queryKey: connectionsKey });
       const cleared = r.credentials_cleared.length
-        ? ` Đã xoá credential do đổi địa chỉ máy chủ, cần nhập lại: ${r.credentials_cleared.join(", ")}.`
+        ? ` Đã xoá credential do đổi địa chỉ hoặc CA/TLS, cần nhập lại: ${r.credentials_cleared.join(", ")}.`
         : "";
       const msg = `Đã nhập: ${r.created.length} mới, ${r.updated.length} cập nhật.${cleared}`;
       if (r.errors.length) toast.warning(`${msg} ${r.errors.length} kết nối lỗi: ${r.errors.map((e) => `${e.name} (${e.error})`).join("; ")}`);

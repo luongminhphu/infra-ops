@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { LockKeyhole } from "lucide-react";
+import { LockKeyhole, TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/core/api/client";
 import type { ConnectionProfile, ConnectorType, Purpose } from "@/core/api/types";
@@ -9,6 +9,7 @@ import { Dialog } from "@/core/ui/dialog";
 import { Field, Input, Select, Textarea } from "@/core/ui/field";
 import { DateInput } from "@/core/ui/date-input";
 import { announce } from "@/core/ui/live-region";
+import { isoDateVn } from "@/core/lib/format";
 import { connectionsKey } from "./api";
 
 const PURPOSE_TEXT: Record<Purpose, string> = {
@@ -34,11 +35,16 @@ export function CredentialDialog({
   const [authType, setAuthType] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
   const [expires, setExpires] = useState("");
+  const [badDate, setBadDate] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [serverError, setServerError] = useState("");
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setValues({}); // never keep a typed secret once the dialog is closed
+      return;
+    }
+    setBadDate(false);
     setAuthType(existing?.auth_type ?? type.auth_types[0]?.key ?? "");
     setValues({ ...(existing?.public ?? {}) });
     setExpires(existing?.expires_at ? existing.expires_at.slice(0, 10) : "");
@@ -49,6 +55,21 @@ export function CredentialDialog({
   const spec = type.auth_types.find((a) => a.key === authType);
   const keepExisting = Boolean(existing && existing.auth_type === authType);
   const missing = (spec?.fields ?? []).filter((f) => f.required && !values[f.name] && !(f.secret && keepExisting));
+
+  const expiryError = badDate
+    ? "Nhập ngày đúng dạng dd/mm/yyyy."
+    : !type.expiry_required
+      ? undefined
+      : !expires
+        ? "Nhập ngày hết hạn."
+        : expires <= isoDateVn()
+          ? "Ngày hết hạn phải sau hôm nay."
+          : undefined;
+  const other = profile.credentials[purpose === "read" ? "write" : "read"];
+  const sharedAccount = (spec?.fields ?? []).some((f) => {
+    const mine = values[f.name]?.trim().toLowerCase();
+    return ["username", "client_id"].includes(f.name) && Boolean(mine) && mine === other?.public[f.name]?.trim().toLowerCase();
+  });
 
   const save = useMutation({
     mutationFn: () => {
@@ -74,8 +95,8 @@ export function CredentialDialog({
   const submit = (e: FormEvent) => {
     e.preventDefault();
     setSubmitted(true);
-    if (missing.length) {
-      announce("Vui lòng nhập đủ các trường bắt buộc.");
+    if (missing.length || expiryError) {
+      announce("Vui lòng sửa các trường được đánh dấu.");
       return;
     }
     save.mutate();
@@ -83,7 +104,18 @@ export function CredentialDialog({
 
   const title = `${existing ? "Thay mới" : "Nhập"} credential ${purpose === "read" ? "Read" : "Write"}`;
   return (
-    <Dialog open={open} onClose={onClose} title={title} description={PURPOSE_TEXT[purpose]} size="md">
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title={title}
+      description={
+        <>
+          <span className="block">{PURPOSE_TEXT[purpose]}</span>
+          {type.credential_help?.[purpose] && <span className="mt-1 block">{type.credential_help[purpose]}</span>}
+        </>
+      }
+      size="md"
+    >
       <form onSubmit={submit} noValidate className="space-y-4">
         {type.auth_types.length > 1 && (
           <Field label="Phương thức xác thực">
@@ -131,11 +163,20 @@ export function CredentialDialog({
             </Field>
           );
         })}
+        {sharedAccount && (
+          <p role="status" className="flex items-start gap-1.5 rounded-sm bg-waiting-soft px-2.5 py-2 text-sm text-waiting">
+            <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            Read và Write đang dùng chung tài khoản; nên tách để tài khoản đọc không ghi được dữ liệu.
+          </p>
+        )}
         <Field
           label="Ngày hết hạn"
+          required={type.expiry_required}
+          error={expiryError}
+          showError={submitted}
           hint={authType === "certificate" ? "Để trống để tự đọc từ chứng chỉ." : "Dashboard sẽ cảnh báo trước khi secret hết hạn."}
         >
-          <DateInput value={expires} onChange={setExpires} />
+          <DateInput value={expires} onChange={setExpires} onInvalidChange={setBadDate} />
         </Field>
         <p className="flex items-start gap-2 rounded-sm bg-surface-2 px-2.5 py-2 text-sm text-muted">
           <LockKeyhole className="mt-0.5 size-4 shrink-0" aria-hidden="true" />

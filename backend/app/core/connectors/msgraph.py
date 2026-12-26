@@ -9,7 +9,7 @@ import base64
 import json
 import re
 import time
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import BaseModel, Field
 
@@ -25,6 +25,9 @@ from app.core.connectors.netcheck import check_reachability
 from app.core.connectors.registry import register
 
 SCOPE = "https://graph.microsoft.com/.default"
+# Fixed (global cloud only, like SCOPE): the client secret and tokens must never go to a configured host.
+AUTHORITY = "https://login.microsoftonline.com"
+BASE_URL = "https://graph.microsoft.com/v1.0"
 USER_SELECT = "id,userPrincipalName,displayName,accountEnabled,mail,usageLocation,assignedLicenses,licenseAssignmentStates,employeeId,provisionedPlans"
 _GUID = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 _EMP = re.compile(r"^\d{1,20}$")
@@ -40,11 +43,6 @@ HINTS = {
 
 class MsGraphConfig(BaseModel):
     tenant_id: str = Field(title="Tenant ID", pattern=_GUID, description="Directory (tenant) ID dạng GUID.")
-    authority_host: str = Field(
-        "https://login.microsoftonline.com",
-        title="Máy chủ xác thực",
-        pattern=r"^https://\S+$",
-    )
     timeout_seconds: float = Field(20.0, title="Timeout (giây)", ge=5, le=120)
 
 
@@ -63,15 +61,16 @@ def token_roles(token: str) -> list[str] | None:
         return None
 
 
+def check_base_url(url: str) -> None:
+    if url.rstrip("/") != BASE_URL:
+        raise MsGraphError("Địa chỉ Microsoft Graph không hợp lệ.", hint=f"Dùng đúng {BASE_URL}")
+
+
 class GraphClient:
     def __init__(self, ctx: ConnectionContext) -> None:
         self.ctx = ctx
         self.config: MsGraphConfig = ctx.config  # type: ignore[assignment]
-        for url in (ctx.base_url, self.config.authority_host):
-            if not url.lower().startswith("https://"):
-                raise MsGraphError(
-                    "Microsoft Graph chỉ hỗ trợ HTTPS.", hint="Dùng địa chỉ bắt đầu bằng https://"
-                )
+        check_base_url(ctx.base_url)
         timeout = min(ctx.timeout, self.config.timeout_seconds)
         self._client = http.make_client(
             ctx.base_url,
@@ -80,7 +79,7 @@ class GraphClient:
             dry_run_reads=(lambda m, p: m == "GET") if ctx.dry_run else None,
         )
         self._auth = http.make_client(
-            self.config.authority_host,
+            AUTHORITY,
             verify=True,
             timeout=timeout,
             dry_run_reads=(lambda m, p: m == "POST" and p.endswith("/oauth2/v2.0/token"))
@@ -368,14 +367,30 @@ class MsGraphConnector(ConnectorType):
     display_name = "Microsoft Graph (Entra ID / Microsoft 365)"
     description = "Giấy phép Microsoft 365, vị trí sử dụng và phiên đăng nhập (ứng dụng Entra, app-only)."
     icon = "cloud"
-    base_url_hint = "https://graph.microsoft.com/v1.0"
+    base_url_hint = BASE_URL
     config_model = MsGraphConfig
     auth_types = ("oauth2_client_credentials",)
+    url_schemes = ("https",)
+    fixed_base_url = BASE_URL
+    expiry_required = True
+    credential_help: ClassVar[dict[str, str]] = {
+        "read": "App registration riêng, chỉ có quyền đọc: User.Read.All và quyền đọc giấy phép (subscribedSkus).",
+        "write": "App registration khác với User.Read.All, LicenseAssignment.ReadWrite.All và User.RevokeSessions.All.",
+    }
+
+    def check_credential(self, public: dict[str, Any], secrets: dict[str, Any]) -> None:
+        if not re.match(_GUID, str(public.get("client_id", ""))):
+            raise ValueError("Client ID phải là GUID (Application (client) ID).")
+        if re.match(_GUID, str(secrets.get("client_secret", "")).strip()):
+            raise ValueError("Đây là Secret ID. Dán cột Value của client secret.")
 
     async def test_connection(self, ctx: ConnectionContext) -> TestReport:
         report = TestReport()
-        config: MsGraphConfig = ctx.config  # type: ignore[assignment]
-        for url in (config.authority_host, ctx.base_url):
+        try:
+            check_base_url(ctx.base_url)
+        except MsGraphError as exc:
+            return TestReport.fail("dns", "Địa chỉ máy chủ", exc.message, exc.hint)
+        for url in (AUTHORITY, ctx.base_url):
             if not await check_reachability(report, url, verify=True, connect_timeout=ctx.timeout):
                 return report
         async with GraphClient(ctx) as client:

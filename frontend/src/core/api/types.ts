@@ -52,6 +52,12 @@ export interface JsonSchemaProp {
   description?: string;
   default?: unknown;
   enum?: string[];
+  pattern?: string;
+  minLength?: number;
+  maxLength?: number;
+  minimum?: number;
+  maximum?: number;
+  multiline?: boolean;
   /** Show the field only when these other config values match (e.g. Cloud-only settings). */
   "x-show-when"?: Record<string, string>;
 }
@@ -64,6 +70,11 @@ export interface ConnectorType {
   base_url_hint: string;
   config_schema: { properties?: Record<string, JsonSchemaProp>; required?: string[] };
   auth_types: AuthTypeDef[];
+  url_schemes: string[];
+  /** Non-empty when the vendor address is the only one allowed (Microsoft Graph). */
+  fixed_base_url: string;
+  expiry_required: boolean;
+  credential_help: Partial<Record<Purpose, string>>;
 }
 
 export type Purpose = "read" | "write";

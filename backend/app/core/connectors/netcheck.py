@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from cryptography import x509
+from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509.oid import NameOID
 
 from app.core.connectors.base import TestReport, TestStep
@@ -19,6 +20,23 @@ def split_host_port(url: str, default_port: int | None = None) -> tuple[str, int
     tls = parts.scheme in ("https", "ldaps")
     port = parts.port or default_port or (443 if tls else 80)
     return parts.hostname or "", port, tls
+
+
+def check_ca_bundle(pem: str) -> str:
+    """Normalise a CA bundle to its certificate blocks only. Errors never echo the input."""
+    if not pem.strip():
+        return ""
+    if "PRIVATE KEY" in pem:
+        raise ValueError("Chỉ dán chứng chỉ CA, không dán khoá riêng (PRIVATE KEY).")
+    try:
+        certs = x509.load_pem_x509_certificates(pem.encode())
+    except ValueError:
+        certs = []
+    if not certs:
+        raise ValueError(
+            "Không đọc được chứng chỉ CA. Dán nguyên khối PEM, gồm cả dòng BEGIN/END CERTIFICATE."
+        ) from None
+    return "".join(c.public_bytes(Encoding.PEM).decode() for c in certs)
 
 
 async def check_dns(report: TestReport, host: str) -> list[str]:
@@ -67,8 +85,8 @@ async def check_tcp_tls(
                 label,
                 "fail",
                 f"Chứng chỉ máy chủ không hợp lệ: {exc.verify_message}",
-                "Nếu máy chủ dùng chứng chỉ tự ký, bật “Bỏ qua kiểm tra chứng chỉ SSL” "
-                "hoặc cài CA nội bộ vào image.",
+                "Nếu máy chủ dùng CA nội bộ, dán chứng chỉ CA vào ô “CA nội bộ (PEM)” của kết nối "
+                "(nếu có) hoặc cài CA nội bộ vào image.",
             )
         )
         return

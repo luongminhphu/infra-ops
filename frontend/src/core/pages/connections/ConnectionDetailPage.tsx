@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, KeyRound, Pencil, PlugZap, ScrollText, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/core/api/client";
-import type { ConnectionProfile, ConnectorType, Purpose, TestResult } from "@/core/api/types";
+import type { ConnectionProfile, ConnectorType, JsonSchemaProp, Purpose, TestResult } from "@/core/api/types";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { Button } from "@/core/ui/button";
 import { ConfirmDangerDialog } from "@/core/ui/confirm-danger-dialog";
@@ -18,6 +18,16 @@ import { ProfileStatusBadge } from "./ConnectionStatus";
 import { TestResultView } from "./TestResultView";
 
 const PURPOSE_NAME: Record<Purpose, string> = { read: "Read", write: "Write" };
+
+function configText(prop: JsonSchemaProp, value: unknown): string {
+  // Certificates are long blobs: say how many there are instead of printing the PEM.
+  if (prop.multiline) {
+    const n = String(value ?? "").split("-----BEGIN CERTIFICATE-----").length - 1;
+    return n ? `Đã khai (${n} chứng chỉ)` : "Không khai báo";
+  }
+  if (typeof value === "boolean") return value ? "Có" : "Không";
+  return String(value ?? "—");
+}
 
 function CredentialPanel({ profile, type, purpose }: { profile: ConnectionProfile; type: ConnectorType; purpose: Purpose }) {
   const { can } = useAuth();
@@ -220,7 +230,7 @@ export function ConnectionDetailPage() {
               .map(([k, prop]) => (
               <div key={k} className="contents">
                 <dt className="text-muted">{prop.title ?? k}</dt>
-                <dd>{typeof profile.config[k] === "boolean" ? (profile.config[k] ? "Có" : "Không") : String(profile.config[k] ?? "—")}</dd>
+                <dd>{configText(prop, profile.config[k])}</dd>
               </div>
             ))}
             <dt className="text-muted">Dùng bởi</dt>

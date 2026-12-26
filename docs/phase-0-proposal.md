@@ -2309,8 +2309,28 @@ Người dùng muốn file chấm công "chuyên nghiệp và đẹp hơn", dùn
 - Danh mục trả kèm `GET /stocktakes/{id}` (`product_types`), cùng quyền xem kiểm kê, nên người kiểm kê không cần quyền cấu hình.
 - Danh mục trống thì vẫn là ô nhập tự do. Chọn "Khác" không bổ sung vào danh mục.
 
+## 94. Chuẩn hoá form kết nối AD, Exchange, Microsoft Graph (26/12/2026)
+"LDAP" = connector Active Directory qua LDAPS; LDAP không mã hoá vẫn bị từ chối.
+- **Lỗi đã sửa:** form chỉ nhận http(s) nên không tạo được kết nối `ldaps://`; ô CA một dòng làm hỏng PEM; lỗi cấu hình không chỉ ra trường sai.
+- **Nơi nhận credential:** Graph cố định `graph.microsoft.com/v1.0` và `login.microsoftonline.com` (bỏ *Máy chủ xác thực*, trước đây đổi được để
+  nhận client secret đã lưu). Exchange chỉ HTTPS và luôn kiểm chứng chỉ (bỏ *Kiểm tra chứng chỉ SSL*). AD không đi theo LDAP referral.
+  Đổi host hoặc CA thì xoá credential đã lưu, kể cả Khoá API cá nhân của mọi người (vd. đổi máy chủ SDP); mỗi người nhập lại ở *Khoá API của tôi*.
+- **Không lưu bí mật ở phần không mã hoá:** từ chối PRIVATE KEY trong ô CA, tài khoản trong URL; mật khẩu không còn lưu 4 ký tự cuối.
+- **Kiểm khi lưu:** Base DN, UPN cho AD, Client ID dạng GUID, nhận ra Secret ID; Graph bắt buộc ngày hết hạn. Đổi cấu hình thì bỏ kết quả kiểm tra cũ.
+- **Hướng dẫn quyền tối thiểu** trong hộp credential; cảnh báo (không chặn) khi Read và Write dùng chung tài khoản.
+- **Migration `0014_core`:** xoá phần cuối mật khẩu, khoá riêng lẫn trong ô CA (ghi log tên hồ sơ) và kết quả kiểm tra cũ của ba loại này (không khôi phục được).
+  Giữ `verify_tls` / `authority_host` cũ trong config: code bỏ qua, nhưng cho biết hồ sơ nào cần đổi mật khẩu / secret.
+- **Khi nâng cấp:** hồ sơ Exchange dùng `http://` hoặc từng tắt kiểm chứng chỉ sẽ ngừng chạy tới khi đổi sang HTTPS / khai CA. Bấm *Kiểm tra kết nối* lại cả ba loại.
+  Tìm hồ sơ bị ảnh hưởng trước khi nâng cấp (chỉ đọc):
+  `SELECT name, system_type, base_url, config->>'verify_tls' AS verify_tls, config->>'authority_host' AS authority_host FROM core_connection_profile
+  WHERE (system_type='exchange' AND (base_url LIKE 'http://%' OR config->>'verify_tls'='false')) OR (system_type='msgraph' AND
+  (base_url<>'https://graph.microsoft.com/v1.0' OR config->>'authority_host'<>'https://login.microsoftonline.com')) OR config->>'ca_bundle_pem' LIKE '%PRIVATE KEY%';`
+  Audit cũ là append-only nên dữ liệu nhạy cảm từng lọt vào đó vẫn còn: đổi mật khẩu / khoá liên quan.
+- **Hoãn:** Kerberos; chứng chỉ thay client secret cho Graph.
+- Chỉ thử với dữ liệu giả lập, chưa chạy với AD / Exchange / tenant thật.
+
 ## 95. Offboard an toàn, khép kín (26/12/2026)
-Người dùng chốt: ngày hiệu lực nghỉ việc là **ngày làm cuối**, khoá tài khoản lúc **17:30**. (§94 là form kết nối AD / Exchange / Graph, nhánh riêng.)
+Người dùng chốt: ngày hiệu lực nghỉ việc là **ngày làm cuối**, khoá tài khoản lúc **17:30**.
 - **Điểm hở đã đóng:**
   - Microsoft tắt thì Job không có bước AD/email, nhưng rà soát ISO vẫn báo HR "Đã thu hồi".
   - Khoá tài khoản đứng sau BioStar và SDP, nên một hệ thống lỗi là tài khoản còn mở.
@@ -2327,6 +2347,7 @@ Người dùng chốt: ngày hiệu lực nghỉ việc là **ngày làm cuối*
   Sửa lỗi có sẵn: xác nhận Mã NV muộn hơn thời hạn chờ làm bước quá hạn ngay lần chờ đầu.
 - **Tài khoản:** vô hiệu AD, đặt lại mật khẩu ngẫu nhiên hai lần (không lưu, không hiện), thu hồi phiên Entra. Đặt lại mật khẩu lỗi thì chỉ cảnh báo.
   Microsoft tắt: bước khoá tay bắt buộc, có bằng chứng, không hoàn tất được trước giờ khoá.
+  Kết nối Graph sai cấu hình (sai secret, thiếu quyền, chưa khai): AD vẫn khoá, bước báo lỗi ngay; lỗi tạm thời thì thử lại tối đa 3 giờ rồi báo lỗi.
 - **BioStar:** đọc mọi hệ thống trước rồi mới ghi. Khớp đúng Mã NV, hoặc 5 số cuối **và** cùng tên; hệ thống phụ trùng mã mà khác tên thì không đụng, chỉ báo. Hệ thống phụ chỉ vô hiệu hoá, không xoá.
   Thiếu quyền ghi: khoá tay rồi bấm Chạy lại, app đọc thấy đã khoá và đi tiếp.
 - **Tài sản chưa trả:** Supervisor duyệt hạn và lý do; app tạo Job "Thu hồi tài sản còn nợ" cho người phụ trách. Chưa duyệt thì Offboard không đóng request.
