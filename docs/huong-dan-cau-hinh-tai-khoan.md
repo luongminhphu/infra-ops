@@ -77,18 +77,18 @@ dùng khi chạy Job). Tách để tài khoản đọc không thể sửa dữ l
 ### 2.2 Exchange hybrid (remote mailbox)
 
 1. App gọi Exchange nội bộ qua WinRM/PowerShell từ xa. Chỉ hai lệnh được phép: `Get-RemoteMailbox` và `Enable-RemoteMailbox`.
-2. Mở endpoint PowerShell của Exchange qua **HTTPS**, ví dụ `https://exchange.congty.local/PowerShell`.
-3. Chọn kiểu xác thực **NTLM** (mặc định). Xác thực **Basic** chỉ được dùng khi địa chỉ là `https://` và *Kiểm tra chứng chỉ SSL* đang bật.
+2. Mở endpoint PowerShell của Exchange qua **HTTPS**, ví dụ `https://exchange.congty.local/PowerShell`. App từ chối `http://`.
+3. Chọn kiểu xác thực **NTLM** (mặc định). Dù chọn NTLM hay **Basic**, app luôn kiểm tra chứng chỉ máy chủ và không có tuỳ chọn tắt.
 4. Tài khoản **Read** cần chạy được `Get-RemoteMailbox`. Tài khoản **Write** cần thêm `Enable-RemoteMailbox`
    (ví dụ vai trò Recipient Management). Bước Kiểm tra kết nối **không** kiểm được quyền `Enable-RemoteMailbox`
    (vì kiểm sẽ có tác dụng phụ), nên quyền này chỉ lộ ra khi chạy Job thật.
-5. Chứng chỉ máy chủ Exchange do CA nội bộ cấp: chuẩn bị PEM của CA như ở AD.
+5. Chứng chỉ máy chủ Exchange do CA nội bộ cấp hoặc tự ký: dán PEM của CA (hoặc của chính chứng chỉ tự ký) vào *CA nội bộ (PEM)*.
 
 ### 2.3 Entra / Microsoft 365 (Microsoft Graph)
 
 1. Trong Entra admin center, tạo một **App registration** (ứng dụng chỉ chạy bằng quyền ứng dụng, không đăng nhập người dùng).
 2. Ghi lại **Tenant ID** (dạng GUID) và **Client ID**.
-3. Tạo một **Client secret** và ghi lại giá trị ngay (chỉ hiện một lần). Nhớ ngày hết hạn để thay mới.
+3. Tạo một **Client secret** và ghi lại cột **Value** ngay (chỉ hiện một lần; không phải *Secret ID*). Ghi cả ngày hết hạn: app bắt buộc khai.
 4. Cấp quyền **Application** cho Microsoft Graph, rồi bấm **Grant admin consent**. Bước Kiểm tra kết nối đọc quyền từ token và cần:
    - đọc người dùng và đọc giấy phép (`/users`, `/subscribedSkus`);
    - gán giấy phép / đặt vị trí sử dụng: `LicenseAssignment.ReadWrite.All` **hoặc** `User.ReadWrite.All`;
@@ -137,11 +137,15 @@ Vào menu **Kết nối hệ thống** (cần quyền quản trị cho các bư�
 4. Điền các trường riêng của từng loại:
    - **AD:** *Base DN* (ví dụ `DC=congty,DC=local`), *CA nội bộ (PEM)*, *Timeout (giây)*.
    - **Exchange:** *Kiểu xác thực WinRM* (NTLM / Basic), *Tên cấu hình PowerShell* (mặc định `Microsoft.Exchange`),
-     *Kiểm tra chứng chỉ SSL*, *CA nội bộ (PEM)*, *Timeout thao tác (giây)*.
-   - **Graph:** *Tenant ID*, *Máy chủ xác thực* (mặc định `https://login.microsoftonline.com`), *Timeout (giây)*.
+     *CA nội bộ (PEM)*, *Timeout thao tác (giây)*.
+   - **Graph:** *Tenant ID*, *Timeout (giây)*. Địa chỉ Graph và máy chủ xác thực là cố định (chỉ hỗ trợ cloud toàn cầu).
+   - *CA nội bộ (PEM)*: chỉ dán chứng chỉ (cả dòng BEGIN/END CERTIFICATE). App từ chối khoá riêng (PRIVATE KEY).
+   - Không ghi tài khoản hoặc mật khẩu trong địa chỉ máy chủ.
    - **BioStar:** *Kiểm tra chứng chỉ SSL*.
    - **SDP:** *Phiên bản* (On-prem / Cloud), *Kiểm tra chứng chỉ SSL*, *Data center (Cloud)*.
-5. Giữ công tắc **Bật kết nối** bật. Bấm **Tiếp: nhập API key**.
+5. Giữ công tắc **Bật kết nối** bật. Bấm **Tiếp: nhập credential**.
+6. Khi sửa kết nối: đổi máy chủ, cổng hoặc *CA nội bộ (PEM)* sẽ **xoá credential đã lưu**, cần nhập lại. Đổi cấu hình khác
+   thì giữ credential nhưng phải bấm *Kiểm tra kết nối* lại.
 
 ### 3.2 Credential Read và Write
 
@@ -156,10 +160,10 @@ Vào menu **Kết nối hệ thống** (cần quyền quản trị cho các bư�
    | SDP on-prem | API key / Auth token | *API key* |
    | SDP Cloud | OAuth2 refresh token | *Client ID*, *Client secret*, *Refresh token* |
 
-3. Nhập *Ngày hết hạn* nếu có (ví dụ ngày hết hạn của client secret) để dashboard nhắc.
+3. Nhập *Ngày hết hạn* để dashboard nhắc. Bắt buộc với Graph; với AD / Exchange nên nhập theo chính sách đổi mật khẩu.
 4. **Tách quyền:** Read dùng tài khoản chỉ đọc; Write dùng tài khoản có quyền ghi. **Không có credential Write thì mọi
    thao tác ghi bị khoá.** Chỉ quản trị mới nhập credential Write và kiểm tra credential Write.
-5. Giá trị secret được mã hoá khi lưu và không hiện lại.
+5. Giá trị secret được mã hoá khi lưu và không hiện lại. Với API key / client secret app hiện 4 ký tự cuối để nhận biết; với mật khẩu thì không.
 
 ### 3.3 Kiểm tra kết nối
 
@@ -300,8 +304,8 @@ Người phụ trách nhập key xong, bước **tự chạy lại**. Key đư�
 
 | Thông báo / hiện tượng | Nguyên nhân | Cách xử lý |
 |---|---|---|
-| *Chỉ hỗ trợ LDAPS.* | Địa chỉ AD không bắt đầu bằng `ldaps://` | Dùng `ldaps://dc.congty.local:636` |
-| *Dùng UPN … không hỗ trợ DOMAIN\user* | Tài khoản dịch vụ AD nhập kiểu `DOMAIN\user` | Nhập dạng UPN `svc@congty.vn` |
+| *Địa chỉ phải bắt đầu bằng ldaps://* / *Chỉ hỗ trợ LDAPS.* | Địa chỉ AD không bắt đầu bằng `ldaps://` | Dùng `ldaps://dc.congty.local:636` |
+| *Tên đăng nhập AD phải ở dạng UPN* | Tài khoản dịch vụ AD nhập kiểu `DOMAIN\user` | Nhập dạng UPN `svc@congty.vn` |
 | *Bind LDAP thất bại … sai mật khẩu* / *tài khoản bị khoá* | Sai mật khẩu hoặc tài khoản dịch vụ bị khoá | Kiểm tra tài khoản, mật khẩu, chứng chỉ LDAPS |
 | *Không kết nối được LDAPS* / *Lỗi LDAP* | DC, cổng 636, CA nội bộ hoặc tài khoản | Kiểm tra DC, cổng 636, dán đúng CA vào *CA nội bộ (PEM)* |
 | *Active Directory từ chối thao tác* | Tài khoản Write thiếu quyền trên OU | Uỷ quyền cho tài khoản Write (mục 2.1) |
@@ -309,7 +313,8 @@ Người phụ trách nhập key xong, bước **tự chạy lại**. Key đư�
 | *Chứng chỉ máy chủ Exchange không hợp lệ* | CA nội bộ chưa khai | Thêm CA vào *CA nội bộ (PEM)* |
 | *Hết thời gian chờ Exchange* | Firewall hoặc timeout thấp | Mở cổng 443, tăng *Timeout thao tác (giây)* |
 | *Xác thực Exchange thất bại* | Sai tài khoản hoặc kiểu xác thực | Kiểm tra *Kiểu xác thực WinRM* |
-| *Xác thực Basic chỉ được dùng với HTTPS …* | Basic nhưng không dùng HTTPS | Đổi sang `https://` hoặc NTLM |
+| *Exchange chỉ được kết nối qua HTTPS* | Hồ sơ cũ dùng `http://` | Đổi sang `https://`, nhập lại credential |
+| *Đây là Secret ID* | Dán nhầm cột Secret ID của Entra | Dán cột **Value** |
 | *Exchange chưa thấy tài khoản (chờ đồng bộ AD)* | Bước tự thử lại sau 60 giây | Chờ; nếu kéo dài, kiểm tra đồng bộ AD → Exchange |
 | *Lấy token Microsoft Entra thất bại* | Sai Tenant ID, Client ID, hoặc client secret hết hạn | Kiểm tra 3 giá trị này, tạo secret mới nếu hết hạn |
 | Graph 403: *Ứng dụng Entra chưa được cấp quyền (API permissions) và admin consent* | Thiếu quyền ứng dụng hoặc chưa Grant admin consent | Cấp quyền mục 2.3 và bấm Grant admin consent |
