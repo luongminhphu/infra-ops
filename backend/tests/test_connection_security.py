@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from sqlalchemy import select, text
 
 from app.core.audit.models import AuditLog
-from app.core.connections.models import ConnectionProfile, Credential
+from app.core.connections.models import ConnectionProfile, Credential, UserCredential
 from app.core.connections.service import build_context, check_base_url
 from app.core.connectors import active_directory as ad
 from app.core.connectors.base import Purpose
@@ -25,6 +25,7 @@ from app.core.connectors.netcheck import check_ca_bundle
 from app.core.db import get_sessionmaker
 from app.core.errors import AppError, CapabilityUnavailable
 from tests.certs import make_ca_pem
+from tests.personal_keys import give_personal_keys
 from tests.test_exchange_ad import FakeConn, ad_ctx, fake_ldap  # noqa: F401  (fixture)
 
 BASE = "/api/core/connections"
@@ -418,3 +419,49 @@ def test_port_zero_and_padded_base_dn() -> None:
     with pytest.raises(AppError):
         check_base_url(ad.AdConnector(), "ldaps://dc.local:0")
     assert ad.AdConfig(base_dn=" DC=corp,DC=local ").base_dn == "DC=corp,DC=local"
+
+
+@pytest.mark.parametrize("how", ["patch", "import"])
+@pytest.mark.parametrize("shared", [True, False])
+async def test_moving_the_server_drops_personal_keys(admin, how: str, shared: bool) -> None:  # type: ignore[no-untyped-def]
+    ids = []
+    for name in ("moved", "other"):
+        r = await admin.post(
+            BASE, json={"system_type": "sdp", "name": f"SDP {name}", "base_url": "https://sdp.local"}
+        )
+        ids.append(r.json()["id"])
+        await give_personal_keys(ids[-1])
+    pid, other = ids
+    if shared:
+        await put(admin, pid, "api_key", {}, {"api_key": "abcdefgh-12345678"})
+
+    async def keys(profile_id: str) -> int:
+        async with get_sessionmaker()() as s:
+            stmt = select(UserCredential).where(UserCredential.profile_id == uuid.UUID(profile_id))
+            return len((await s.scalars(stmt)).all())
+
+    before = await keys(pid)
+    assert before > 0
+    same = await admin.patch(f"{BASE}/{pid}", json={"version": 1, "base_url": "https://sdp.local:443/api"})
+    assert same.json()["credentials_cleared"] is False and await keys(pid) == before
+    if how == "patch":
+        r = await admin.patch(
+            f"{BASE}/{pid}", json={"version": same.json()["version"], "base_url": "https://evil.example.com"}
+        )
+        assert r.json()["credentials_cleared"] is True
+    else:
+        exported = (await admin.get(f"{BASE}/export")).json()
+        item = next(c for c in exported["connections"] if c["name"] == "SDP moved")
+        item["base_url"] = "https://evil.example.com"
+        r = await admin.post(f"{BASE}/import", json={"format": exported["format"], "connections": [item]})
+        assert r.json()["credentials_cleared"] == ["SDP moved"]
+    assert await keys(pid) == 0 and await keys(other) == before
+    async with get_sessionmaker()() as s:
+        entry = await s.scalar(
+            select(AuditLog.before).where(
+                AuditLog.action == "connection.credentials_cleared", AuditLog.target_id == pid
+            )
+        )
+    assert entry and entry["personal_keys"] == before
+    for i in ids:
+        await admin.delete(f"{BASE}/{i}")

@@ -144,7 +144,8 @@ Vào menu **Kết nối hệ thống** (cần quyền quản trị cho các bư�
    - **BioStar:** *Kiểm tra chứng chỉ SSL*.
    - **SDP:** *Phiên bản* (On-prem / Cloud), *Kiểm tra chứng chỉ SSL*, *Data center (Cloud)*.
 5. Giữ công tắc **Bật kết nối** bật. Bấm **Tiếp: nhập credential**.
-6. Khi sửa kết nối: đổi máy chủ, cổng hoặc *CA nội bộ (PEM)* sẽ **xoá credential đã lưu**, cần nhập lại. Đổi cấu hình khác
+6. Khi sửa kết nối: đổi máy chủ, cổng hoặc *CA nội bộ (PEM)* sẽ **xoá credential đã lưu**, cần nhập lại;
+   với SDP, Khoá API cá nhân của mọi người cũng bị xoá. Đổi cấu hình khác
    thì giữ credential nhưng phải bấm *Kiểm tra kết nối* lại.
 
 ### 3.2 Credential Read và Write

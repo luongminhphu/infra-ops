@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from cryptography import x509
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit.service import Actor, record
@@ -222,9 +222,17 @@ def _bound_config(connector: ConnectorType, config: dict[str, Any] | None) -> di
 async def drop_credentials(
     session: AsyncSession, actor: Actor, profile: ConnectionProfile, old_url: str, reason: str
 ) -> None:
-    """Delete every stored credential of the profile and audit it (same transaction as the caller)."""
+    """Delete every stored credential of the profile, people's own keys included, and audit it (same
+    transaction as the caller)."""
     purposes = [c.purpose for c in profile.credentials]
     profile.credentials.clear()
+    personal = (
+        await session.scalars(
+            delete(UserCredential)
+            .where(UserCredential.profile_id == profile.id)
+            .returning(UserCredential.user_id)
+        )
+    ).all()
     await record(
         session,
         actor=actor,
@@ -235,7 +243,7 @@ async def drop_credentials(
         target_id=str(profile.id),
         target_label=profile.name,
         message=reason,
-        before={"base_url": old_url, "purposes": purposes},
+        before={"base_url": old_url, "purposes": purposes, "personal_keys": len(personal)},
         after={"base_url": profile.base_url},
     )
 
@@ -251,12 +259,14 @@ async def clear_credentials_if_moved(
     sent there. Any other address / config change keeps them but forgets their last test result."""
     connector = connector_or_404(profile.system_type)
     config_moved = _bound_config(connector, old_config) != _bound_config(connector, profile.config)
-    if not profile.credentials:
-        return False
     if _origin(old_url) == _origin(profile.base_url) and not config_moved:
         if old_url != profile.base_url or (old_config is not None and old_config != profile.config):
             for cred in profile.credentials:
                 _forget_test(cred)
+        return False
+    if not profile.credentials and not await session.scalar(
+        select(func.count()).where(UserCredential.profile_id == profile.id)
+    ):
         return False
     await drop_credentials(
         session, actor, profile, old_url, "base_url, host/port, TLS setting or CA certificate changed"

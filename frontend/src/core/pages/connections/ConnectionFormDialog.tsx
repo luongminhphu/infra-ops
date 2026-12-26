@@ -167,7 +167,7 @@ export function ConnectionFormDialog({
     onSuccess: async (saved) => {
       await qc.invalidateQueries({ queryKey: connectionsKey });
       if (saved.credentials_cleared)
-        toast.warning("Đã lưu. Địa chỉ hoặc CA/TLS đã đổi nên credential cũ đã bị xoá. Hãy nhập lại credential.");
+        toast.warning("Đã lưu. Địa chỉ hoặc CA/TLS đã đổi nên credential cũ, kể cả khoá API cá nhân, đã bị xoá. Hãy nhập lại credential.");
       else toast.success(editing ? "Đã lưu thay đổi kết nối." : "Đã thêm kết nối. Nhập credential Read để bắt đầu sử dụng.");
       onClose();
       // Step 2: the detail page opens the Read credential dialog straight away.

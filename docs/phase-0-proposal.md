@@ -2314,7 +2314,7 @@ Người dùng muốn file chấm công "chuyên nghiệp và đẹp hơn", dùn
 - **Lỗi đã sửa:** form chỉ nhận http(s) nên không tạo được kết nối `ldaps://`; ô CA một dòng làm hỏng PEM; lỗi cấu hình không chỉ ra trường sai.
 - **Nơi nhận credential:** Graph cố định `graph.microsoft.com/v1.0` và `login.microsoftonline.com` (bỏ *Máy chủ xác thực*, trước đây đổi được để
   nhận client secret đã lưu). Exchange chỉ HTTPS và luôn kiểm chứng chỉ (bỏ *Kiểm tra chứng chỉ SSL*). AD không đi theo LDAP referral.
-  Đổi host hoặc CA thì xoá credential đã lưu.
+  Đổi host hoặc CA thì xoá credential đã lưu, kể cả Khoá API cá nhân của mọi người (vd. đổi máy chủ SDP); mỗi người nhập lại ở *Khoá API của tôi*.
 - **Không lưu bí mật ở phần không mã hoá:** từ chối PRIVATE KEY trong ô CA, tài khoản trong URL; mật khẩu không còn lưu 4 ký tự cuối.
 - **Kiểm khi lưu:** Base DN, UPN cho AD, Client ID dạng GUID, nhận ra Secret ID; Graph bắt buộc ngày hết hạn. Đổi cấu hình thì bỏ kết quả kiểm tra cũ.
 - **Hướng dẫn quyền tối thiểu** trong hộp credential; cảnh báo (không chặn) khi Read và Write dùng chung tài khoản.
@@ -2326,5 +2326,5 @@ Người dùng muốn file chấm công "chuyên nghiệp và đẹp hơn", dùn
   WHERE (system_type='exchange' AND (base_url LIKE 'http://%' OR config->>'verify_tls'='false')) OR (system_type='msgraph' AND
   (base_url<>'https://graph.microsoft.com/v1.0' OR config->>'authority_host'<>'https://login.microsoftonline.com')) OR config->>'ca_bundle_pem' LIKE '%PRIVATE KEY%';`
   Audit cũ là append-only nên dữ liệu nhạy cảm từng lọt vào đó vẫn còn: đổi mật khẩu / khoá liên quan.
-- **Hoãn:** Kerberos; chứng chỉ thay client secret cho Graph; bước offboard chờ mãi khi kết nối Graph cấu hình sai; đổi host SDP chưa xoá Khoá API cá nhân.
+- **Hoãn:** Kerberos; chứng chỉ thay client secret cho Graph; bước offboard chờ mãi khi kết nối Graph cấu hình sai.
 - Chỉ thử với dữ liệu giả lập, chưa chạy với AD / Exchange / tenant thật.
