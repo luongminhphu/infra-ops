@@ -142,6 +142,28 @@ def _link(base: str, href: str | None) -> str:
     return base.rstrip("/") + href if base and href and href.startswith("/") else ""
 
 
+def mail_row(item: dict[str, Any], base_url: str, label: str | None = None) -> tuple[str, str]:
+    """(plain text line, escaped ``<li>``) of one item; ``label`` None leaves the priority tag out."""
+    due, url = _due_text(item.get("due")), _link(base_url, item.get("href"))
+    line = "- " if label is None else f"- [{label}] "
+    line += f"{item.get('title', '')}"
+    line += f" – {item['detail']}" if item.get("detail") else ""
+    line += f" (hạn {due})" if due else ""
+    line += f"\n  {url}" if url else ""
+    title = html.escape(str(item.get("title", "")))
+    if url:
+        title = f'<a href="{html.escape(url, quote=True)}">{title}</a>'
+    row = (
+        "<li>"
+        + ("" if label is None else f"<strong>{html.escape(label)}</strong>: ")
+        + title
+        + (f" – {html.escape(str(item['detail']))}" if item.get("detail") else "")
+        + (f" <em>(hạn {html.escape(due)})</em>" if due else "")
+        + "</li>"
+    )
+    return line, row
+
+
 def build_mail(
     display_name: str, items: list[dict[str, Any]], base_url: str, now: datetime
 ) -> tuple[str, str, str]:
@@ -151,21 +173,9 @@ def build_mail(
     text = [f"Chào {display_name},", "", "Các việc cần bạn xử lý tiếp theo:", ""]
     rows: list[str] = []
     for i in items:
-        due, url = _due_text(i.get("due")), _link(base_url, i.get("href"))
-        label = PRIORITY_LABEL.get(int(i["priority"]), "")
-        line = f"- [{label}] {i.get('title', '')}"
-        line += f" – {i['detail']}" if i.get("detail") else ""
-        line += f" (hạn {due})" if due else ""
-        text.append(line + (f"\n  {url}" if url else ""))
-        title = html.escape(str(i.get("title", "")))
-        if url:
-            title = f'<a href="{html.escape(url, quote=True)}">{title}</a>'
-        rows.append(
-            f"<li><strong>{html.escape(label)}</strong>: {title}"
-            + (f" – {html.escape(str(i['detail']))}" if i.get("detail") else "")
-            + (f" <em>(hạn {html.escape(due)})</em>" if due else "")
-            + "</li>"
-        )
+        line, row = mail_row(i, base_url, PRIORITY_LABEL.get(int(i["priority"]), ""))
+        text.append(line)
+        rows.append(row)
     text += ["", "Thư tự động từ infra-ops. Tắt thư này ở mục Thông báo trong trang cá nhân."]
     body = (
         f"<p>Chào {html.escape(display_name)},</p><p>Các việc cần bạn xử lý tiếp theo:</p>"
@@ -243,13 +253,31 @@ async def _claim(
     return row_id
 
 
+async def send_code(ctx: Any, **mail: Any) -> str | None:
+    """Send one automatic mail; None on success, else a stable error code (never raw exception text)."""
+    try:
+        await smtp.send_mail(ctx, auto=True, **mail)
+    except smtp.SmtpError as exc:
+        return exc.code
+    except AppError as exc:  # configuration refused before any connection (e.g. AUTH without TLS)
+        return exc.code
+    except Exception:  # never leave the row pending after a known outcome
+        log.exception("notification_send_failed")
+        return "smtp_error"
+    return None
+
+
 async def _finish(
-    session: AsyncSession, row_id: uuid.UUID, error: str | None, status: str = "failed"
+    session: AsyncSession,
+    row_id: uuid.UUID,
+    error: str | None,
+    status: str = "failed",
+    now: datetime | None = None,
 ) -> None:
     row = await session.get(NotificationSent, row_id)
     assert row is not None
     row.status, row.error_code = (status, error) if error else ("sent", None)
-    row.sent_at = datetime.now(UTC)
+    row.sent_at = now or datetime.now(UTC)
 
 
 async def _eligible(session: AsyncSession) -> list[User]:
@@ -338,16 +366,8 @@ async def run(session: AsyncSession, now: datetime | None = None) -> dict[str, A
                 continue
             mails += 1
             subject, text, body = build_mail(name, fresh, cfg.app_base_url, now)
-            status, error = "failed", None
-            try:
-                await smtp.send_mail(ctx, to=to, subject=subject, text=text, html=body, auto=True)
-            except smtp.SmtpError as exc:
-                error = exc.code
-            except AppError as exc:  # configuration refused before any connection (e.g. AUTH without TLS)
-                error = exc.code
-            except Exception:  # never leave the row pending after a known outcome
-                log.exception("notification_send_failed")
-                error = "smtp_error"
+            status = "failed"
+            error = await send_code(ctx, to=to, subject=subject, text=text, html=body)
             if error in smtp.SYSTEM_CODES:
                 status = "aborted"
             elif error == "smtp_unknown":  # timeout mid-send: delivery unknown, never resend (C-06)

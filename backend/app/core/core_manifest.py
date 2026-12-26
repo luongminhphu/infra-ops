@@ -51,6 +51,15 @@ async def _notifications_run(session: AsyncSession) -> dict[str, Any]:
     return await run(session)
 
 
+async def _alerts_run(session: AsyncSession) -> dict[str, Any]:
+    from app.core.notifications.alerts import run
+
+    summary = await run(session)
+    if broken := summary.get("source_errors"):  # after the others were mailed: show the task as failed
+        raise RuntimeError(f"Không đọc được nguồn cảnh báo: {', '.join(broken)}")
+    return summary
+
+
 async def _workflow_pump(session: AsyncSession) -> dict[str, Any]:
     from app.core.workflow.engine import pump
 
@@ -97,6 +106,14 @@ CORE_MANIFEST = ModuleManifest(
             interval_seconds=300,
             timeout_seconds=600,
             initial_delay_seconds=30,
+        ),
+        ScheduledTask(
+            "core.alerts",
+            "Gửi ngay email cảnh báo khẩn (vd. Offboard quá giờ khoá)",
+            _alerts_run,
+            interval_seconds=300,
+            timeout_seconds=600,
+            initial_delay_seconds=45,
         ),
         ScheduledTask(
             "core.dry_run_cleanup",
