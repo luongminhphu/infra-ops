@@ -56,7 +56,7 @@ Tài liệu: [cài đặt Ubuntu + Docker](docs/install-ubuntu-docker.md) · [ki
   giữa các hệ thống; xuất Excel.
 - **Báo cáo chấm công** từ log ra vào BioStar theo danh sách Mã NV và khoảng thời gian HR yêu cầu.
 - **Rà soát nhân sự nghỉ việc hằng tháng (ISO 27001)**: danh sách người nghỉ việc trong tháng theo RTR kèm tình
-  trạng thu hồi (Job offboard, tài sản còn gán, BioStar) → **email nháp `.eml`** gửi HR kèm Excel có cột *HR xác nhận*;
+  trạng thu hồi (Job offboard, khoá tài khoản AD/email, tài sản còn gán, BioStar) → **email nháp `.eml`** gửi HR kèm Excel có cột *HR xác nhận*;
   nhắc trong “Việc tiếp theo” đến khi email tháng trước được lập. Người nhận cấu hình ở *Cấu hình module*.
 - **Biên bản Bàn giao / Thu hồi** theo mẫu Word của công ty: mẫu có phiên bản, số tự sinh, xuất PDF, tải bản đã ký,
   đính kèm vào request SDP.
@@ -294,6 +294,7 @@ Test không bao giờ gọi hệ thống thật: SDP/BioStar được mock bằn
 | 91 | Chấm công bỏ qua tài khoản BioStar thuộc "Nhóm loại trừ khỏi đối soát" (vendor trùng 5 số cuối không còn làm mất lượt quẹt của nhân viên) | Xong |
 | 92 | File Excel chấm công theo nhận diện HSC (logo, header xanh logo, dải màu theo nhân viên, bản in A4) | Xong |
 | 93 | Kiểm kê: "Loại" của tài sản ngoài sổ chọn từ danh mục loại tài sản SDP, có "Khác…" | Xong |
+| 95 | Offboard an toàn: khoá tài khoản + ra vào lúc 17:30 ngày làm cuối, độc lập với SDP / thiết bị; bước khoá tay khi tắt Microsoft; BioStar mọi hệ thống; Job tài sản còn nợ; rà soát HR cần xác nhận khoá tài khoản | Xong, chưa thử trên hệ thống thật |
 
 ## Đăng nhập
 
@@ -475,8 +476,11 @@ Lưu ý:
    *Việc của tôi*. Cả team thấy việc còn chờ (offboard quá hạn xếp đầu, nhãn *Trễ N ngày*), ai đang giữ việc gì, ở bước
    mấy. Ai nghỉ: Supervisor/Manager mở Job và **Chuyển Job**.
    Mở Job → **Nhận Job** nếu chưa có người phụ trách → **Làm từng bước** (nút chính), hoặc menu **Thêm** →
-   Xem trước các bước / **Bắt đầu ngay…** (hỏi xác nhận) / **Lên lịch** theo ngày hiệu lực. Job offboard **khoá
-   BioStar trước tiên** (bước 2), không chờ thu hồi thiết bị. Worker chạy các bước tự động; Infra Support xác nhận các bước thủ công (đăng ký vân tay/thẻ,
+   Xem trước các bước / **Bắt đầu ngay…** (hỏi xác nhận) / **Lên lịch** theo ngày hiệu lực.
+   **Job offboard:** ngày hiệu lực là **ngày làm cuối**. Bắt đầu Job trước ngày đó và nhập lại Mã NV cho hai bước khoá; app tự khoá tài
+   khoản và ra vào BioStar (mọi hệ thống) lúc **17:30**, không chờ SDP hay thiết bị (đổi giờ trong Job; dời muộn hơn cần Supervisor).
+   Tắt Microsoft thì có bước khoá tay bắt buộc kèm bằng chứng. Còn tài sản chưa trả: Supervisor duyệt hạn, app tạo Job **Thu hồi tài
+   sản còn nợ** rồi Offboard mới đóng được. Worker chạy các bước tự động; Infra Support xác nhận các bước thủ công (đăng ký vân tay/thẻ,
    tình trạng tài sản thu hồi), nhập lại Mã NV trước khi vô hiệu hoá BioStar, chốt và tải biên bản đã ký.
    Job tự đính kèm biên bản, ghi chú và đóng request SDP.
 5. **Kiểm tra từng bước:** mỗi bước làm xong chuyển sang *Chờ kiểm tra*. Operator kiểm tra trên hệ thống thật,

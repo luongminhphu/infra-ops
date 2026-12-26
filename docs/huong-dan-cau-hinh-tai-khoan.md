@@ -243,6 +243,7 @@ Khung **Job onboard / offboard**:
 1. Mục **BioStar**: bấm **Tải danh sách nhóm từ BioStar**, rồi chọn **Nhóm người dùng cho nhân viên mới**,
    **Nhóm quyền ra vào mặc định** và **Hiệu lực user tới ngày**. User BioStar được tạo với `user_id` = Mã NV.
 2. **Khi offboard**: *Vô hiệu hoá user và gỡ nhóm quyền (giữ lịch sử)* hoặc *Xoá user khỏi BioStar*.
+   Các hệ thống BioStar phụ luôn chỉ **vô hiệu hoá**: nhập credential **Write** cho từng hệ thống, nếu thiếu thì bước báo lỗi để khoá tay.
 3. **Trạng thái request khi đóng Job** (ví dụ `Resolved`) phải là tên trạng thái có thật trên SDP.
 4. Khung **Request RTR trên ServiceDesk Plus**: **Tên người yêu cầu (requester)**, **Đọc request trong (ngày)**, và các nhãn
    (*Nhãn trong nội dung request*). Request thuyên chuyển có thể ghi giá trị mới / cũ dưới nhãn khác: dùng
