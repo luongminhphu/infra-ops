@@ -8,7 +8,7 @@ and `docs/adding-a-module.md` before structural changes; `docs/design-system.md`
 - `backend/app/core/*` – platform core. `backend/app/modules/<id>/` – modules (manifest.py required).
 - `frontend/src/core/*` – shell, design system (`ui/`), core pages. `frontend/src/modules/<id>/` – module UI.
 - `backend/migrations/<branch>/versions` – one Alembic branch per module (`core`, `lifecycle`, `workload`, `playbook`).
-- `docs/phase-0-proposal.md` – decisions and open questions; add a section per phase (latest: §93).
+- `docs/phase-0-proposal.md` – decisions and open questions; add a section per phase (latest: §94).
 
 ## Conventions
 
@@ -26,7 +26,9 @@ and `docs/adding-a-module.md` before structural changes; `docs/design-system.md`
   (never hide cosmetically only). Workflows set `view_all_permission` so others' jobs stay out of view.
 - Every state change by a user: `audit.record(...)` in the same transaction. Never log or return secrets.
 - External systems only via `open_connection(session, system_type, Purpose.READ|WRITE)`; credentials
-  never come from env. Connectors must not write data in `test_connection()`. Work a person is responsible for
+  never come from env. A connector declares `url_schemes` / `fixed_base_url` / `credential_bound_config` / `expiry_required` /
+  `check_credential()`; AD, Exchange and Graph always verify TLS (never add a switch to turn it off).
+  Connectors must not write data in `test_connection()`. Work a person is responsible for
   (their Jobs, receiving goods, reassigning, attaching documents) passes `as_user=` so SDP is read/written with that
   person's own API key ("Khoá API của tôi"); a missing key raises `PersonalCredentialMissing` and job steps wait (never
   fall back to the shared key). Background sync keeps the shared Read credential.
