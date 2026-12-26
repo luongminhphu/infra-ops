@@ -295,9 +295,12 @@ async def test_sync_now_runs_through_scheduler(admin, configured, respx_mock) ->
     mock_systems(respx_mock)
     resp = await admin.post("/api/lifecycle/sync")
     assert resp.status_code == 200
-    # Other due tasks (e.g. core.workflow woken by job actions) may run first.
-    ran = [await run_once(get_sessionmaker(), get_registry()) for _ in range(3)]
-    assert "lifecycle.sync" in ran
+    # Every other task that is already due runs first: how many depends on the time since the app started.
+    for _ in get_registry().scheduled_tasks():
+        if await run_once(get_sessionmaker(), get_registry()) == "lifecycle.sync":
+            break
+    else:
+        pytest.fail("lifecycle.sync did not run")
     task = (await admin.get("/api/lifecycle/sync")).json()["task"]
     assert task["last_status"] == "success" and task["running"] is False
     assert task["last_result"]["status"] in ("success", "partial")
