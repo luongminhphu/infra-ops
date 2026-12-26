@@ -15,7 +15,9 @@ import respx
 from sqlalchemy import select
 
 from app.core.audit.models import AuditLog
+from app.core.connectors.msgraph import MsGraphError
 from app.core.db import get_sessionmaker
+from app.core.errors import CapabilityUnavailable
 from app.core.timeutil import today_vn
 from app.core.workflow.models import Job, JobStep
 from app.modules.lifecycle import microsoft as ms
@@ -290,13 +292,21 @@ async def test_entra_found_by_upn_and_upn_mismatch_refused(env) -> None:  # type
     assert bad.status == "failed" and "khác UPN" in bad.message and bad.message.startswith("AD đã vô hiệu")
 
 
-async def test_graph_failure_after_ad_disable_waits_instead_of_blocking(env) -> None:  # type: ignore[no-untyped-def]
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (MsGraphError("graph down", status=503), "waiting"),
+        (MsGraphError("sai client secret", status=401), "failed"),
+        (CapabilityUnavailable("chưa có credential Write"), "failed"),
+    ],
+)
+async def test_graph_failure_after_ad_disable_never_unlocks_and_reports_bad_setup(env, error, status) -> None:  # type: ignore[no-untyped-def]
     async def boom(_emp):  # type: ignore[no-untyped-def]
-        raise RuntimeError("graph down")
+        raise error
 
     env.graph.find_user_by_employee_id = boom
     out = await ms.account_disable(ctx())
-    assert out.status == "waiting" and out.message.startswith("AD đã vô hiệu, chưa thu hồi phiên Entra")
+    assert out.status == status and out.message.startswith("AD đã vô hiệu, chưa thu hồi phiên Entra")
     assert env.ad.users[0]["userAccountControl"] & 2 and out.before_state["uac"] == 512
 
 

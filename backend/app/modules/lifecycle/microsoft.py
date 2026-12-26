@@ -859,7 +859,7 @@ async def account_disable(ctx: StepContext) -> StepOutcome:
                         raise
     except Exception as exc:
         return StepOutcome(
-            "waiting",
+            "waiting" if transient(exc) else "failed",  # wrong secret / permission: a person must act now
             f"AD đã vô hiệu, chưa thu hồi phiên Entra: {_err(exc)}",
             before_state=before,
             retry_in_seconds=300,
