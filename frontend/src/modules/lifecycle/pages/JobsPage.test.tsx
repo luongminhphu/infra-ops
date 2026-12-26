@@ -27,4 +27,15 @@ describe("JobsPage", () => {
     expect(await screen.findByText(/Đang hiện/)).toBeTruthy();
     expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("0035");
   });
+  it("lists only the overdue Jobs the server names", async () => {
+    const job = (id: string) => ({
+      id, subject_label: `NV ${id}`, workflow_key: "lifecycle.offboard", status: "waiting", params: { effective_date: "2026-12-01" },
+      progress: { done: 0, total: 2 }, steps: [], assignee: null, updated_at: "2026-12-02T00:00:00Z",
+    });
+    apiMock.mockImplementation((url: string) => Promise.resolve(url.includes("overdue-jobs") ? ["b"] : { total: 2, counts: { waiting: 2 }, items: [job("a"), job("b")] }));
+    render(wrap("/?status=overdue"));
+    expect((await screen.findAllByText("NV b")).length).toBeGreaterThan(0);
+    expect(screen.queryByText("NV a")).toBeNull();
+    expect(screen.getByRole("button", { name: /Quá thời hạn xử lý 1/ })).toHaveAttribute("aria-pressed", "true");
+  });
 });

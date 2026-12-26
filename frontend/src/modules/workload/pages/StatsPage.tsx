@@ -9,7 +9,7 @@ import { EmptyState, ErrorState, LoadingRows, PageHeader, Panel } from "@/core/u
 import { Field, Select } from "@/core/ui/field";
 import { formatDate } from "@/core/lib/format";
 import type { Stats } from "../api";
-import { PRESETS, bucketLabel, presetRange, todayVn, type PresetKey } from "../periods";
+import { PRESETS, bucketLabel, presetRange, todayVn, type PresetKey } from "@/core/lib/periods";
 
 const BUCKET_LABEL = { day: "ngày", week: "tuần", month: "tháng" } as const;
 const pct = (v: number | null) => (v == null ? "—" : `${Math.round(v * 100)}%`);

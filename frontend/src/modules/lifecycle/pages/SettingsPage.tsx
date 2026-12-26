@@ -40,6 +40,12 @@ interface Values {
   onboard_grace_days: number;
   offboard_grace_days: number;
   snapshot_retention_days: number;
+  escalate_unclaimed_days: number;
+  escalate_lock_hours: number;
+  kpi_lock_target: number;
+  kpi_onboard_target: number;
+  kpi_assets_days: number;
+  kpi_assets_target: number;
   reviewer_name: string;
   hr_review_to: string[];
   hr_review_cc: string[];
@@ -181,7 +187,8 @@ type TabKey = "general" | "sdp" | "biostar" | "microsoft" | "devices" | "documen
 
 /** Which settings each tab edits; drives the "unsaved changes" dots. Every key of Values appears exactly once. */
 const TAB_KEYS: Record<TabKey, (keyof Values)[]> = {
-  general: ["sdp_profile_id", "biostar_profile_id", "onboard_grace_days", "offboard_grace_days", "snapshot_retention_days", "auto_create_jobs", "dry_run_enabled"],
+  general: ["sdp_profile_id", "biostar_profile_id", "onboard_grace_days", "offboard_grace_days", "snapshot_retention_days", "auto_create_jobs", "dry_run_enabled",
+    "escalate_unclaimed_days", "escalate_lock_hours", "kpi_lock_target", "kpi_onboard_target", "kpi_assets_days", "kpi_assets_target"],
   sdp: [
     "rtr_requester_name", "rtr_lookback_days", "field_labels", "transfer_new_labels", "transfer_old_labels", "change_type_map",
     "sdp_user_employee_id_field", "match_assets_by_name", "asset_product_types", "asset_state_in_use", "asset_state_in_store",
@@ -346,6 +353,28 @@ export function SettingsPage() {
           </Field>
           <Field label="Giữ kết quả đối soát (ngày)" hint="Dữ liệu thô của SDP/BioStar chỉ giữ cho vài lần đồng bộ gần nhất.">
             <Input type="number" min={7} max={730} value={v.snapshot_retention_days} onChange={num("snapshot_retention_days")} className="w-28" />
+          </Field>
+        </div>
+      </Panel>
+      <Panel title="Báo việc trễ và mục tiêu chỉ số" description="Mục tiêu là số khởi điểm, chỉnh sau vài tuần đo.">
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Field label="Offboard chưa ai nhận: báo trước (ngày)" hint="Nhắc Supervisor trên hàng đợi Việc tiếp theo.">
+            <Input type="number" min={0} max={30} value={v.escalate_unclaimed_days} onChange={num("escalate_unclaimed_days")} className="w-28" />
+          </Field>
+          <Field label="Quá giờ khoá: gửi email sau (giờ)" hint="Gửi email cho Manager; cũng là hạn tính khoá đúng giờ.">
+            <Input type="number" min={1} max={72} value={v.escalate_lock_hours} onChange={num("escalate_lock_hours")} className="w-28" />
+          </Field>
+          <Field label="Mục tiêu khoá đúng giờ (%)">
+            <Input type="number" min={0} max={100} value={v.kpi_lock_target} onChange={num("kpi_lock_target")} className="w-28" />
+          </Field>
+          <Field label="Mục tiêu Onboard sẵn sàng (%)">
+            <Input type="number" min={0} max={100} value={v.kpi_onboard_target} onChange={num("kpi_onboard_target")} className="w-28" />
+          </Field>
+          <Field label="Hạn trả đủ tài sản (ngày)" hint="Ngày lịch, kể từ ngày làm cuối.">
+            <Input type="number" min={0} max={90} value={v.kpi_assets_days} onChange={num("kpi_assets_days")} className="w-28" />
+          </Field>
+          <Field label="Mục tiêu trả đủ tài sản (%)">
+            <Input type="number" min={0} max={100} value={v.kpi_assets_target} onChange={num("kpi_assets_target")} className="w-28" />
           </Field>
         </div>
       </Panel>
