@@ -83,10 +83,10 @@ def classify_lock(req: Any, jobs: Sequence[Any], s: LifecycleSettings, now: date
 
 
 def classify_onboard(req: Any, jobs: Sequence[Any], s: LifecycleSettings, now: datetime) -> Result:
-    due = _midnight(req.effective_date)
+    due = _midnight(req.effective_date - timedelta(days=s.kpi_onboard_days))
     job = _current(jobs)
     if req.created_at and req.created_at >= due:
-        return "late_request", "Request tạo sau ngày vào làm", job
+        return "late_request", "Request tạo sau hạn sẵn sàng", job
     live = job is not None and job.status != "cancelled"
     wanted = [
         (label, step)

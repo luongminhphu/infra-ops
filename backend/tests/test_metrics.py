@@ -99,7 +99,7 @@ def onboard(done: datetime | None, status: str = "done", assigned: list[Any] | N
         ([onboard(None, "failed")], AFTER, BEFORE, "missed", "Chưa xong: gán tài sản"),
         ([onboard(None, "pending")], BEFORE, BEFORE, "pending", "Chưa tới hạn"),
         ([onboard(at(9), assigned=[])], AFTER, BEFORE, "on_time", ""),  # nothing to assign
-        ([onboard(at(9))], AFTER, at(8), "late_request", "Request tạo sau ngày vào làm"),
+        ([onboard(at(9))], AFTER, at(8), "late_request", "Request tạo sau hạn sẵn sàng"),
         ([], BEFORE, BEFORE, "pending", "Chưa tới hạn"),
         ([job(step("check_request"))], BEFORE, BEFORE, "pending", "Chưa tới hạn"),
         ([job(status="cancelled")], BEFORE, BEFORE, "pending", "Chưa tới hạn"),
@@ -110,6 +110,29 @@ def onboard(done: datetime | None, status: str = "done", assigned: list[Any] | N
 )
 def test_onboard(jobs: list[NS], now: datetime, created: datetime, state: str, reason: str) -> None:
     assert metrics.classify_onboard(req(created), jobs, S, now)[:2] == (state, reason)
+
+
+def test_onboard_deadline_follows_the_setting() -> None:
+    early = LifecycleSettings(kpi_onboard_days=2)  # due 08/03 00:00
+    jobs = [onboard(at(9, day=8))]
+    assert metrics.classify_onboard(req(), jobs, S, AFTER)[0] == "on_time"
+    assert metrics.classify_onboard(req(), jobs, early, AFTER)[0] == "missed"
+
+
+async def test_saved_targets_reach_the_page(admin) -> None:  # type: ignore[no-untyped-def]
+    url, period = "/api/lifecycle/settings", {"from": "2032-01-01", "to": "2032-01-31"}
+    old = (await admin.get(url)).json()["values"]
+    new = {"escalate_lock_hours": 4, "kpi_lock_target": 98, "kpi_onboard_days": 2, "kpi_onboard_target": 90,
+           "kpi_assets_days": 7, "kpi_assets_target": 80}  # fmt: skip
+    try:
+        assert (await admin.put(url, json={**old, **new})).status_code == 200
+        got = (await admin.get("/api/lifecycle/metrics", params=period)).json()["metrics"]
+        assert [(m["key"], m["limit"], m["target"]) for m in got] == [
+            ("lock", 4, 98), ("onboard", 2, 90), ("assets", 7, 80),
+        ]  # fmt: skip
+        assert (await admin.put(url, json={**old, "kpi_lock_target": 101})).status_code == 400
+    finally:
+        await admin.put(url, json=old)
 
 
 def assets(*conditions: str, back: datetime | None = None, **params: Any) -> NS:

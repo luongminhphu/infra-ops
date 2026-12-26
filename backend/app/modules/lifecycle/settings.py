@@ -388,6 +388,9 @@ class LifecycleSettings(BaseModel):
     )  # offboard nobody took, this many days before its last day
     escalate_lock_hours: int = Field(1, ge=1, le=72)  # past the lock time: e-mail; also the "on time" limit
     kpi_lock_target: int = Field(100, ge=0, le=100)  # percent
+    kpi_onboard_days: int = Field(
+        0, ge=0, le=30
+    )  # ready this many days before the start day (0 = by its 00:00)
     kpi_onboard_target: int = Field(95, ge=0, le=100)
     kpi_assets_days: int = Field(5, ge=0, le=90)  # calendar days after the last working day
     kpi_assets_target: int = Field(95, ge=0, le=100)

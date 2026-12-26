@@ -101,7 +101,7 @@ async def _rates(session: AsyncSession, s: LifecycleSettings, start: date, end: 
 
     goals = {
         "lock": (s.kpi_lock_target, s.escalate_lock_hours),
-        "onboard": (s.kpi_onboard_target, None),
+        "onboard": (s.kpi_onboard_target, s.kpi_onboard_days),
         "assets": (s.kpi_assets_target, s.kpi_assets_days),
     }
     out = []

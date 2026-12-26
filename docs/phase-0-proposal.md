@@ -2369,11 +2369,11 @@ Người dùng chốt: ngày hiệu lực nghỉ việc là **ngày làm cuối*
   Dòng này mở danh sách Job "Quá thời hạn xử lý"; bộ lọc "Trễ hạn" cũ vẫn là qua ngày hiệu lực.
 - **Trang Chỉ số Job** (`/lifecycle/metrics`, quyền `lifecycle.job.view_all`), tính trên request RTR theo ngày hiệu lực:
   - Offboard khoá đúng giờ: khoá xong tài khoản và BioStar trong 1 giờ. AD tính lúc app khoá, không tính thời gian chờ Entra, nhưng app bỏ cuộc chờ Entra (bước lỗi) thì coi là chưa khoá và có email. Khoá tay tính theo lúc bấm xác nhận.
-  - Onboard sẵn sàng: tài khoản và thiết bị xong trước 00:00 ngày vào. Microsoft tắt thì chỉ xét thiết bị và trang ghi rõ điều đó.
+  - Onboard sẵn sàng: tài khoản và thiết bị xong trước 00:00 ngày vào, hoặc sớm hơn theo số ngày cấu hình. Microsoft tắt thì chỉ xét thiết bị và trang ghi rõ điều đó.
   - Trả đủ tài sản trong 5 ngày lịch. Nợ đã duyệt vẫn là chưa trả đủ.
   - Chưa tới hạn, request đến muộn và chưa đo được (không có Job, Job cũ thiếu bước) nằm ngoài tỷ lệ và hiện riêng.
   - Tồn đọng theo người và theo bước đang chờ người, tại thời điểm xem.
-- **Chưa chốt:** các ngưỡng và mục tiêu (100% / 95% / 95%) là số khởi điểm, sửa ở Cấu hình module. Nên đo khoảng 4 tuần rồi chốt.
+- **Chưa chốt:** các ngưỡng và mục tiêu (100% / 95% / 95%) là số khởi điểm. Manager sửa ở Cấu hình module (có lối mở từ trang Chỉ số Job) theo quy định công ty, có nhật ký; đổi số thì các kỳ trước cũng tính lại. Nên đo khoảng 4 tuần rồi chốt.
 - **Khi triển khai:** bật công tắc gửi thông báo và cấu hình SMTP. Dọn Job Offboard cũ còn mở trước, nếu không thư đầu tiên sẽ liệt kê chúng.
 - **Hoãn:** chỉ số "tài khoản còn bật sau nghỉ việc" và "sai lệch mức cao xử lý trong 1 ngày" (chờ đối soát AD/Entra); mốc Onboard trước 5/2/1 ngày; leo thang theo ngày làm việc (hiện theo ngày lịch); cảnh báo qua Teams.
 - Chỉ thử với dữ liệu giả lập, chưa gửi qua máy chủ SMTP thật.

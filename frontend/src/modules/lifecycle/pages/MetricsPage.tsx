@@ -64,8 +64,8 @@ const CARD: Record<MetricKey, { title: (limit: number | null) => string; help: s
     help: "Tính lúc app khoá xong AD và BioStar; khoá thủ công tính theo lúc bấm xác nhận.",
   },
   onboard: {
-    title: () => "Onboard sẵn sàng trước ngày vào",
-    help: "Tài khoản và thiết bị xong trước 00:00 ngày vào. Khi tích hợp Microsoft tắt, chỉ xét thiết bị.",
+    title: (n) => (n ? `Onboard sẵn sàng trước ngày vào ${n} ngày` : "Onboard sẵn sàng trước ngày vào"),
+    help: "Tài khoản và thiết bị xong trước 00:00 ngày vào, hoặc sớm hơn theo số ngày đã cấu hình. Khi tích hợp Microsoft tắt, chỉ xét thiết bị.",
   },
   assets: {
     title: (n) => `Trả đủ tài sản trong ${n} ngày`,
@@ -88,7 +88,7 @@ function MetricCard({ m, note }: { m: Metric; note?: string }) {
         {title}
         <HelpTip title={title}>
           <span className="block">{card.help}</span>
-          <span className="block">Mục tiêu là số khởi điểm, sửa ở Cấu hình module.</span>
+          <span className="block">Thời hạn và mục tiêu sửa được ở Cấu hình module.</span>
         </HelpTip>
       </h2>
       <p className="mt-0.5 flex flex-wrap items-center gap-2">
@@ -187,6 +187,7 @@ function Cases({ cases, total }: { cases: Case[]; total: number }) {
 }
 
 export function MetricsPage() {
+  const { can } = useAuth();
   const today = todayVn();
   const [preset, setPreset] = useState<PresetKey>("quarter");
   const [range, setRange] = useState(presetRange("quarter", today));
@@ -235,6 +236,11 @@ export function MetricsPage() {
       {d && (
         <>
           <AlertBanner alerts={d.alerts} />
+          {can("lifecycle.settings.manage") && (
+            <p className="mb-2 text-sm">
+              <Link to="/lifecycle/settings#metric-targets" className="font-medium text-primary underline">Sửa thời hạn và mục tiêu</Link>
+            </p>
+          )}
           <div className="mb-4 grid gap-3 md:grid-cols-3">
             {d.metrics.map((m) => <MetricCard key={m.key} m={m} note={m.key === "onboard" && !d.accounts_measured ? "Chỉ xét thiết bị: tích hợp Microsoft đang tắt nên chưa đo được tài khoản." : undefined} />)}
           </div>

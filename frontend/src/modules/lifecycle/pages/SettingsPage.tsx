@@ -43,6 +43,7 @@ interface Values {
   escalate_unclaimed_days: number;
   escalate_lock_hours: number;
   kpi_lock_target: number;
+  kpi_onboard_days: number;
   kpi_onboard_target: number;
   kpi_assets_days: number;
   kpi_assets_target: number;
@@ -181,6 +182,11 @@ export function StockSitesPicker({ value, onChange }: { value: string[]; onChang
   );
 }
 
+/** The Job metrics page links to its targets; the panel exists only after the settings load. */
+const showIfLinked = (el: HTMLElement | null) => {
+  if (el && window.location.hash === `#${el.id}`) el.scrollIntoView({ block: "center" });
+};
+
 const list = (text: string) => text.split(",").map((s) => s.trim()).filter(Boolean);
 
 type TabKey = "general" | "sdp" | "biostar" | "microsoft" | "devices" | "documents";
@@ -188,7 +194,7 @@ type TabKey = "general" | "sdp" | "biostar" | "microsoft" | "devices" | "documen
 /** Which settings each tab edits; drives the "unsaved changes" dots. Every key of Values appears exactly once. */
 const TAB_KEYS: Record<TabKey, (keyof Values)[]> = {
   general: ["sdp_profile_id", "biostar_profile_id", "onboard_grace_days", "offboard_grace_days", "snapshot_retention_days", "auto_create_jobs", "dry_run_enabled",
-    "escalate_unclaimed_days", "escalate_lock_hours", "kpi_lock_target", "kpi_onboard_target", "kpi_assets_days", "kpi_assets_target"],
+    "escalate_unclaimed_days", "escalate_lock_hours", "kpi_lock_target", "kpi_onboard_days", "kpi_onboard_target", "kpi_assets_days", "kpi_assets_target"],
   sdp: [
     "rtr_requester_name", "rtr_lookback_days", "field_labels", "transfer_new_labels", "transfer_old_labels", "change_type_map",
     "sdp_user_employee_id_field", "match_assets_by_name", "asset_product_types", "asset_state_in_use", "asset_state_in_store",
@@ -356,7 +362,8 @@ export function SettingsPage() {
           </Field>
         </div>
       </Panel>
-      <Panel title="Báo việc trễ và mục tiêu chỉ số" description="Mục tiêu là số khởi điểm, chỉnh sau vài tuần đo.">
+      <div id="metric-targets" ref={showIfLinked}>
+      <Panel title="Báo việc trễ và mục tiêu chỉ số" description="Sửa theo quy định và quy trình của công ty. Khi đổi, trang Chỉ số Job tính lại cả các kỳ trước theo số mới.">
         <div className="grid gap-4 sm:grid-cols-3">
           <Field label="Offboard chưa ai nhận: báo trước (ngày)" hint="Nhắc Supervisor trên hàng đợi Việc tiếp theo.">
             <Input type="number" min={0} max={30} value={v.escalate_unclaimed_days} onChange={num("escalate_unclaimed_days")} className="w-28" />
@@ -366,6 +373,9 @@ export function SettingsPage() {
           </Field>
           <Field label="Mục tiêu khoá đúng giờ (%)">
             <Input type="number" min={0} max={100} value={v.kpi_lock_target} onChange={num("kpi_lock_target")} className="w-28" />
+          </Field>
+          <Field label="Onboard: xong trước ngày vào (ngày)" hint="0 là xong trước 00:00 của ngày vào.">
+            <Input type="number" min={0} max={30} value={v.kpi_onboard_days} onChange={num("kpi_onboard_days")} className="w-28" />
           </Field>
           <Field label="Mục tiêu Onboard sẵn sàng (%)">
             <Input type="number" min={0} max={100} value={v.kpi_onboard_target} onChange={num("kpi_onboard_target")} className="w-28" />
@@ -378,6 +388,7 @@ export function SettingsPage() {
           </Field>
         </div>
       </Panel>
+      </div>
       <Panel title="Job onboard / offboard" description="Các bước ghi dữ liệu dùng credential Write của từng kết nối.">
         <div className="space-y-4">
           <Switch label="Tự tạo Job nháp sau mỗi lần đồng bộ" description="Mỗi request Nhân viên mới / Nghỉ việc có một Job nháp. Job nháp không thay đổi gì trên SDP hay BioStar." checked={v.auto_create_jobs} onChange={(x) => set("auto_create_jobs", x)} />

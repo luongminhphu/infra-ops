@@ -76,6 +76,14 @@ describe("MetricsPage", () => {
     setup({ alerts: { enabled: true, smtp: false, recipients: 1 }, accounts_measured: true });
     expect(await screen.findByRole("link", { name: "Mở Cấu hình SMTP" })).toHaveAttribute("href", "/settings/smtp");
     expect(screen.queryByText(/đang tắt/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Sửa thời hạn và mục tiêu" })).toBeNull();
+  });
+
+  it("links to the targets for those who may edit them and shows an earlier onboard limit", async () => {
+    perms.add("lifecycle.settings.manage");
+    setup({ metrics: [{ ...metric, key: "onboard", limit: 2 }] });
+    expect(await screen.findByRole("link", { name: "Sửa thời hạn và mục tiêu" })).toHaveAttribute("href", "/lifecycle/settings#metric-targets");
+    expect(card(/trước ngày vào 2 ngày/)).toBeTruthy();
   });
 
   it("filters cases by metric", async () => {
