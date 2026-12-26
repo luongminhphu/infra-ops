@@ -154,13 +154,22 @@ async def test_disable_retries_transient_errors_and_resets_password_once(env, mo
     env.ad.disable = denied
     assert (await ms.account_disable(c)).status == "failed"
     env.ad.disable = real
+    assert "locked_at" not in (c.step.output or {})  # nothing locked so far
     await ms.account_disable(c)
+    locked_at = c.step.output["locked_at"]
     env.graph.synced = True
     done = await ms.account_disable(c)
     assert (
-        done.status == "done" and done.output["locked"] is True and c.step.output == {"password_reset": True}
+        done.status == "done"
+        and done.output["locked"] is True
+        and c.step.output == {"password_reset": True, "locked_at": locked_at}  # waiting for Entra keeps it
     )
     assert [x[0] for x in env.ad.calls] == ["disable", "pwd", "pwd"]
+    env.ad.users[0]["userAccountControl"] = (
+        512  # someone enabled it again: the new lock is the one that counts
+    )
+    await ms.account_disable(c)
+    assert c.step.output["locked_at"] > locked_at
 
 
 async def test_disable_password_reset_failure_only_warns(env) -> None:  # type: ignore[no-untyped-def]  # noqa: F811
