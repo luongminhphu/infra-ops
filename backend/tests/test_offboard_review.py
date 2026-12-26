@@ -18,16 +18,26 @@ def test_conclusion_and_email_text() -> None:
     base = dict(full_name="Phạm Thị Bình", department="Kế Toán", effective_date=date(2026, 10, 5),
                 request="#7902", request_status="Đã xử lý", job_id=None)  # fmt: skip
     done = ReviewRow(
-        "002100", **base, job_status="completed", assets_in_use=0, biostar="Không có", biostar_active=False
+        "002100",
+        **base,
+        job_status="completed",
+        assets_in_use=0,
+        biostar="Không có",
+        biostar_active=False,
+        account_locked=True,
     )  # type: ignore[arg-type]
     todo = ReviewRow(
         "002101", **base, job_status="draft", assets_in_use=2, biostar="Hoạt động", biostar_active=True
     )  # type: ignore[arg-type]
     assert done.done and done.conclusion == "Đã thu hồi quyền truy cập và tài sản"
-    assert todo.conclusion == "Cần xử lý: Job offboard chưa hoàn tất, còn 2 tài sản, BioStar còn hoạt động"
+    assert todo.conclusion == (
+        "Cần xử lý: Job offboard chưa hoàn tất, còn 2 tài sản, BioStar còn hoạt động, chưa xác nhận khoá tài khoản"
+    )
     # HR sees only what they can check: no Job / BioStar jargon, the open items in plain words.
     assert done.hr_status == "Đã thu hồi"
-    assert todo.hr_status == "Đang xử lý (còn 2 tài sản, thẻ / vân tay ra vào còn hiệu lực)"
+    assert todo.hr_status == (
+        "Đang xử lý (còn 2 tài sản, thẻ / vân tay ra vào còn hiệu lực, chưa xác nhận khoá tài khoản)"
+    )
     subject, body, html = render_email([done, todo], date(2026, 10, 1), "An")
     assert subject == "[ISO 27001] Xác nhận danh sách nhân sự nghỉ việc tháng 10/2026"
     assert "Tình trạng: 1 đã thu hồi quyền truy cập và tài sản, 1 đang xử lý." in body
@@ -114,7 +124,10 @@ async def _review_case(admin, m: date) -> None:  # type: ignore[no-untyped-def]
     att = next(p for p in msg.iter_attachments())
     ws = load_workbook(io.BytesIO(att.get_content())).active
     assert ws is not None and ws["B2"].value == "777001" and ws["F1"].value == "Request ITSM"
-    assert ws["I1"].value == "HR xác nhận (Đúng / Sai)" and ws["G2"].value == "Đang xử lý"
+    assert (
+        ws["I1"].value == "HR xác nhận (Đúng / Sai)"
+        and ws["G2"].value == "Đang xử lý (chưa xác nhận khoá tài khoản)"
+    )
     async with get_sessionmaker()() as s:
         assert await next_action(s, None) == []
 

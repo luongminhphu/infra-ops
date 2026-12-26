@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
@@ -29,6 +30,9 @@ class StepOutcome:
     before_state: dict[str, Any] | None = None
     # For "waiting": when to check again.
     retry_in_seconds: int = 60
+    # For "waiting": a planned wait until this moment (overrides retry_in_seconds, never times out).
+    # From ``prepare`` of a manual step: nobody is needed until then; ``prepare`` runs again at that time.
+    run_at: datetime | None = None
 
 
 @dataclass
@@ -76,6 +80,9 @@ class StepDefinition:
     checklist: tuple[str, ...] = ()
     # Operators must attach evidence (screenshot, file, link or note) before confirming this step.
     evidence_required: bool = False
+    # None: waits for every earlier step. A tuple: waits only for these (earlier) steps, ignored when a Job
+    # does not have them.
+    after: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -98,3 +105,10 @@ class WorkflowDefinition:
     subject_is_employee: bool = False
     # Phase 79: only workflows whose steps all go through guarded connectors may run as a dry run.
     dry_run_supported: bool = False
+
+    def __post_init__(self) -> None:
+        earlier: set[str] = set()
+        for s in self.steps:
+            if unknown := set(s.after or ()) - earlier:
+                raise ValueError(f"{self.key}.{s.key}: after must name earlier steps, not {sorted(unknown)}")
+            earlier.add(s.key)

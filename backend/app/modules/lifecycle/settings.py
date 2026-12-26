@@ -556,5 +556,12 @@ def main_biostar(settings: LifecycleSettings) -> dict[str, Any]:
     return {"exclude": [s.profile_id for s in settings.biostar_sources]}
 
 
+def offboard_biostars(settings: LifecycleSettings) -> list[dict[str, Any]]:
+    """Every BioStar an offboard locks: the main one first, then the extra systems (not repeating the main)."""
+    main = main_biostar(settings)
+    extra = [{"profile_id": s.profile_id} for s in settings.biostar_sources]
+    return [main, *(e for e in extra if e["profile_id"] != main.get("profile_id"))]
+
+
 async def load(session: AsyncSession) -> LifecycleSettings:
     return await load_settings(session, MODULE_ID, SETTINGS_KEY, LifecycleSettings)

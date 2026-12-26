@@ -2326,5 +2326,35 @@ Người dùng muốn file chấm công "chuyên nghiệp và đẹp hơn", dùn
   WHERE (system_type='exchange' AND (base_url LIKE 'http://%' OR config->>'verify_tls'='false')) OR (system_type='msgraph' AND
   (base_url<>'https://graph.microsoft.com/v1.0' OR config->>'authority_host'<>'https://login.microsoftonline.com')) OR config->>'ca_bundle_pem' LIKE '%PRIVATE KEY%';`
   Audit cũ là append-only nên dữ liệu nhạy cảm từng lọt vào đó vẫn còn: đổi mật khẩu / khoá liên quan.
-- **Hoãn:** Kerberos; chứng chỉ thay client secret cho Graph; bước offboard chờ mãi khi kết nối Graph cấu hình sai.
+- **Hoãn:** Kerberos; chứng chỉ thay client secret cho Graph.
 - Chỉ thử với dữ liệu giả lập, chưa chạy với AD / Exchange / tenant thật.
+
+## 95. Offboard an toàn, khép kín (26/12/2026)
+Người dùng chốt: ngày hiệu lực nghỉ việc là **ngày làm cuối**, khoá tài khoản lúc **17:30**.
+- **Điểm hở đã đóng:**
+  - Microsoft tắt thì Job không có bước AD/email, nhưng rà soát ISO vẫn báo HR "Đã thu hồi".
+  - Khoá tài khoản đứng sau BioStar và SDP, nên một hệ thống lỗi là tài khoản còn mở.
+  - BioStar chỉ khoá trên hệ thống chính.
+  - Tài sản chưa trả không ai theo dõi sau khi đóng Job.
+- **Giờ khoá:** 17:30 giờ VN (hằng số). Đổi theo từng Job, có audit; dời muộn hơn cần `lifecycle.job.assign`. Người chạy Job nhập lại Mã NV
+  trước, app tự khoá đúng giờ; Job trễ thì khoá ngay sau khi xác nhận. Đổi sang giờ sớm hơn (gồm "Khoá ngay") thì phải nhập lại Mã NV.
+  - Đúng giờ khoá app đọc lại request trên SDP: request huỷ thì không khoá, ngày đổi thì dời theo. Đọc không được (kể cả thiếu khoá API cá nhân) thì dùng
+    bản đồng bộ gần nhất và **vẫn khoá**. Request đóng nhưng không huỷ: vẫn khoá. Mỗi lần đồng bộ cũng cập nhật ngày làm cuối vào Job đang mở.
+  - Lỗi kết nối tạm thời: tự thử lại mỗi 2 phút. Quá giờ mà chưa khoá: người có quyền phân công thấy từng Job trong Việc tiếp theo (5 Job mới nhất, còn lại gộp một dòng).
+- **Engine:** `StepDefinition.after` (bước chỉ chờ các bước được nêu) và `StepOutcome.run_at` (chờ có kế hoạch). Workflow không khai `after` chạy như cũ.
+  Worker commit sau mỗi bước ghi ra ngoài, để lỗi ở bước sau không làm mất trạng thái trước khi ghi.
+  Vì vậy thu hồi máy và ký biên bản làm được trước 17:30, còn việc khoá không chờ chúng.
+  Sửa lỗi có sẵn: xác nhận Mã NV muộn hơn thời hạn chờ làm bước quá hạn ngay lần chờ đầu.
+- **Tài khoản:** vô hiệu AD, đặt lại mật khẩu ngẫu nhiên hai lần (không lưu, không hiện), thu hồi phiên Entra. Đặt lại mật khẩu lỗi thì chỉ cảnh báo.
+  Microsoft tắt: bước khoá tay bắt buộc, có bằng chứng, không hoàn tất được trước giờ khoá.
+  Kết nối Graph sai cấu hình (sai secret, thiếu quyền, chưa khai): AD vẫn khoá, bước báo lỗi ngay; lỗi tạm thời thì thử lại tối đa 3 giờ rồi báo lỗi.
+- **BioStar:** đọc mọi hệ thống trước rồi mới ghi. Khớp đúng Mã NV, hoặc 5 số cuối **và** cùng tên; hệ thống phụ trùng mã mà khác tên thì không đụng, chỉ báo. Hệ thống phụ chỉ vô hiệu hoá, không xoá.
+  Thiếu quyền ghi: khoá tay rồi bấm Chạy lại, app đọc thấy đã khoá và đi tiếp.
+- **Tài sản chưa trả:** Supervisor duyệt hạn và lý do; app tạo Job "Thu hồi tài sản còn nợ" cho người phụ trách. Chưa duyệt thì Offboard không đóng request.
+  Job còn nợ mở tới khi thu hồi đủ; không thu hồi được nữa thì Supervisor kết thúc sớm kèm lý do. Chưa hỗ trợ trả từng phần.
+- **Rà soát ISO:** "Đã thu hồi" cần khoá tài khoản đã xác nhận. Job cũ không có bước khoá: người có quyền xác nhận tay kèm ghi chú (có audit).
+  Sửa lỗi có sẵn: user BioStar đã vô hiệu bị coi là "chưa đọc".
+- **Đối soát:** chỉ cảnh báo từ ngày sau ngày làm cuối.
+- **Hoãn:** tự gửi thông báo leo thang; đối soát trạng thái AD/Entra; biên bản riêng cho lần trả sau (Job còn nợ dùng bằng chứng đính kèm); tự huỷ Job đang chạy khi request huỷ;
+  xử lý riêng request bị **xoá** trên SDP (hiện coi như đọc không được, nên vẫn khoá theo bản đồng bộ).
+- Chỉ thử với dữ liệu giả lập, chưa chạy với AD / Entra / BioStar / SDP thật.

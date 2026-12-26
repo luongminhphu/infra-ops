@@ -116,6 +116,7 @@ def job_out(
                 "kind": s.kind,
                 "status": s.status,
                 "seq": s.seq,
+                "ready": s.status not in ("done", "skipped") and engine.ready(job.steps, s, defs),
                 "description": defs[s.key].description if s.key in defs else "",
                 "writes": list(defs[s.key].writes) if s.key in defs else [],
                 "skippable": defs[s.key].skippable if s.key in defs else False,

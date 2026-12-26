@@ -254,6 +254,7 @@ async def systems(admin, respx_mock):  # type: ignore[no-untyped-def]
             **values,
             "sdp_profile_id": sdp["id"],
             "biostar_profile_id": bs["id"],
+            "biostar_sources": [],  # extra systems left by other tests are not mocked here
             "biostar_access_group_ids": ["7"],
             "reviewer_name": "Trần Văn Quản",
         },
@@ -499,8 +500,9 @@ async def test_offboard_schedule_confirm_and_override(admin, client, systems) ->
     assert resp.status_code == 201, resp.text
     j = resp.json()
     assert [s["key"] for s in j["steps"]] == [
+        "account_lock_manual",  # access revoked first, waiting for nothing
+        "biostar_offboard",
         "check_request",
-        "biostar_offboard",  # access revoked first, before anything else
         "find_sdp_user",
         "collect_assets",
         "return_assets",
@@ -782,8 +784,8 @@ async def test_closed_request_jobs_cancel_and_reopen_with_the_request(admin) -> 
             await s.scalars(select(JobStep).where(JobStep.job_id == jobs["9613"]).order_by(JobStep.seq))
         ).all()
         steps[-1].before_state = {"x": 1}  # a later write step did something
-        for rid in ids:
-            (await s.get(LifecycleRequest, rid)).status = "Đã đóng"  # type: ignore[union-attr]
+        for rid in ids:  # a failed offboard only drops when the request is cancelled, not merely closed
+            (await s.get(LifecycleRequest, rid)).status = "Đã huỷ" if rid == "9612" else "Đã đóng"  # type: ignore[union-attr]
         await s.commit()
         assert await cancel_closed_jobs(s) >= 3
         await s.commit()
@@ -909,6 +911,7 @@ async def test_checklist_versions_and_snapshot(admin, client) -> None:  # type: 
         "lifecycle.onboard",
         "lifecycle.offboard",
         "lifecycle.mailbox_release",
+        "lifecycle.asset_debt",
         "lifecycle.transfer",
         "lifecycle.title_change",
     }

@@ -31,6 +31,7 @@ from app.core.workflow.models import DryRunEffect, Job, JobAssignment, JobEvent,
 log = get_logger(__name__)
 PUMP_TASK_KEY = "core.workflow"
 ACTIVE = ("running", "waiting")
+PUMPED = (*ACTIVE, "failed")
 FINISHED_STEP = ("done", "skipped")
 DRY_TAG = "[CHẠY THỬ] "
 DRY_MAX_WAITS = 3  # a dry-run step that still "waits" after this many runs cannot be simulated
@@ -324,6 +325,7 @@ async def confirm_step(session: AsyncSession, actor: Actor, job: Job, key: str, 
     step.confirmed_by = actor.upn
     step.confirmed_at = now()
     step.next_run_at = now()
+    step.waiting_since = None  # the wait timeout must not count the time spent waiting for this confirmation
     if step.status == "waiting":
         step.status = "pending"
     _resume(job)
@@ -351,9 +353,9 @@ async def complete_manual(
         raise AppError("Bước tự động không xác nhận thủ công được.", code="not_manual")
     if step.status in FINISHED_STEP:
         raise Conflict("Bước đã hoàn tất.", code="step_finished")
-    if job.status not in ACTIVE:
-        raise Conflict("Job chưa chạy hoặc đã kết thúc.", code="job_not_active")
-    if _blocked_by_earlier(job, step):
+    defs = _defs(wf)
+    _check_active(job, step, defs)
+    if not ready(job.steps, step, defs):
         raise Conflict("Hoàn tất các bước trước đó trước.", code="earlier_steps_open")
     ctx = StepContext(session=session, job=job, step=step, actor=actor, outputs=outputs_of(job), input=data)
     try:
@@ -448,8 +450,7 @@ async def verify_step(
     step = _find_step(job, key)
     if step.status != "verify":
         raise Conflict("Bước không ở trạng thái chờ kiểm tra.", code="not_verifying")
-    if job.status not in ACTIVE:
-        raise Conflict("Job chưa chạy hoặc đã kết thúc.", code="job_not_active")
+    _check_active(job, step, _defs_of(job))
     note = note.strip()
     label = f"{job.subject_label} – {step.title}"
     if not ok:
@@ -534,8 +535,7 @@ async def reprepare_step(session: AsyncSession, actor: Actor, job: Job, key: str
     _, wf = workflow_or_404(job.workflow_key)
     if step.kind != "manual" or step.status != "waiting" or step_def(wf, key).prepare is None:
         raise Conflict("Chỉ chuẩn bị lại bước thủ công đang chờ có dữ liệu chuẩn bị.", code="not_preparable")
-    if job.status not in ACTIVE:
-        raise Conflict("Job chưa chạy hoặc đã kết thúc.", code="job_not_active")
+    _check_active(job, step, _defs(wf))
     step.status = "pending"  # advance() prepares a manual step that is not "waiting"
     step.waiting_since = None
     _resume(job)
@@ -757,8 +757,38 @@ def _merge_before(step: JobStep, before: dict[str, Any] | None) -> None:
     step.before_state = merged
 
 
-def _blocked_by_earlier(job: Job, step: JobStep) -> bool:
-    return any(s.seq < step.seq and s.status not in FINISHED_STEP for s in job.steps)
+def _defs(wf: WorkflowDefinition) -> dict[str, StepDefinition]:
+    return {d.key: d for d in wf.steps}
+
+
+def _defs_of(job: Any) -> dict[str, StepDefinition]:
+    """Step definitions of a job's workflow; empty when the module is off (every step then waits in order)."""
+    found = get_registry().workflow(job.workflow_key)
+    return _defs(found[1]) if found else {}
+
+
+def ready(job_steps: Iterable[Any], step: Any, wf_defs: dict[str, StepDefinition]) -> bool:
+    """Whether everything ``step`` waits for is finished (see ``StepDefinition.after``)."""
+    definition = wf_defs.get(step.key)
+    after = definition.after if definition else None
+    return all(
+        s.status in FINISHED_STEP
+        for s in job_steps
+        if (s.seq < step.seq if after is None else s.key in after)
+    )
+
+
+def _check_active(job: Job, step: JobStep, defs: dict[str, StepDefinition]) -> None:
+    """A failed job still takes work on steps that do not depend on the failed one."""
+    if job.status in ACTIVE:
+        return
+    if (
+        job.status == "failed"
+        and ready(job.steps, step, defs)
+        and any(s.status == "failed" and s is not step for s in job.steps)
+    ):
+        return
+    raise Conflict("Job chưa chạy hoặc đã kết thúc.", code="job_not_active")
 
 
 def _error_ref() -> str:
@@ -766,29 +796,77 @@ def _error_ref() -> str:
     return correlation_id_var.get() or uuid4().hex[:8]
 
 
-async def advance(session: AsyncSession, job: Job, worker_actor: Actor) -> None:
-    """Run as many steps as possible; stop at a manual step, a wait, a confirmation or a failure."""
+async def _fail(
+    session: AsyncSession, job: Job, step: JobStep, outcome: StepOutcome, worker_actor: Actor
+) -> None:
+    step.status = "failed"
+    step.message = outcome.message
+    if outcome.output:
+        step.output = {**(step.output or {}), **outcome.output}
+    _merge_before(step, outcome.before_state)
+    event(session, job, f"Lỗi ở bước “{step.title}”: {outcome.message}", step=step.key, level="error")
+    await record(
+        session,
+        actor=worker_actor,
+        module_id=job.module_id,
+        action="workflow.step_failed",
+        result="failure",
+        target_type="job",
+        target_id=str(job.id),
+        target_label=_lbl(job, f"{job.subject_label} – {step.title}"),
+        message=outcome.message[:1000],
+    )
+
+
+def _manual_due(step: Any) -> bool:
+    """A scheduled manual wait (``run_at``) has been reached."""
+    return step.status == "waiting" and step.next_run_at is not None and step.next_run_at <= now()
+
+
+def _needs_person(step: Any) -> bool:
+    if step.status in ("failed", "verify"):
+        return True
+    if step.status != "waiting":
+        return False
+    if step.kind == "manual":
+        return step.next_run_at is None or step.next_run_at <= now()
+    return step.requires_confirm and step.confirmed_at is None
+
+
+async def advance(session: AsyncSession, job: Job, worker_actor: Actor) -> bool:
+    """Run every step that is ready. A step that stops (manual, wait, confirmation, check, failure) only holds
+    back the steps that depend on it – by default all later ones.
+
+    True = stopped after a step that writes to an external system: commit, then call again. What was written
+    outside must be on record before anything else can fail."""
     _, wf = workflow_or_404(job.workflow_key)
+    defs = _defs(wf)
+    wrote = False
     for step in sorted(job.steps, key=lambda s: s.seq):
-        if step.status in FINISHED_STEP:
+        if step.status in FINISHED_STEP or not ready(job.steps, step, defs):
             continue
+        if wrote:
+            job.status = "running"
+            return True
         job.current_step = step.key
         definition = step_def(wf, step.key)
         ctx = StepContext(session=session, job=job, step=step, actor=worker_actor, outputs=outputs_of(job))
-        if step.status == "failed":
-            job.status = "failed"
-            return
-        if step.status == "verify":
-            job.status = "waiting"
-            return
+        if step.status in ("failed", "verify"):
+            continue
         if step.kind == "manual":
-            if step.status != "waiting":
+            if step.status != "waiting" or _manual_due(step):
                 step.status = "waiting"
                 step.waiting_since = now()
+                step.next_run_at = None
                 if definition.prepare is not None:
                     try:
                         prep = await _call_step(session, job, step.key, definition.prepare, ctx)
+                        if prep.status == "failed":
+                            await _fail(session, job, step, prep, worker_actor)
+                            continue
                         _apply(step, StepOutcome("waiting", prep.message, prep.output), None)
+                        if not job.dry_run:
+                            step.next_run_at = prep.run_at
                     except AppError as exc:
                         step.message = f"Không chuẩn bị được dữ liệu: {exc.message}"
                     except Exception as exc:
@@ -797,24 +875,23 @@ async def advance(session: AsyncSession, job: Job, worker_actor: Actor) -> None:
                         step.message = (
                             f"Không chuẩn bị được dữ liệu (mã tham chiếu: {ref}). Xem nhật ký hệ thống."
                         )
-                event(session, job, f"Chờ xác nhận thủ công: “{step.title}”.", step=step.key)
-            job.status = "waiting"
-            return
+                if step.next_run_at is None:  # a scheduled wait is announced once a person is needed
+                    event(session, job, f"Chờ xác nhận thủ công: “{step.title}”.", step=step.key)
+            continue
         if step.requires_confirm and step.confirmed_at is None:
             if step.status != "waiting":
                 step.status = "waiting"
                 step.waiting_since = now()
                 step.message = definition.confirm_text or "Chờ xác nhận bằng Mã NV trước khi chạy."
                 event(session, job, f"Chờ xác nhận trước khi chạy “{step.title}”.", step=step.key)
-            job.status = "waiting"
-            return
+            continue
         if step.next_run_at and step.next_run_at > now() and not job.dry_run:
-            job.status = "waiting"
-            return
+            continue
         # Run the automatic step.
         step.status = "in_progress"
         step.attempts += 1
         step.started_at = step.started_at or now()
+        wrote = bool(definition.writes) and not job.dry_run
         await session.flush()
         try:
             assert definition.run is not None
@@ -846,6 +923,11 @@ async def advance(session: AsyncSession, job: Job, worker_actor: Actor) -> None:
         if outcome.status == "waiting":
             _apply(step, outcome, None)
             step.status = "waiting"
+            if outcome.run_at and not job.dry_run:
+                # The timeout of a later, unplanned wait counts from the planned moment, not from now.
+                step.next_run_at = outcome.run_at
+                step.waiting_since = max(now(), outcome.run_at)
+                continue
             step.waiting_since = step.waiting_since or now()
             step.next_run_at = now() + timedelta(seconds=0 if job.dry_run else outcome.retry_in_seconds)
             timeout = definition.wait_timeout_seconds
@@ -853,30 +935,10 @@ async def advance(session: AsyncSession, job: Job, worker_actor: Actor) -> None:
                 step.status = "failed"
                 step.message = f"Quá thời gian chờ. {outcome.message}"
                 event(session, job, f"Bước “{step.title}” quá thời gian chờ.", step=step.key, level="error")
-                job.status = "failed"
-                return
-            job.status = "waiting"
-            return
+            continue
         if outcome.status == "failed":
-            step.status = "failed"
-            step.message = outcome.message
-            if outcome.output:
-                step.output = {**(step.output or {}), **outcome.output}
-            _merge_before(step, outcome.before_state)
-            event(session, job, f"Lỗi ở bước “{step.title}”: {outcome.message}", step=step.key, level="error")
-            await record(
-                session,
-                actor=worker_actor,
-                module_id=job.module_id,
-                action="workflow.step_failed",
-                result="failure",
-                target_type="job",
-                target_id=str(job.id),
-                target_label=_lbl(job, f"{job.subject_label} – {step.title}"),
-                message=outcome.message[:1000],
-            )
-            job.status = "failed"
-            return
+            await _fail(session, job, step, outcome, worker_actor)
+            continue
         _apply(step, outcome, worker_actor.upn)
         event(session, job, outcome.message or f"Hoàn tất “{step.title}”.", step=step.key)
         if definition.writes:
@@ -899,22 +961,28 @@ async def advance(session: AsyncSession, job: Job, worker_actor: Actor) -> None:
         if verifies(job):
             step.status = "verify"
             event(session, job, f"Chờ kiểm tra và xác nhận “{step.title}”.", step=step.key)
-            job.status = "waiting"
-            return
+    open_steps = sorted((s for s in job.steps if s.status not in FINISHED_STEP), key=lambda s: s.seq)
+    if open_steps:
+        job.status = "failed" if any(s.status == "failed" for s in open_steps) else "waiting"
+        stopped = next((s for s in open_steps if ready(job.steps, s, defs)), open_steps[0])
+        job.current_step = next((s for s in open_steps if _needs_person(s)), stopped).key
+        return False
     job.status = "completed"
     job.current_step = None
     job.closed_at = now()
     event(session, job, "Job đã hoàn tất.")
+    return False
 
 
 async def pump(session: AsyncSession) -> dict[str, Any]:
-    """Scheduled task: start due scheduled jobs and advance active ones (one transaction per job)."""
+    """Scheduled task: start due scheduled jobs and advance active ones (one transaction per job,
+    plus one after each step that writes to an external system)."""
     rows = (
         await session.execute(
-            select(Job.id, Job.status)
+            select(Job.id, Job.status, Job.workflow_key)
             .where(
                 or_(
-                    Job.status.in_(ACTIVE),
+                    Job.status.in_(PUMPED),
                     (Job.status == "scheduled") & (Job.scheduled_for <= today_vn()),
                 )
             )
@@ -923,27 +991,28 @@ async def pump(session: AsyncSession) -> dict[str, Any]:
             .execution_options(include_dry_run=True)
         )
     ).all()
-    waiting = [r.id for r in rows if r.status == "waiting"]
+    idle = ("waiting", "failed")  # only worth locking when a step is due
     steps: dict[Any, list[Any]] = {}
-    if waiting:
+    if any(r.status in idle for r in rows):
         step_rows = await session.execute(
             select(
                 JobStep.job_id,
                 JobStep.seq,
+                JobStep.key,
                 JobStep.status,
                 JobStep.kind,
                 JobStep.requires_confirm,
                 JobStep.confirmed_at,
                 JobStep.next_run_at,
             )
-            .where(JobStep.job_id.in_(select(Job.id).where(Job.status == "waiting")))
+            .where(JobStep.job_id.in_(select(Job.id).where(Job.status.in_(idle))))
             .execution_options(include_dry_run=True)
         )
         for r in step_rows:
             steps.setdefault(r.job_id, []).append(r)
-    ids = [r.id for r in rows if r.status != "waiting" or _has_due_work(steps.get(r.id, []))]
-    advanced = 0
-    for job_id in ids:
+    ids = [r.id for r in rows if r.status not in idle or _has_due_work(steps.get(r.id, []), _defs_of(r))]
+    advanced, candidates = 0, len(ids)
+    for job_id in ids:  # grows: a job that stopped after a write goes on in a new transaction
         job = await session.scalar(
             select(Job)
             .where(Job.id == job_id)
@@ -953,7 +1022,7 @@ async def pump(session: AsyncSession) -> dict[str, Any]:
         if job is None:
             continue
         # Re-check under the lock: the job may have been cancelled/reopened since the candidate read.
-        if job.status not in ACTIVE and not (
+        if job.status not in PUMPED and not (
             job.status == "scheduled" and job.scheduled_for is not None and job.scheduled_for <= today_vn()
         ):
             await session.rollback()
@@ -962,31 +1031,36 @@ async def pump(session: AsyncSession) -> dict[str, Any]:
             job.status = "running"
             job.started_at = now()
             event(session, job, "Đến ngày đã lên lịch – bắt đầu Job.")
-        if job.status == "waiting" and not _has_due_work(job.steps):
+        if job.status in idle and not _has_due_work(job.steps, _defs_of(job)):
             await session.commit()
             continue
         actor = Actor(user_id=None, upn=f"worker ({job.started_by or 'system'})")
         try:
-            await advance(session, job, actor)
+            more = await advance(session, job, actor)
             touch(job)
             await session.commit()
-            advanced += 1
+            if more:
+                ids.append(job_id)
+            else:
+                advanced += 1
         except Exception:
             await session.rollback()
             log.exception("workflow_advance_failed", job_id=str(job_id))
-    return {"advanced": advanced, "candidates": len(ids)}
+    return {"advanced": advanced, "candidates": candidates}
 
 
-def _has_due_work(steps: Iterable[Any]) -> bool:
-    """A waiting job only needs the worker when an automatic step is due (confirmed or timer elapsed)."""
-    for s in sorted(steps, key=lambda s: s.seq):
-        if s.status in FINISHED_STEP:
-            continue
-        if s.status == "verify":
-            return False
-        if s.kind == "manual":
-            return s.status != "waiting"
-        if s.requires_confirm and s.confirmed_at is None:
-            return s.status != "waiting"
-        return s.next_run_at is None or s.next_run_at <= now() or s.status == "pending"
-    return True
+def _has_due_work(steps: Iterable[Any], wf_defs: dict[str, StepDefinition]) -> bool:
+    """A waiting or failed job only needs the worker when a ready step is due (or nothing is left to do)."""
+    steps = list(steps)
+    open_steps = [s for s in steps if s.status not in FINISHED_STEP]
+    return not open_steps or any(_due(s) for s in open_steps if ready(steps, s, wf_defs))
+
+
+def _due(s: Any) -> bool:
+    if s.status in ("failed", "verify"):
+        return False
+    if s.kind == "manual":
+        return s.status != "waiting" or _manual_due(s)
+    if s.requires_confirm and s.confirmed_at is None:
+        return s.status != "waiting"
+    return s.next_run_at is None or s.next_run_at <= now() or s.status == "pending"

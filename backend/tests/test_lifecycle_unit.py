@@ -196,6 +196,15 @@ def test_reconcile_respects_grace_and_failed_sources() -> None:
     assert row.cells["biostar"]["status"] == "skipped"
 
 
+def test_reconcile_offboard_warns_only_after_the_last_working_day() -> None:
+    requests, users, assets, bs = _data()  # 002100: last working day 05/11
+    cfg = S.model_copy(update={"offboard_grace_days": 0})
+    rules, _ = _issues(reconcile(requests, users, assets, bs, cfg, date(2026, 11, 5)), "002100")
+    assert not rules & {"offboard_biostar_active", "offboard_assets_in_use"}
+    rules, _ = _issues(reconcile(requests, users, assets, bs, cfg, date(2026, 11, 6)), "002100")
+    assert {"offboard_biostar_active", "offboard_assets_in_use"} <= rules
+
+
 def test_reconcile_duplicate_and_name_fallback() -> None:
     users = [
         normalize.sdp_user(u, "employee_id")

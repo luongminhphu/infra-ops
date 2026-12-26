@@ -447,17 +447,17 @@ async def test_offboard_keep_mailbox_end_to_end(world) -> None:  # type: ignore[
     done, log = await start_and_drive(w, r.json())
     jid = j["id"]
     assert_done(done)
-    assert log == ["confirm biostar_offboard", "confirm account_disable", "manual mailbox_handover", "confirm ad_move_ban", "manual collect_assets", "manual rtr_checklist"]  # fmt: skip
+    assert log == ["confirm account_disable", "confirm biostar_offboard", "manual mailbox_handover", "confirm ad_move_ban", "manual collect_assets", "manual rtr_checklist"]  # fmt: skip
     assert step_of(done, "account_disable")["attempts"] == 1  # N3: done on the first run, no "waiting" round
     eff = await effects(w, jid)  # a fresh request: effects (and their assumption flag) come back from the DB
     assert ops(eff["biostar"], "write") == ["PUT /api/users/002100"]
     assert eff["biostar"][0]["payload"]["json"]["User"] == {"disabled": "true", "access_groups": []}
-    assert ops(eff["active_directory"], "write") == ["modify", "modify_dn"]
+    assert ops(eff["active_directory"], "write") == ["modify", "modify", "modify", "modify_dn"]
     assert (
         next(e for e in eff["active_directory"] if e["op"] == "modify_dn")["payload"]["new_superior"]
         == RETAINED
     )  # the OU that keeps the mailbox
-    assert [e["payload"]["changes"] for e in eff["active_directory"] if e["op"] == "modify"] == [{"userAccountControl": [["MODIFY_REPLACE", [514]]]}]  # fmt: skip
+    assert [e["payload"]["changes"] for e in eff["active_directory"] if e["op"] == "modify"] == [{"userAccountControl": [["MODIFY_REPLACE", [514]]]}, {"unicodePwd": "[ẩn]"}, {"unicodePwd": "[ẩn]"}]  # fmt: skip
     gx = [e for e in eff["msgraph"] if e["kind"] != "warning"]
     assumed = [e for e in gx if e["kind"] == "assumption"]
     assert [(e["op"], e["payload"]) for e in assumed] == [
@@ -487,7 +487,7 @@ async def test_offboard_without_mailbox_end_to_end(world) -> None:  # type: igno
     assert_done(done)
     assert "confirm ad_move_ban" in log and step_of(done, "ad_move_ban")["output"]["ou"] == BAN
     eff = await effects(w, jid)
-    assert ops(eff["active_directory"], "write") == ["modify", "modify_dn"]
+    assert ops(eff["active_directory"], "write") == ["modify", "modify", "modify", "modify_dn"]
     assert (
         next(e for e in eff["active_directory"] if e["op"] == "modify_dn")["payload"]["new_superior"] == BAN
     )
@@ -594,7 +594,7 @@ async def test_offboard_ban_ou_missing_fails_like_the_real_run(world) -> None:  
     st = step_of(done, "ad_move_ban")
     assert st["status"] == "failed" and st["message"] == f"Không tìm thấy OU {BAN} trên AD."
     eff = await effects(w, j["id"])
-    assert ops(eff["active_directory"], "write") == ["modify"]  # the disable only: no move was recorded
+    assert ops(eff["active_directory"], "write") == ["modify"] * 3  # disable + passwords: no move recorded
     assert "deleted_user" not in ops(eff["msgraph"], "assumption")
     await assert_nothing_real(w, j["id"])
 
@@ -612,6 +612,7 @@ async def test_offboard_account_already_disabled_waits_then_fails(world) -> None
     assert st["status"] == "failed" and st["attempts"] == 3
     assert st["message"].startswith("Khi chạy thật sẽ phải chờ: Chờ Entra Connect đồng bộ trạng thái vô hiệu")
     eff = await effects(w, j["id"])
-    assert ops(eff.get("active_directory", []), "write") == []  # nothing left to disable
+    # nothing left to disable; the password reset still happens, once across the three runs
+    assert [list(e["payload"]["changes"]) for e in eff["active_directory"] if e["kind"] == "write"] == [["unicodePwd"]] * 2  # fmt: skip
     assert ops(eff["msgraph"], "assumption") == []  # the sync is not assumed
     await assert_nothing_real(w, j["id"])

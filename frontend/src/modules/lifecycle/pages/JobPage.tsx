@@ -19,8 +19,8 @@ import { Flowchart } from "@/core/ui/flowchart";
 import { Stepper } from "@/core/ui/stepper";
 import { formatDate, formatDateTime } from "@/core/lib/format";
 import { cn } from "@/core/lib/cn";
-import { JOB_STATUS, STEP_STATUS, idleText, jobStatusLabel, SYSTEM_WRITE_LABEL, WORKFLOW_LABEL, useJob, type Job, type JobStep } from "../jobs";
-import { AccountPlanForm, CollectAssetsForm, DocumentLink, DraftConfig, EnrollForm, ItHandoverForm, MailboxHandoverPanel, MailboxOption, RtrChecklistPanel, TransferAssetsPanel, TransferPlanForm, type ParamsPatch } from "./JobStepPanels";
+import { JOB_STATUS, STEP_STATUS, idleText, jobStatusLabel, formatLockTime, LOCK_STEPS, lockTime, scheduledAt, SYSTEM_WRITE_LABEL, WORKFLOW_LABEL, useJob, type Job, type JobStep } from "../jobs";
+import { AccountPlanForm, AssetDebtPanel, CollectAssetsForm, DocumentLink, DraftConfig, EnrollForm, ItHandoverForm, LockTimeOption, MailboxHandoverPanel, MailboxOption, RtrChecklistPanel, TransferAssetsPanel, TransferPlanForm, type ParamsPatch } from "./JobStepPanels";
 import { EmpLink } from "./EmployeePanel";
 import { StepVerification } from "./StepVerification";
 import { AssignJobButton, PendingAssignment } from "./AssignJob";
@@ -48,7 +48,7 @@ export function mailboxOptionOpen(job: Job): boolean {
     && !!ban && ["pending", "waiting"].includes(ban.status) && !ban.confirmed_at;
 }
 
-const EMPLOYEE_WORKFLOWS = new Set(["lifecycle.onboard", "lifecycle.offboard", "lifecycle.transfer", "lifecycle.title_change", "lifecycle.mailbox_release"]);
+const EMPLOYEE_WORKFLOWS = new Set(["lifecycle.onboard", "lifecycle.offboard", "lifecycle.transfer", "lifecycle.title_change", "lifecycle.mailbox_release", "lifecycle.asset_debt"]);
 
 interface PreviewStep {
   key: string;
@@ -75,6 +75,8 @@ export function StepDetail({ job, step, act, focus = false }: { job: Job; step: 
   const active = ["running", "waiting", "failed"].includes(job.status);
   const isCurrent = job.current_step === step.key;
   const awaitingConfirm = step.requires_confirm && !step.confirmed_at && step.status === "waiting";
+  const planned = active ? scheduledAt(job, step) : null;
+  const notDue = step.kind === "manual" && !!planned;
   const isDoc = step.key === "handover_doc" || step.key === "return_doc";
 
   return (
@@ -118,11 +120,17 @@ export function StepDetail({ job, step, act, focus = false }: { job: Job; step: 
               <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" />Hệ thống đang chạy bước này – thường xong trong vài giây, trang tự cập nhật.
             </p>
           ))}
-        {step.status === "waiting" && step.next_run_at && step.kind === "auto" && !awaitingConfirm && (
+        {planned && (
+          <p className="flex items-center gap-1.5 text-sm font-medium">
+            <CalendarClock className="size-4 shrink-0 text-primary" aria-hidden="true" />
+            {notDue ? "Tới lượt bạn lúc" : "Hẹn khoá lúc"} {formatLockTime(planned)}.
+          </p>
+        )}
+        {!planned && step.status === "waiting" && step.next_run_at && step.kind === "auto" && !awaitingConfirm && (
           <p className="text-sm text-muted">Hệ thống tự kiểm tra lại lúc {formatDateTime(step.next_run_at)}.</p>
         )}
 
-        {active && isCurrent && canRun && (
+        {active && step.ready && canRun && !notDue && (
           <>
             {awaitingConfirm && (
               <div className="rounded-sm border border-failed/30 bg-failed-soft p-3">
@@ -131,7 +139,7 @@ export function StepDetail({ job, step, act, focus = false }: { job: Job; step: 
               </div>
             )}
             {step.key === "collect_assets" && step.status === "waiting" && (
-              <CollectAssetsForm step={step} busy={act.complete.isPending} onSubmit={(data) => act.complete.mutate({ key: step.key, data })} />
+              <CollectAssetsForm step={step} debt={job.workflow_key === "lifecycle.asset_debt"} busy={act.complete.isPending} onSubmit={(data) => act.complete.mutate({ key: step.key, data })} />
             )}
             {step.key === "biostar_enroll" && step.status === "waiting" && (
               <EnrollForm busy={act.complete.isPending} onSubmit={(data) => act.complete.mutate({ key: step.key, data })} />
@@ -398,7 +406,11 @@ export function JobPage() {
         size="sm"
         description={
           <>
-            <span className="block">Các bước tự động chạy ngay trên ServiceDesk Plus{job.workflow_key === "lifecycle.offboard" ? " và BioStar" : ""}, không chờ ngày hiệu lực {formatDate(eff)}.</span>
+            {job.workflow_key === "lifecycle.offboard" ? (
+              <span className="block">Các bước thu hồi chạy ngay. Khoá tài khoản và ra vào tự chờ tới {lockTime(job) ? formatLockTime(lockTime(job)!) : "giờ khoá (cần đặt)"} – nhập lại Mã NV trước giờ đó.</span>
+            ) : (
+              <span className="block">Các bước tự động chạy ngay trên ServiceDesk Plus, không chờ ngày hiệu lực {formatDate(eff)}.</span>
+            )}
             {!job.assignee && <span className="mt-1 block">Job chưa có người phụ trách – nên bấm “Nhận Job” trước.</span>}
           </>
         }
@@ -431,6 +443,12 @@ export function JobPage() {
         </Panel>
       )}
 
+      {job.workflow_key === "lifecycle.offboard" && job.status !== "draft" && !finished && (
+        <Panel title="Giờ khoá" className="mb-4">
+          <LockTimeOption job={job} saving={act.params.isPending} onSave={(p) => act.params.mutate(p)} />
+        </Panel>
+      )}
+
       {mailboxOptionOpen(job) && canRun && (
         <Panel title="Tuỳ chọn giữ mailbox" className="mb-4" description="Đổi được tới khi bước chuyển vào Ban_Users được xác nhận.">
           <MailboxOption job={job} saving={act.params.isPending} onSave={(p) => act.params.mutate(p)} />
@@ -448,13 +466,16 @@ export function JobPage() {
               key: s.key,
               title: s.title,
               status: STEP_STATUS[s.status].status,
-              statusLabel: s.requires_confirm && !s.confirmed_at && s.status === "waiting" ? "Chờ xác nhận Mã NV" : s.kind === "manual" && s.status === "waiting" ? "Chờ Operator thực hiện" : s.status === "verify" ? "Chờ Operator kiểm tra" : STEP_STATUS[s.status].label,
+              statusLabel: s.requires_confirm && !s.confirmed_at && s.status === "waiting" ? "Chờ xác nhận Mã NV" : scheduledAt(job, s) ? `Hẹn ${LOCK_STEPS.has(s.key) ? "khoá" : "chạy"} lúc ${formatLockTime(scheduledAt(job, s)!)}` : s.kind === "manual" && s.status === "waiting" ? "Chờ Operator thực hiện" : s.status === "verify" ? "Chờ Operator kiểm tra" : STEP_STATUS[s.status].label,
               meta: s.finished_at ? formatDateTime(s.finished_at) : undefined,
             }))}
           />
         </Panel>
         <div className="contents lg:order-none lg:block lg:min-w-0 lg:space-y-4">
-          <div className="order-1 min-w-0"><StepDetail job={job} step={step} act={act} /></div>
+          <div className="order-1 min-w-0">
+            <AssetDebtPanel job={job} />
+            <StepDetail key={step.key} job={job} step={step} act={act} />
+          </div>
           <div className="order-2 min-w-0 empty:hidden"><JobPanels job={job} /></div>
           <Panel title="Nhật ký Job" bodyClassName="p-0" className="order-3 min-w-0">
             {/* Scrollable region must be keyboard-focusable (WCAG 2.1.1). */}

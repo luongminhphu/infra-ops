@@ -8,7 +8,7 @@ and `docs/adding-a-module.md` before structural changes; `docs/design-system.md`
 - `backend/app/core/*` – platform core. `backend/app/modules/<id>/` – modules (manifest.py required).
 - `frontend/src/core/*` – shell, design system (`ui/`), core pages. `frontend/src/modules/<id>/` – module UI.
 - `backend/migrations/<branch>/versions` – one Alembic branch per module (`core`, `lifecycle`, `workload`, `playbook`).
-- `docs/phase-0-proposal.md` – decisions and open questions; add a section per phase (latest: §94).
+- `docs/phase-0-proposal.md` – decisions and open questions; add a section per phase (latest: §95).
 
 ## Conventions
 
@@ -83,6 +83,11 @@ and `docs/adding-a-module.md` before structural changes; `docs/design-system.md`
   listener: query child tables (JobStep, JobEvent, …) only joined to `Job`, never `Job.__table__`/raw SQL on `core_job`;
   endpoints that must open one use `engine.get_job_for`. A step that waits on cross-system sync records
   `recorder.assume(...)` only for changes this dry run made. Workflows opt in with `dry_run_supported=True`.
+- Offboard (Phase 95): the effective date is the LAST WORKING DAY; every locking step calls `offboard_lock.lock_gate` (17:30 VN, `params.lock`
+  per Job) and has `after=()` so SDP / devices never block it; transient errors wait and retry. "Đã thu hồi" for HR needs
+  `account_locked` (lock step done with `output.locked`, or a recorded confirmation). Steps are sequential unless `StepDefinition.after` says
+  otherwise; use `engine.ready()` / the API's `ready`, never `current_step`, to decide what can be acted on. Unreturned
+  assets close only through an approved `lifecycle.asset_debt` Job. Secondary BioStar systems are only disabled, never deleted.
 - Tests: edit files with assertions (`assert old in s`) or the Edit tool – silent no-op edits have
   caused bugs; cover each wiring path (e.g. sync → auto-created jobs) with a test.
 - Tests never contact real systems (mock with `respx`). Backend tests need PostgreSQL

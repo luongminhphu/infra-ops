@@ -7,6 +7,7 @@ Every write step reads the current state first (idempotent on retry), keeps the 
 from __future__ import annotations
 
 import html
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -14,11 +15,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth.models import User
-from app.core.connections.service import open_connection
 from app.core.connectors import dryrun
 from app.core.connectors.base import Purpose
 from app.core.connectors.http import ConnectorHttpError
-from app.core.connectors.sdp import SdpClient
 from app.core.documents import service as documents
 from app.core.errors import AppError, PersonalCredentialMissing
 from app.core.logging import get_logger
@@ -63,6 +62,9 @@ from app.modules.lifecycle.microsoft import (
 )
 from app.modules.lifecycle.models import ReconRow, Snapshot
 from app.modules.lifecycle.movements import record_movement
+from app.modules.lifecycle.offboard_biostar import biostar_offboard, preview_biostar_offboard
+from app.modules.lifecycle.offboard_lock import lock_gate
+from app.modules.lifecycle.offboard_lock import sdp_as_owner as _sdp
 from app.modules.lifecycle.queries import latest_run
 from app.modules.lifecycle.settings import MODULE_ID, LifecycleSettings
 from app.modules.lifecycle.settings import load as load_module_settings
@@ -80,16 +82,6 @@ def _fmt(iso: str | None) -> str:
         return "?"
     y, m, d = iso[:10].split("-")
     return f"{d}/{m}/{y}"
-
-
-async def _sdp(ctx: StepContext, purpose: Purpose) -> SdpClient:
-    """SDP as the person responsible for the Job (its assignee, else whoever started it, else whoever created
-    it): their own API key reads and writes, so SDP records who did the work. A job the sync drafted has no
-    human creator, so the person who pressed "Bắt đầu" is the fallback."""
-    who = ctx.job.assignee_user_id or ctx.job.started_by or ctx.job.created_by
-    s = await load_module_settings(ctx.session)
-    _, conn = await open_connection(ctx.session, "sdp", purpose, profile_id=s.sdp_profile_id, as_user=who)
-    return SdpClient(conn)
 
 
 def _err(exc: Exception) -> str:
@@ -130,7 +122,11 @@ async def check_request(ctx: StepContext) -> StepOutcome:
         return StepOutcome(
             "failed",
             f"Request #{ctx.params.get('request_display_id') or rid} đang ở trạng thái “{status}” trên SDP. "
-            "Mở lại request (Job tự huỷ ở lần đồng bộ tới và tự mở lại khi request mở lại) hoặc huỷ Job.",
+            + (
+                "Mở lại request hoặc huỷ Job (việc khoá tài khoản không chờ bước này)."
+                if ctx.params.get("kind") == "offboard"
+                else "Mở lại request (Job tự huỷ ở lần đồng bộ tới và tự mở lại khi request mở lại) hoặc huỷ Job."
+            ),
             out,
         )
     return StepOutcome("done", f"Request còn mở (trạng thái “{status or 'không rõ'}”).", out)
@@ -330,6 +326,28 @@ async def close_request(ctx: StepContext) -> StepOutcome:
     doc_key = "handover_doc" if ctx.params.get("kind") == "onboard" else "return_doc"
     doc_out = ctx.outputs.get(doc_key) or {}
     doc_id = doc_out.get("document_id")  # None in a dry run: no Document exists
+    if ctx.params.get("kind") == "offboard" and ctx.job.workflow_key == "lifecycle.offboard":
+        # Unreturned assets close only with a Supervisor's approval (and its follow-up Job): checked before SDP.
+        returned = (ctx.outputs.get("collect_assets") or {}).get("returned", [])
+        lost = sum(1 for r in returned if r.get("condition") == "not_returned")
+        if lost and not ctx.params.get("debt"):
+            if rec := dryrun.active():
+                rec.assume(
+                    "lifecycle",
+                    "asset_debt",
+                    ASSET_DEBT_KEY,
+                    {"debt": lost},
+                    "Khi chạy thật: chờ Supervisor duyệt đóng Offboard khi còn nợ tài sản.",
+                )
+            else:
+                return StepOutcome(
+                    "waiting",
+                    f"Còn {lost} tài sản chưa thu hồi. Chờ Supervisor duyệt đóng khi còn nợ tài sản.",
+                    {"debt_pending": lost},
+                    retry_in_seconds=3600,
+                )
+        elif "debt_pending" in done:
+            done["debt_pending"] = 0
     try:
         async with await _sdp(ctx, Purpose.WRITE) as c:
             if doc_id and not done.get("attached"):
@@ -738,6 +756,29 @@ async def collect_assets(ctx: StepContext) -> StepOutcome:
     return StepOutcome("done", msg, {"returned": returned})
 
 
+async def prepare_debt(ctx: StepContext) -> StepOutcome:
+    """The assets the offboard left unreturned (pinned in the params when the debt was approved)."""
+    listed = [
+        {k: a.get(k) for k in ("id", "name", "tag", "state", "product_type")}
+        for a in ctx.params.get("debts") or []
+    ]
+    return StepOutcome(
+        "waiting",
+        f"{len(listed)} tài sản còn nợ. Xác nhận tình trạng từng tài sản khi thu hồi.",
+        {"assets": listed, "source": "Job Offboard"},
+    )
+
+
+async def collect_debt(ctx: StepContext) -> StepOutcome:
+    # shortcut: no partial return, all or nothing; split the Job per asset if that becomes common.
+    if left := [r for r in ctx.input.get("assets") or [] if r.get("condition") == "not_returned"]:
+        raise AppError(
+            f"Còn {len(left)} tài sản chưa thu hồi: Job này mở tới khi thu hồi đủ. Không thu hồi được nữa thì "
+            "Supervisor dùng “Kết thúc Job sớm” và ghi lý do."
+        )
+    return await collect_assets(ctx)
+
+
 async def return_assets(ctx: StepContext) -> StepOutcome:
     s = await load_module_settings(ctx.session)
     rows = [
@@ -813,49 +854,19 @@ async def preview_return(ctx: StepContext) -> list[str]:
     ]
 
 
-async def biostar_offboard(ctx: StepContext) -> StepOutcome:
-    s = await load_module_settings(ctx.session)
-    emp = _emp(ctx)
-    try:
-        async with await _biostar(ctx, Purpose.WRITE) as c:
-            user = await c.get_user(emp["id"])
-            if user is None:
-                return StepOutcome(
-                    "done", f"Không có user BioStar mã {emp['id']} – không cần xử lý.", {"action": "none"}
-                )
-            if s.biostar_offboard_action == "delete":
-                await c.delete_user(emp["id"])
-                msg = f"Đã xoá user BioStar {emp['id']}."
-            else:
-                await c.update_user(emp["id"], {"disabled": "true", "access_groups": []})
-                msg = f"Đã vô hiệu hoá user BioStar {emp['id']} và gỡ khỏi mọi nhóm quyền ra vào."
-    except Exception as exc:
-        return StepOutcome("failed", f"BioStar: {_err(exc)}")
-    return StepOutcome("done", msg, {"action": s.biostar_offboard_action}, {"user": user})
+async def prepare_account_lock(ctx: StepContext) -> StepOutcome:
+    if gate := await lock_gate(ctx, await load_module_settings(ctx.session)):
+        return gate
+    return StepOutcome(
+        "waiting",
+        "Khoá thủ công: vô hiệu tài khoản AD, thu hồi email / phiên đăng nhập và đặt lại mật khẩu ngẫu nhiên.",
+    )
 
 
-async def preview_biostar_offboard(ctx: StepContext) -> list[str]:
-    s = await load_module_settings(ctx.session)
-    emp = _emp(ctx)
-    lines = [
-        f"Xoá user BioStar {emp.get('id')}."
-        if s.biostar_offboard_action == "delete"
-        else f"Vô hiệu hoá user BioStar {emp.get('id')} và gỡ khỏi mọi nhóm quyền ra vào."
-    ]
-    try:
-        async with await _biostar(ctx, Purpose.READ) as c:
-            user = await c.get_user(emp["id"])
-        if user:
-            n = normalize.biostar_user(user)
-            lines.append(
-                f"Hiện tại: {'đang hoạt động' if n['active'] else 'không hoạt động'}, nhóm quyền: {', '.join(n['access_groups']) or 'không có'}."
-            )
-        else:
-            lines.append("Hiện không có user BioStar mang mã này.")
-    except Exception as exc:
-        lines.append(f"(Không đọc được BioStar: {_err(exc)})")
-    lines.append("Cần nhập lại Mã NV để xác nhận trước khi chạy.")
-    return lines
+async def account_lock_manual(ctx: StepContext) -> StepOutcome:
+    if gate := await lock_gate(ctx, await load_module_settings(ctx.session), live=False):
+        raise AppError(gate.message)  # not due yet, or the request was cancelled
+    return StepOutcome("done", "Đã khoá tài khoản thủ công.", {"locked": True})
 
 
 # ------------------------------------------------------------------ transfer
@@ -1122,20 +1133,66 @@ OFFBOARD = WorkflowDefinition(
     required_for_close=("return_doc",),
     verify_steps=True,
     steps=[
-        CHECK,
+        StepDefinition(
+            "account_disable",
+            "Vô hiệu tài khoản AD và Entra",
+            "auto",
+            "Tự chạy lúc 17:30 ngày làm cuối (đổi được trong Job): vô hiệu tài khoản AD, đặt lại mật khẩu ngẫu nhiên, "
+            "thu hồi phiên Entra.",
+            run=account_disable,
+            when=_microsoft,
+            preview=preview_account_disable,
+            writes=("m365", "ad"),
+            confirm=True,
+            confirm_text=(
+                "Tài khoản AD / email sẽ bị vô hiệu lúc 17:30 ngày làm cuối (hoặc giờ khoá đã đặt; quá giờ thì ngay). "
+                "Xác nhận trước cũng được: nhập lại Mã NV."
+            ),
+            skippable=False,
+            after=(),
+            wait_timeout_seconds=3 * 3600,
+            checklist=("Tài khoản đã bị vô hiệu trên AD và Entra",),
+        ),
+        StepDefinition(
+            "account_lock_manual",
+            "Khoá tài khoản AD / email (thủ công)",
+            "manual",
+            "Đúng 17:30 ngày làm cuối (đổi được trong Job): IT tự khoá tài khoản khi tích hợp Microsoft đang tắt.",
+            run=account_lock_manual,
+            when=_not_microsoft,
+            prepare=prepare_account_lock,
+            skippable=False,
+            after=(),
+            checklist=(
+                "Tài khoản AD đã vô hiệu (Disabled)",
+                "Email / phiên đăng nhập đã thu hồi (nếu có Microsoft 365)",
+                "Đã đặt lại mật khẩu ngẫu nhiên",
+            ),
+            evidence_required=True,
+        ),
         StepDefinition(
             "biostar_offboard",
             "Vô hiệu hoá / xoá user BioStar",
             "auto",
-            "Theo cấu hình module; cần nhập lại Mã NV để xác nhận.",
+            "Tự chạy lúc 17:30 ngày làm cuối (đổi được trong Job), theo cấu hình module; cần nhập lại Mã NV để xác nhận.",
             run=biostar_offboard,
             preview=preview_biostar_offboard,
             writes=("biostar",),
             confirm=True,
-            confirm_text="Nhân viên sẽ không vào được văn phòng bằng thẻ/vân tay/khuôn mặt. Nhập lại Mã NV để xác nhận.",
-            checklist=("User BioStar đã vô hiệu hoá / xoá", "Thẻ / vân tay không còn mở được cửa"),
+            confirm_text=(
+                "Lúc 17:30 ngày làm cuối (hoặc giờ khoá đã đặt) nhân viên sẽ không vào được văn phòng bằng "
+                "thẻ/vân tay/khuôn mặt. Xác nhận trước cũng được: nhập lại Mã NV."
+            ),
+            checklist=(
+                "User BioStar đã vô hiệu hoá / xoá",
+                "Thẻ / vân tay không còn mở được cửa",
+                "Đã khoá trên mọi hệ thống BioStar nêu trong kết quả",
+            ),
+            wait_timeout_seconds=3600,
             evidence_required=True,
+            after=(),
         ),
+        replace(CHECK, after=()),
         StepDefinition(
             "find_sdp_user",
             "Xác định user SDP",
@@ -1144,23 +1201,8 @@ OFFBOARD = WorkflowDefinition(
             run=find_sdp_user,
             preview=preview_find_sdp_user,
             wait_timeout_seconds=3600,
+            after=("check_request",),
             checklist=("User SDP đúng Mã NV, họ tên và phòng ban",),
-        ),
-        # Access is revoked first (door, then AD / Entra): it must not wait for the devices to come back.
-        StepDefinition(
-            "account_disable",
-            "Vô hiệu tài khoản AD và Entra",
-            "auto",
-            "Thu hồi phiên Entra, vô hiệu tài khoản AD, chờ Entra ID báo đã vô hiệu rồi thu hồi phiên lần nữa.",
-            run=account_disable,
-            when=_microsoft,
-            preview=preview_account_disable,
-            writes=("m365", "ad"),
-            confirm=True,
-            confirm_text="Tài khoản AD / email sẽ bị vô hiệu ngay. Nhập lại Mã NV để xác nhận.",
-            skippable=False,
-            wait_timeout_seconds=3 * 3600,
-            checklist=("Tài khoản đã bị vô hiệu trên AD và Entra",),
         ),
         StepDefinition(
             "mailbox_handover",
@@ -1173,6 +1215,7 @@ OFFBOARD = WorkflowDefinition(
             prepare=prepare_mailbox_handover,
             checklist=("Đã chuyển mailbox sang shared / forward theo yêu cầu của quản lý",),
             evidence_required=True,
+            after=("account_disable",),
         ),
         StepDefinition(
             "ad_move_ban",
@@ -1193,6 +1236,7 @@ OFFBOARD = WorkflowDefinition(
             skippable=False,
             wait_timeout_seconds=3 * 3600,
             checklist=("Tài khoản đã chuyển vào Ban_Users",),
+            after=("account_disable", "mailbox_handover"),
         ),
         StepDefinition(
             "collect_assets",
@@ -1204,6 +1248,7 @@ OFFBOARD = WorkflowDefinition(
             skippable=False,
             checklist=("Đã nhận lại thiết bị theo danh sách", "Tình trạng từng thiết bị đã ghi nhận đúng"),
             evidence_required=True,
+            after=("find_sdp_user",),
         ),
         StepDefinition(
             "return_assets",
@@ -1214,6 +1259,7 @@ OFFBOARD = WorkflowDefinition(
             preview=preview_return,
             writes=("sdp",),
             checklist=("Tài sản đã về In Store và bỏ gán user trên SDP",),
+            after=("collect_assets",),
         ),
         StepDefinition(
             "return_doc",
@@ -1224,6 +1270,7 @@ OFFBOARD = WorkflowDefinition(
             preview=preview_doc,
             skippable=False,
             checklist=("Biên bản đủ chữ ký các bên", "Tình trạng thiết bị trên biên bản khớp thực tế"),
+            after=("return_assets",),
         ),
         StepDefinition(
             "rtr_checklist",
@@ -1270,6 +1317,34 @@ MAILBOX_RELEASE = WorkflowDefinition(
             wait_timeout_seconds=3 * 3600,
             checklist=("Tài khoản đã chuyển vào Ban_Users", "Mailbox không còn cần giữ"),
         ),
+    ],
+)
+
+# Created when a Supervisor lets an offboard close with assets still out: collect them by the due date.
+ASSET_DEBT_KEY = "lifecycle.asset_debt"
+ASSET_DEBT = WorkflowDefinition(
+    key=ASSET_DEBT_KEY,
+    dry_run_supported=True,
+    subject_is_employee=True,
+    title="Thu hồi tài sản còn nợ",
+    view_permission=VIEW,
+    view_all_permission=VIEW_ALL,
+    execute_permission=EXECUTE,
+    override_permission=OVERRIDE,
+    verify_steps=True,
+    steps=[
+        StepDefinition(
+            "collect_assets",
+            "Thu hồi tài sản còn nợ",
+            "manual",
+            "Nhận lại đủ thiết bị còn nợ và chọn tình trạng; Job mở tới khi thu hồi đủ.",
+            run=collect_debt,
+            prepare=prepare_debt,
+            skippable=False,
+            checklist=("Đã nhận lại thiết bị theo danh sách", "Tình trạng từng thiết bị đã ghi nhận đúng"),
+            evidence_required=True,
+        ),
+        replace(next(d for d in OFFBOARD.steps if d.key == "return_assets"), after=None),
     ],
 )
 

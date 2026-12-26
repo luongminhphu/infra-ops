@@ -96,9 +96,14 @@ fixed table layout).
 sync → draft job per RTR request (no external writes) → Operator prepares (assets, SDP user) → preview
 Onboard : check request → find SDP user (waits for AD→SDP import) → assign In Store assets → create BioStar
           user → enrolment (manual, verified on BioStar) → handover record until signed → attach + note + close
-Offboard: check request → find SDP user → collect assets + condition (manual) → assets back to In Store
-          → disable/delete BioStar user (retype employee ID) → return record until signed → attach + note + close
+Offboard (Phase 95), independent branches (`StepDefinition.after`):
+  at 17:30 on the last working day: disable AD/Entra (or manual lock step) | disable BioStar user on every system
+  any time: check request → find SDP user → collect assets (manual) → back to In Store → return record signed
+  after both: mailbox → Ban_Users (once the account is locked) … → RTR → attach + note + close
 ```
+
+A step without `after` waits for every earlier step. A step may wait for a planned moment with
+`StepOutcome.run_at` (not counted as a timeout). `engine.ready()` is the only rule for what may run.
 
 Each job has an assignee (the RTR request's SDP technician, refreshed on sync). Reassigning runs the
 `lifecycle.assign` workflow in the worker, which writes the technician to SDP first; every change is a
