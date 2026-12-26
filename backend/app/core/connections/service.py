@@ -22,6 +22,9 @@ from app.core.errors import AppError, CapabilityUnavailable, NotFound, PersonalC
 from app.core.secrets.crypto import DecryptionError, Encrypted, get_keyring, secret_hint
 
 PURPOSE_LABEL = {"read": "Read", "write": "Write"}
+# Only long random tokens keep their last characters; a password's tail is never stored.
+HINTED_AUTH = ("api_key", "oauth2_client_credentials", "oauth2_refresh_token")
+_DEFAULT_PORTS = {"https": 443, "http": 80, "ldaps": 636}
 
 
 def credential_aad(profile_id: uuid.UUID, purpose: str) -> str:
@@ -39,8 +42,48 @@ def validate_config(connector: ConnectorType, config: dict[str, Any]) -> BaseMod
     try:
         return connector.config_model.model_validate(config)
     except ValidationError as exc:
-        details = [{"loc": ["config", *map(str, e["loc"])], "msg": e["msg"]} for e in exc.errors()]
+        details = [
+            {"loc": ["config", *map(str, e["loc"])], "msg": e["msg"].removeprefix("Value error, ")}
+            for e in exc.errors()
+        ]
         raise AppError("Cấu hình kết nối không hợp lệ.", code="invalid_config", details=details) from exc
+
+
+def check_base_url(connector: ConnectorType, url: str) -> str:
+    """The URL to store (trimmed, no trailing slash). The message never repeats the input (it may hold a
+    password)."""
+    url = url.strip().rstrip("/")
+    try:
+        parts = urlsplit(url)
+        port = parts.port  # raises on a non-numeric / out-of-range port
+    except ValueError:
+        problem = "Địa chỉ máy chủ hoặc cổng không hợp lệ."
+    else:
+        problem = "Cổng không hợp lệ." if port == 0 else ""
+        if parts.scheme.lower() not in connector.url_schemes:
+            allowed = " hoặc ".join(f"{s}://" for s in connector.url_schemes)
+            problem = f"Địa chỉ phải bắt đầu bằng {allowed}."
+        elif not parts.hostname:
+            problem = "Địa chỉ thiếu tên máy chủ."
+        elif "@" in parts.netloc:
+            problem = "Không đặt tài khoản hoặc mật khẩu trong địa chỉ; nhập ở phần credential."
+        elif "?" in url or "#" in url:
+            problem = "Địa chỉ không được chứa tham số (?) hoặc dấu #."
+        elif connector.fixed_base_url and url != connector.fixed_base_url:
+            problem = f"Địa chỉ phải là {connector.fixed_base_url}."
+    if problem:
+        raise AppError(problem, code="invalid_base_url", details=[{"loc": ["base_url"], "msg": problem}])
+    return url
+
+
+def _runtime_config(connector: ConnectorType, profile: ConnectionProfile) -> BaseModel:
+    try:
+        return connector.config_model.model_validate(profile.config)
+    except ValidationError:
+        raise CapabilityUnavailable(
+            f"Cấu hình của kết nối “{profile.name}” không hợp lệ. Mở Kết nối hệ thống để sửa.",
+            code="invalid_config",
+        ) from None
 
 
 def certificate_expiry(pem: str) -> datetime | None:
@@ -84,6 +127,10 @@ def clean_credential(
             missing.append(f.label)
     if missing:
         raise AppError(f"Thiếu thông tin: {', '.join(missing)}.", code="credential_incomplete")
+    try:
+        connector.check_credential(clean_public, clean_secrets)
+    except ValueError as exc:
+        raise AppError(str(exc), code="invalid_credential") from None
     return spec, clean_public, clean_secrets, changed
 
 
@@ -112,6 +159,13 @@ def apply_credential(
 
     if auth_type == "certificate" and expires_at is None:
         expires_at = certificate_expiry(clean_secrets.get("certificate_pem", ""))
+    if connector_or_404(profile.system_type).expiry_required:
+        if expires_at is None:
+            raise AppError("Nhập ngày hết hạn của secret.", code="credential_expiry_required")
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        if expires_at <= datetime.now(UTC):
+            raise AppError("Secret đã hết hạn; tạo secret mới.", code="credential_expired")
 
     primary = spec.secret_fields[0].name
     enc = keyring.encrypt_json(clean_secrets, aad)
@@ -123,26 +177,35 @@ def apply_credential(
     else:
         cred = existing
         changed = changed or existing.auth_type != auth_type
+    retest = existing is not None and existing.public != clean_public
     cred.auth_type = auth_type
     cred.public = clean_public
     cred.ciphertext = enc.blob
     cred.key_version = enc.key_version
-    cred.hint = (
-        secret_hint(clean_secrets.get(primary, "")) if auth_type not in ("certificate", "webhook_url") else ""
-    )
+    cred.hint = secret_hint(clean_secrets.get(primary, "")) if auth_type in HINTED_AUTH else ""
     cred.expires_at = expires_at
     cred.updated_by = actor_id
     if changed:
         cred.rotated_at = now
-        cred.last_test_at = None
-        cred.last_test_ok = None
-        cred.last_test_result = None
+    if changed or retest:
+        _forget_test(cred)
     return cred, changed
 
 
-def _origin(url: str) -> tuple[str, str | None, int | None]:
+def _forget_test(cred: Credential) -> None:
+    cred.last_test_at = None
+    cred.last_test_ok = None
+    cred.last_test_result = None
+
+
+def _origin(url: str) -> tuple[str, str | None, int | str | None]:
     parts = urlsplit(url)
-    return parts.scheme.lower(), parts.hostname, parts.port
+    scheme = parts.scheme.lower()
+    try:
+        port: int | str | None = parts.port or _DEFAULT_PORTS.get(scheme)
+    except ValueError:  # an old, unvalidated address: compare it as written
+        port = parts.netloc
+    return scheme, parts.hostname, port
 
 
 def _bound_config(connector: ConnectorType, config: dict[str, Any] | None) -> dict[str, Any]:
@@ -184,12 +247,20 @@ async def clear_credentials_if_moved(
     old_url: str,
     old_config: dict[str, Any] | None = None,
 ) -> bool:
-    """Drop stored secrets when the profile now points at another host, so they are never sent there."""
+    """Drop stored secrets when the profile now points at another host or trusts another CA, so they are never
+    sent there. Any other address / config change keeps them but forgets their last test result."""
     connector = connector_or_404(profile.system_type)
     config_moved = _bound_config(connector, old_config) != _bound_config(connector, profile.config)
-    if not profile.credentials or (_origin(old_url) == _origin(profile.base_url) and not config_moved):
+    if not profile.credentials:
         return False
-    await drop_credentials(session, actor, profile, old_url, "base_url or host/port/TLS setting changed")
+    if _origin(old_url) == _origin(profile.base_url) and not config_moved:
+        if old_url != profile.base_url or (old_config is not None and old_config != profile.config):
+            for cred in profile.credentials:
+                _forget_test(cred)
+        return False
+    await drop_credentials(
+        session, actor, profile, old_url, "base_url, host/port, TLS setting or CA certificate changed"
+    )
     return True
 
 
@@ -226,7 +297,7 @@ def build_context(profile: ConnectionProfile, purpose: Purpose, timeout: float) 
         ) from None
     return ConnectionContext(
         base_url=profile.base_url,
-        config=connector.config_model.model_validate(profile.config),
+        config=_runtime_config(connector, profile),
         purpose=purpose,
         auth_type=cred.auth_type,
         public=dict(cred.public),
@@ -344,7 +415,7 @@ async def personal_context(
     )
     return ConnectionContext(
         base_url=profile.base_url,
-        config=connector_or_404(profile.system_type).config_model.model_validate(profile.config),
+        config=_runtime_config(connector_or_404(profile.system_type), profile),
         purpose=purpose,
         auth_type=cred.auth_type,
         public=dict(cred.public),
@@ -377,7 +448,8 @@ def set_personal_credential(
     cred.public = clean_public
     cred.ciphertext = enc.blob
     cred.key_version = enc.key_version
-    cred.hint = secret_hint(clean_secrets.get(spec.secret_fields[0].name, ""))
+    primary = spec.secret_fields[0].name
+    cred.hint = secret_hint(clean_secrets.get(primary, "")) if auth_type in HINTED_AUTH else ""
     if changed:
         cred.last_test_at = None
         cred.last_test_ok = None

@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +16,7 @@ from app.core.connections.models import ConnectionProfile, UserCredential
 from app.core.connections.service import (
     apply_credential,
     build_context,
+    check_base_url,
     clear_credentials_if_moved,
     connector_or_404,
     credential_summary,
@@ -174,11 +175,12 @@ async def create_profile(
 ) -> ProfileOut:
     connector = connector_or_404(body.system_type)
     config = validate_config(connector, body.config)
+    base_url = check_base_url(connector, body.base_url)
     await _ensure_unique_name(session, body.name)
     profile = ConnectionProfile(
         system_type=body.system_type,
         name=body.name,
-        base_url=body.base_url.rstrip("/"),
+        base_url=base_url,
         environment=body.environment,
         enabled=body.enabled,
         config=config.model_dump(mode="json"),
@@ -251,6 +253,11 @@ async def import_profiles(
             data = ProfileIn.model_validate({k: item.get(k) for k in ProfileIn.model_fields if k in item})
             connector = connector_or_404(data.system_type)
             config = validate_config(connector, data.config).model_dump(mode="json")
+            base_url = check_base_url(connector, data.base_url)
+        except ValidationError as exc:  # its text quotes the input, which may hold a secret
+            fields = ", ".join(sorted({str(e["loc"][0]) for e in exc.errors() if e["loc"]}))
+            errors.append({"name": name, "error": f"Dữ liệu kết nối không hợp lệ: {fields}"})
+            continue
         except (AppError, ValueError) as exc:
             errors.append({"name": name, "error": getattr(exc, "message", str(exc))})
             continue
@@ -261,7 +268,7 @@ async def import_profiles(
                 continue
             before = profile_snapshot(existing)
             old_url, old_config = existing.base_url, dict(existing.config or {})
-            existing.base_url = data.base_url.rstrip("/")
+            existing.base_url = base_url
             existing.environment = data.environment
             existing.enabled = data.enabled
             existing.config = config
@@ -288,7 +295,7 @@ async def import_profiles(
             profile = ConnectionProfile(
                 system_type=data.system_type,
                 name=data.name,
-                base_url=data.base_url.rstrip("/"),
+                base_url=base_url,
                 environment=data.environment,
                 enabled=data.enabled,
                 config=config,
@@ -340,8 +347,9 @@ async def update_profile(
     if body.name is not None and body.name != profile.name:
         await _ensure_unique_name(session, body.name, exclude=profile.id)
         profile.name = body.name
-    if body.base_url is not None:
-        profile.base_url = body.base_url.rstrip("/")
+    # An unchanged (possibly older, no longer accepted) address must not block other edits.
+    if body.base_url is not None and body.base_url.rstrip("/") != profile.base_url:
+        profile.base_url = check_base_url(connector_or_404(profile.system_type), body.base_url)
     if body.environment is not None:
         profile.environment = body.environment
     if body.enabled is not None:
@@ -486,12 +494,11 @@ async def test_profile(
     try:
         ctx = build_context(profile, purpose, get_settings().connector_timeout_seconds)
         report = await connector.test_connection(ctx)
-    except DecryptionError:
-        report = TestReport.fail(
-            "credential",
-            "Giải mã secret",
-            "Không giải mã được secret.",
-            "Master key có thể đã thay đổi. Nhập lại secret.",
+    except AppError as exc:
+        report = (
+            TestReport.fail("credential", "Giải mã secret", exc.message, "Master key có thể đã thay đổi.")
+            if exc.code == "decrypt_failed"
+            else TestReport.fail("config", "Cấu hình", exc.message)
         )
     except Exception as exc:  # A buggy connector must not take down the API.
         log.exception("connection_test_crashed", system_type=profile.system_type)
@@ -665,6 +672,8 @@ async def test_my_credential(
             session, profile, user.id, Purpose.WRITE, get_settings().connector_timeout_seconds
         )
         report = await connector_or_404(profile.system_type).test_connection(ctx)
+    except AppError as exc:
+        report = TestReport.fail("config", "Cấu hình", exc.message)
     except DecryptionError:
         report = TestReport.fail("credential", "Giải mã key", "Không giải mã được key.", "Nhập lại key.")
     except Exception as exc:  # a buggy connector must not take down the API

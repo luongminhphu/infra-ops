@@ -177,7 +177,7 @@ async def profile(
     assert "id" in p, p
     r = await admin.put(  # a Read credential only: Write is missing on purpose (a dry run never decrypts it)
         f"/api/core/connections/{p['id']}/credentials/read",
-        json={"auth_type": auth, "public": public, "secrets": secrets},
+        json={"auth_type": auth, "public": public, "secrets": secrets, "expires_at": "2099-01-01T00:00:00Z"},
     )
     assert r.status_code in (200, 201), r.text
     return p["id"]
@@ -225,7 +225,7 @@ async def world(env, admin, client, respx_mock, systems, fake_ps, monkeypatch): 
             G,
             {"tenant_id": TENANT},
             "oauth2_client_credentials",
-            {"client_id": "cid"},
+            {"client_id": "99999999-2222-3333-4444-555555555555"},
             {"client_secret": "s"},
         ),
     }

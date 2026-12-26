@@ -176,11 +176,10 @@ async def test_connection_unknown_and_missing_roles() -> None:
     assert mod.token_roles(jwt(["A"])) == ["A"] and mod.token_roles("opaque") is None
 
 
-def cfg_ctx(base: str = G, authority: str = L) -> ConnectionContext:
-    cfg = MsGraphConfig.model_construct(tenant_id=TENANT, authority_host=authority, timeout_seconds=5.0)
+def cfg_ctx(base: str = G) -> ConnectionContext:
     return ConnectionContext(
         base,
-        cfg,
+        MsGraphConfig(tenant_id=TENANT, timeout_seconds=5.0),
         Purpose.WRITE,
         "oauth2_client_credentials",
         {"client_id": "cid"},
@@ -189,10 +188,12 @@ def cfg_ctx(base: str = G, authority: str = L) -> ConnectionContext:
     )
 
 
-def test_refuses_non_https() -> None:
-    for kw in ({"base": "http://graph.local/v1.0"}, {"authority": "http://login.local"}):
+async def test_refuses_any_other_base_url() -> None:
+    for base in ("http://graph.microsoft.com/v1.0", "https://evil.example.com/v1.0"):
         with pytest.raises(mod.MsGraphError):
-            GraphClient(cfg_ctx(**kw))
+            GraphClient(cfg_ctx(base))
+        report = await MsGraphConnector().test_connection(cfg_ctx(base))
+        assert not report.ok
 
 
 @respx.mock

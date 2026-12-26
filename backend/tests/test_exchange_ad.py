@@ -13,9 +13,10 @@ from app.core.connectors import exchange as ex
 from app.core.connectors.base import ConnectionContext, Purpose
 from app.core.connectors.http import ConnectorHttpError
 from app.core.connectors.registry import load_builtin_connectors
+from tests.certs import make_ca_pem
 
 SECRET = "S3cr3t-Pa55!"
-CA = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----"
+CA = make_ca_pem()
 
 
 def make_ctx(config: Any, url: str) -> ConnectionContext:
@@ -94,9 +95,10 @@ def fake_ps(monkeypatch: pytest.MonkeyPatch) -> type[FakePS]:
 EX_URL = "https://exch.local/PowerShell"
 
 
-def test_basic_over_http_rejected() -> None:
-    with pytest.raises(ex.ExchangeError):
-        ex.ExchangeClient(make_ctx(ex.ExchangeConfig(auth="basic"), "http://exch.local/PowerShell"))
+def test_http_rejected_for_every_auth() -> None:
+    for auth in ("basic", "ntlm"):
+        with pytest.raises(ex.ExchangeError):
+            ex.ExchangeClient(make_ctx(ex.ExchangeConfig(auth=auth), "http://exch.local/PowerShell"))
     ex.ExchangeClient(make_ctx(ex.ExchangeConfig(auth="basic"), EX_URL))
     with pytest.raises(ValidationError):
         ex.ExchangeConfig(operation_timeout_seconds=601)
@@ -350,9 +352,23 @@ async def test_modify_none_replaces_with_empty(fake_ldap: type[FakeConn]) -> Non
     assert fake_ldap.last.server.get_info == ad.NONE  # no schema download
 
 
-def test_basic_requires_verified_tls() -> None:
-    with pytest.raises(ex.ExchangeError):
-        ex.ExchangeClient(make_ctx(ex.ExchangeConfig(auth="basic", verify_tls=False), EX_URL))
+async def test_http_test_connection_reports_failure() -> None:
+    report = await ex.ExchangeConnector().test_connection(
+        make_ctx(ex.ExchangeConfig(), "http://exch.local/PowerShell")
+    )
+    assert not report.ok and "HTTPS" in report.steps[0].detail
+
+
+def test_certificate_is_always_verified(monkeypatch: pytest.MonkeyPatch) -> None:
+    import pypsrp.powershell
+    import pypsrp.wsman
+
+    seen: list[Any] = []
+    monkeypatch.setattr(pypsrp.wsman, "WSMan", lambda *a, **kw: seen.append(kw["cert_validation"]))
+    monkeypatch.setattr(pypsrp.powershell, "RunspacePool", FakePool)
+    legacy = ex.ExchangeConfig.model_validate({"verify_tls": False})  # older profile: key ignored
+    ex.ExchangeClient(make_ctx(legacy, EX_URL))._open()
+    assert seen == [True]
 
 
 async def test_not_found_detected_from_error_record(

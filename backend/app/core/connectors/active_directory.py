@@ -8,7 +8,7 @@ import re
 import secrets
 import ssl
 import string
-from typing import Any
+from typing import Any, ClassVar
 
 from ldap3 import (
     BASE,
@@ -25,7 +25,7 @@ from ldap3 import (
 from ldap3.core.exceptions import LDAPException
 from ldap3.utils.conv import escape_filter_chars
 from ldap3.utils.dn import escape_rdn, parse_dn, safe_rdn
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.core.connectors import dryrun
 from app.core.connectors.base import (
@@ -36,7 +36,7 @@ from app.core.connectors.base import (
     TestStep,
 )
 from app.core.connectors.http import ConnectorHttpError
-from app.core.connectors.netcheck import check_dns, check_tcp_tls, split_host_port
+from app.core.connectors.netcheck import check_ca_bundle, check_dns, check_tcp_tls, split_host_port
 from app.core.connectors.registry import register
 
 _EMP = re.compile(r"^\d{1,20}$")
@@ -62,9 +62,21 @@ REMOVE_MEMBER_OK = (0, 16, 53)
 
 
 class AdConfig(BaseModel):
-    base_dn: str = Field(title="Base DN", description="Ví dụ: DC=congty,DC=local", min_length=3)
+    base_dn: str = Field(title="Base DN", description="Ví dụ: DC=congty,DC=local")
     ca_bundle_pem: str = Field("", title="CA nội bộ (PEM)", json_schema_extra={"multiline": True})
     timeout_seconds: int = Field(30, title="Timeout (giây)", ge=5, le=300)
+
+    @field_validator("base_dn")
+    @classmethod
+    def _base_dn(cls, v: str) -> str:
+        if not any(a == "dc" for a, _ in _rdns(v) or []):
+            raise ValueError("Base DN không đúng định dạng, ví dụ DC=congty,DC=local.")
+        return v.strip()
+
+    @field_validator("ca_bundle_pem")
+    @classmethod
+    def _ca(cls, v: str) -> str:
+        return check_ca_bundle(v)
 
 
 class AdError(ConnectorHttpError):
@@ -251,6 +263,7 @@ class AdClient:
             authentication=SIMPLE,
             receive_timeout=self.cfg.timeout_seconds,
             raise_exceptions=False,
+            auto_referrals=False,  # a referral would re-send the bind password to another host
             read_only=self.ctx.dry_run,  # second line of defence behind the _do guard
         )
         if self.ctx.dry_run:  # ldap3 read_only does not cover add/extended: replace them outright
@@ -480,6 +493,18 @@ class AdConnector(ConnectorType):
     base_url_hint = "ldaps://dc.congty.local:636"
     config_model = AdConfig
     auth_types = ("username_password",)
+    url_schemes = ("ldaps",)
+    credential_bound_config = ("ca_bundle_pem",)
+    credential_help: ClassVar[dict[str, str]] = {
+        "read": "Tài khoản dịch vụ riêng, chỉ đọc user trong Base DN.",
+        "write": "Tài khoản dịch vụ khác, chỉ được uỷ quyền (Delegate Control) trên OU gốc của Job; "
+        "không dùng Domain Admins.",
+    }
+
+    def check_credential(self, public: dict[str, Any], secrets: dict[str, Any]) -> None:
+        user = str(public.get("username", ""))
+        if user.count("@") != 1 or "\\" in user:
+            raise ValueError("Tên đăng nhập AD phải ở dạng UPN, ví dụ svc-infraops@congty.vn.")
 
     async def test_connection(self, ctx: ConnectionContext) -> TestReport:
         report = TestReport()

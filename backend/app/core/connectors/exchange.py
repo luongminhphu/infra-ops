@@ -10,10 +10,10 @@ from __future__ import annotations
 import asyncio
 import os
 import tempfile
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.core.connectors import dryrun
 from app.core.connectors.base import (
@@ -24,7 +24,7 @@ from app.core.connectors.base import (
     TestStep,
 )
 from app.core.connectors.http import ConnectorHttpError
-from app.core.connectors.netcheck import check_dns, check_tcp_tls, split_host_port
+from app.core.connectors.netcheck import check_ca_bundle, check_dns, check_tcp_tls, split_host_port
 from app.core.connectors.registry import register
 from app.core.logging import get_logger
 
@@ -35,11 +35,17 @@ OBJECT_NOT_FOUND = 13  # PowerShell ErrorCategory.ObjectNotFound
 
 
 class ExchangeConfig(BaseModel):
-    auth: Literal["basic", "ntlm"] = Field("ntlm", title="Kiểu xác thực WinRM")
+    auth: Literal["basic", "ntlm"] = Field(
+        "ntlm", title="Kiểu xác thực WinRM", description="Khuyến nghị dùng NTLM."
+    )
     configuration_name: str = Field("Microsoft.Exchange", title="Tên cấu hình PowerShell")
-    verify_tls: bool = Field(True, title="Kiểm tra chứng chỉ SSL")
     ca_bundle_pem: str = Field("", title="CA nội bộ (PEM)", json_schema_extra={"multiline": True})
     operation_timeout_seconds: int = Field(120, title="Timeout thao tác (giây)", ge=5, le=600)
+
+    @field_validator("ca_bundle_pem")
+    @classmethod
+    def _ca(cls, v: str) -> str:
+        return check_ca_bundle(v)
 
 
 class ExchangeError(ConnectorHttpError):
@@ -50,12 +56,9 @@ class ExchangeNotFound(ExchangeError):
     pass
 
 
-def check_transport(base_url: str, auth: str, verify_tls: bool = True) -> None:
-    if auth == "basic" and (urlsplit(base_url).scheme != "https" or not verify_tls):
-        raise ExchangeError(
-            "Xác thực Basic chỉ được dùng với HTTPS và có kiểm tra chứng chỉ.",
-            hint="Đổi địa chỉ sang https://, bật kiểm tra chứng chỉ hoặc dùng NTLM.",
-        )
+def check_transport(base_url: str) -> None:
+    if urlsplit(base_url).scheme != "https":
+        raise ExchangeError("Exchange chỉ được kết nối qua HTTPS.", hint="Đổi địa chỉ sang https://.")
 
 
 def _friendly(exc: Exception) -> ExchangeError:
@@ -95,7 +98,7 @@ def _props(obj: Any) -> dict[str, str]:
 class ExchangeClient:
     def __init__(self, ctx: ConnectionContext) -> None:
         self.cfg: ExchangeConfig = ctx.config  # type: ignore[assignment]
-        check_transport(ctx.base_url, self.cfg.auth, self.cfg.verify_tls)
+        check_transport(ctx.base_url)
         self.ctx = ctx
         self._pool: Any = None
         self._ca_file: str | None = None
@@ -105,8 +108,8 @@ class ExchangeClient:
         from pypsrp.wsman import WSMan
 
         parts = urlsplit(self.ctx.base_url)
-        verify: bool | str = self.cfg.verify_tls
-        if self.cfg.verify_tls and self.cfg.ca_bundle_pem.strip():
+        verify: bool | str = True
+        if self.cfg.ca_bundle_pem.strip():
             fd, self._ca_file = tempfile.mkstemp(suffix=".pem")
             with os.fdopen(fd, "w") as fh:
                 fh.write(self.cfg.ca_bundle_pem)
@@ -114,8 +117,8 @@ class ExchangeClient:
         op = self.cfg.operation_timeout_seconds
         wsman = WSMan(
             parts.hostname or "",
-            port=parts.port or (443 if parts.scheme == "https" else 80),
-            ssl=parts.scheme == "https",
+            port=parts.port or 443,
+            ssl=True,
             path=parts.path.strip("/") or "PowerShell",
             username=self.ctx.credential("username"),
             password=self.ctx.credential("password"),
@@ -237,10 +240,20 @@ class ExchangeConnector(ConnectorType):
     base_url_hint = "https://exchange.congty.local/PowerShell"
     config_model = ExchangeConfig
     auth_types = ("username_password",)
+    url_schemes = ("https",)
+    credential_bound_config = ("ca_bundle_pem",)
+    credential_help: ClassVar[dict[str, str]] = {
+        "read": "Tài khoản dịch vụ riêng với vai trò View-Only Recipients.",
+        "write": "Tài khoản dịch vụ khác với vai trò Recipient Management; không dùng Organization Management.",
+    }
 
     async def test_connection(self, ctx: ConnectionContext) -> TestReport:
         report = TestReport()
         config: ExchangeConfig = ctx.config  # type: ignore[assignment]
+        try:
+            check_transport(ctx.base_url)
+        except ExchangeError as exc:
+            return TestReport.fail("tls", "Kết nối TLS", exc.message, exc.hint)
         host, port, tls = split_host_port(ctx.base_url)
         if not host or not await check_dns(report, host):
             if not report.steps:
@@ -249,9 +262,7 @@ class ExchangeConnector(ConnectorType):
         if config.ca_bundle_pem.strip():
             report.add(TestStep("tls", "Kết nối TLS", "skip", "Dùng CA nội bộ: kiểm tra khi mở phiên."))
         else:
-            await check_tcp_tls(
-                report, host, port, tls=tls, verify=config.verify_tls, connect_timeout=ctx.timeout
-            )
+            await check_tcp_tls(report, host, port, tls=tls, verify=True, connect_timeout=ctx.timeout)
             if report.failed():
                 return report
         try:

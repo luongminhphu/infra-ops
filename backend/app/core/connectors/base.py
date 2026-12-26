@@ -175,12 +175,20 @@ class ConnectorType(ABC):
     base_url_hint: ClassVar[str] = ""
     # Config fields that decide where stored credentials are sent; changing one drops the credentials.
     credential_bound_config: ClassVar[tuple[str, ...]] = ()
+    url_schemes: ClassVar[tuple[str, ...]] = ("https", "http")
+    fixed_base_url: ClassVar[str] = ""  # non-empty: the only base URL accepted
+    expiry_required: ClassVar[bool] = False  # the credential must declare a future expiry date
+    credential_help: ClassVar[dict[str, str]] = {}  # purpose ("read" / "write") -> least-privilege guidance
     config_model: ClassVar[type[BaseModel]]
     auth_types: ClassVar[tuple[str, ...]]
 
     @abstractmethod
     async def test_connection(self, ctx: ConnectionContext) -> TestReport:
         """Check DNS, TLS, authentication and actual permissions. Must not modify data."""
+
+    def check_credential(self, public: dict[str, Any], secrets: dict[str, Any]) -> None:
+        """Reject a credential that cannot work (raise ValueError with a Vietnamese message, never the input)."""
+        return None
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -189,6 +197,10 @@ class ConnectorType(ABC):
             "description": self.description,
             "icon": self.icon,
             "base_url_hint": self.base_url_hint,
+            "url_schemes": list(self.url_schemes),
+            "fixed_base_url": self.fixed_base_url,
+            "expiry_required": self.expiry_required,
+            "credential_help": self.credential_help,
             "config_schema": self.config_model.model_json_schema(),
             "auth_types": [
                 {
