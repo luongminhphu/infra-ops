@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import userEvent from "@testing-library/user-event";
@@ -80,30 +80,86 @@ const mount = () =>
   );
 
 describe("Matrix tab layout (Phase 90)", () => {
-  it("picking a situation focuses the detail heading", async () => {
+  const card = (name: RegExp) => screen.findByRole("button", { name });
+  const bubble = (name: RegExp) => screen.getByRole("dialog", { name });
+
+  it("a card opens its bubble and moves focus into it; Esc closes it and returns focus to the card", async () => {
     mount();
-    await userEvent.click(await screen.findByRole("button", { name: /A2.*Mua mới Onboard/ }));
-    const h = screen.getByRole("heading", { level: 2, name: /A2/ });
-    expect(document.activeElement).toBe(h);
+    const a2 = await card(/A2.*Mua mới Onboard/);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(a2);
+    const b = bubble(/A2.*Mua mới Onboard/);
+    expect(within(b).getByRole("list", { name: "Quy trình" })).toBeTruthy();
+    expect(b.contains(document.activeElement)).toBe(true);
+    expect(a2.getAttribute("aria-expanded")).toBe("true");
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(a2);
+    expect(a2.getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("below 2xl a pick scrolls the detail heading to the top; at 2xl it only focuses it", async () => {
-    const scroll = vi.fn();
-    HTMLElement.prototype.scrollIntoView = scroll;
-    const mm = window.matchMedia;
+  it("the same card toggles; another card swaps in one click; a click outside closes", async () => {
+    mount();
+    const a2 = await card(/A2.*Mua mới Onboard/);
+    await userEvent.click(a2);
+    await userEvent.click(a2);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(a2);
+    await userEvent.click(await card(/C1.*Ngoại lệ giá trị lớn/));
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    bubble(/C1/);
+    expect(a2.getAttribute("aria-expanded")).toBe("false");
+    await userEvent.click(screen.getByText("Sơ đồ phân loại"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("tabbing out of the bubble closes it without pulling focus back", async () => {
+    mount();
+    const a2 = await card(/A2.*Mua mới Onboard/);
+    await userEvent.click(a2);
+    const next = screen.getByRole("button", { name: /Xem dạng bảng/ });
+    act(() => next.focus());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(next);
+  });
+
+  it("Tab leaves the bubble from the card it belongs to", async () => {
+    // No layout in jsdom: everything is visible but the sheet's close button (hidden by CSS in a bubble).
+    const rects = vi.spyOn(Element.prototype, "getClientRects").mockImplementation(function (this: Element) {
+      return (this.getAttribute("aria-label") === "Đóng" ? [] : [{}]) as unknown as DOMRectList;
+    });
     try {
       mount();
-      await userEvent.click(await screen.findByRole("button", { name: /A2.*Mua mới Onboard/ }));
-      expect(scroll).toHaveBeenCalledWith({ block: "start", behavior: "smooth" });
-      scroll.mockClear();
-      window.matchMedia = (() => ({ matches: true })) as unknown as typeof window.matchMedia;
-      await userEvent.click(screen.getByRole("button", { name: /A1.*Cấp từ kho/ }));
-      expect(scroll).not.toHaveBeenCalled();
-      expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2, name: /A1/ }));
+      const a1 = await card(/A1.*Cấp từ kho/);
+      await userEvent.click(a1);
+      await userEvent.tab();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(await card(/A2.*Mua mới Onboard/));
+      await userEvent.keyboard("{Enter}");
+      await userEvent.tab({ shift: true });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(a1);
     } finally {
-      window.matchMedia = mm;
-      // @ts-expect-error restore jsdom default (no scrollIntoView)
-      delete HTMLElement.prototype.scrollIntoView;
+      rects.mockRestore();
+    }
+  });
+
+  it("on a phone it is a modal sheet: stays when only the height changes, closes by its button", async () => {
+    const width = window.innerWidth;
+    const modal = vi.spyOn(HTMLDialogElement.prototype, "showModal");
+    try {
+      window.innerWidth = 390;
+      mount();
+      const a2 = await card(/A2.*Mua mới Onboard/);
+      await userEvent.click(a2);
+      expect(modal).toHaveBeenCalledTimes(1);
+      act(() => void window.dispatchEvent(new Event("resize")));
+      expect(a2.getAttribute("aria-expanded")).toBe("true");
+      await userEvent.click(screen.getByRole("button", { name: "Đóng", hidden: true }));
+      expect(a2.getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      window.innerWidth = width;
+      modal.mockRestore();
     }
   });
 
@@ -113,7 +169,7 @@ describe("Matrix tab layout (Phase 90)", () => {
     expect(document.activeElement).toBe(document.body);
   });
 
-  it("the matrix table is collapsed until 'Xem dạng bảng' is pressed, and picking from it focuses the detail", async () => {
+  it("the matrix table is collapsed until 'Xem dạng bảng' is pressed, and its codes open the same bubble", async () => {
     mount();
     const toggle = await screen.findByRole("button", { name: /Xem dạng bảng/ });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
@@ -122,7 +178,7 @@ describe("Matrix tab layout (Phase 90)", () => {
     expect(screen.getByRole("button", { name: /Ẩn dạng bảng/ }).getAttribute("aria-expanded")).toBe("true");
     const table = within(screen.getByRole("region", { name: "Bảng ma trận cấp phát" })).getByRole("table");
     await userEvent.click(within(table).getByRole("button", { name: "C1" }));
-    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2, name: /C1/ }));
+    bubble(/C1/);
   });
 
   it("does not repeat the lane situation list and explains the terms", async () => {

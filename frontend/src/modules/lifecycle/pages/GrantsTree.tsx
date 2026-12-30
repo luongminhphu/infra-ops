@@ -8,7 +8,7 @@ const NUM = ["①", "②", "③", "④", "⑤", "⑥"];
 
 /** Decision diagram built from the data: one lane per context (its summary says when it applies), then the questions
  * that tell the situations of that lane apart. Conditions shared by the whole lane define the context, so they are not repeated. */
-export function GrantsTree({ policy, selected, onSelect, onOpenMatrix }: { policy: GrantPolicy; selected: string; onSelect: (key: string) => void; onOpenMatrix?: () => void }) {
+export function GrantsTree({ policy, selected, onSelect, onOpenMatrix }: { policy: GrantPolicy; selected: string; onSelect: (key: string, anchor: HTMLElement) => void; onOpenMatrix?: () => void }) {
   const shadow = shadowedBy(policy.types);
   const text = new Map(policy.questions.map((q) => [q.key, q]));
   const lanes = policy.contexts
@@ -147,11 +147,12 @@ export function GrantsTree({ policy, selected, onSelect, onOpenMatrix }: { polic
                   <button
                     key={t.key}
                     type="button"
-                    aria-pressed={selected === t.key}
-                    onClick={() => onSelect(t.key)}
+                    aria-haspopup="dialog"
+                    aria-expanded={selected === t.key}
+                    onClick={(e) => onSelect(t.key, e.currentTarget)}
                     className={cn(
-                      "flex h-full cursor-pointer flex-col items-start gap-1 rounded-md border-2 bg-surface p-2.5 text-left",
-                      selected === t.key ? tone.ring : "border-line hover:border-line-strong",
+                      "flex h-full cursor-pointer flex-col items-start gap-1 rounded-md border-2 bg-surface p-2.5 text-left motion-safe:transition-[border-color,box-shadow,scale] motion-safe:duration-150 motion-safe:active:scale-[0.98]",
+                      selected === t.key ? cn(tone.ring, "shadow-md") : "border-line hover:border-line-strong hover:shadow-md",
                     )}
                   >
                     <span className={cn("rounded-full px-2 text-sm font-semibold", tone.fg, tone.bg)}>{t.code}</span>

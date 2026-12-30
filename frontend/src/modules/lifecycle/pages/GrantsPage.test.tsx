@@ -154,7 +154,7 @@ describe("Matrix tab", () => {
     const cards = screen.getAllByRole("group", { name: /^Làn / }).flatMap((g) => within(g).getAllByRole("button"));
     expect(cards.filter((b) => /^(A|B|C)\d/.test(b.textContent ?? ""))).toHaveLength(7);
     await userEvent.click(screen.getByRole("button", { name: /A2.*Mua mới Onboard/ }));
-    expect(screen.getByRole("button", { name: /A2.*Mua mới Onboard/ }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: /A2.*Mua mới Onboard/ }).getAttribute("aria-expanded")).toBe("true");
     const flow = screen.getByRole("list", { name: "Quy trình" });
     expect(within(flow).getByText("Head of IT duyệt")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: /A1.*Cấp từ kho/ }));
@@ -182,7 +182,7 @@ describe("Matrix tab", () => {
     expect(within(a2).getAllByText("Có")).toHaveLength(1);
     expect(within(a2).getAllByText("Không xét")).toHaveLength(3);
     await userEvent.click(within(table).getByRole("button", { name: "C1" }));
-    expect(within(table).getByRole("button", { name: "C1" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(table).getByRole("button", { name: "C1" }).getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("Áp dụng khi: Khi C1 xảy ra")).toBeTruthy();
   });
 

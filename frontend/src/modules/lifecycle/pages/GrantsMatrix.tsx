@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
-import { Check, ChevronRight, CircleCheck, Gem, Grid3x3, Laptop, Pencil, Table2, TriangleAlert, X, Zap } from "lucide-react";
+import { Check, Gem, Grid3x3, Laptop, Pencil, Table2, TriangleAlert, X } from "lucide-react";
 import { useAuth } from "@/core/auth/AuthProvider";
 import { cn } from "@/core/lib/cn";
 import { Button } from "@/core/ui/button";
 import { EmptyState, Panel } from "@/core/ui/feedback";
 import { HelpTip } from "@/core/ui/help-tip";
+import { Popover } from "@/core/ui/popover";
 import { isValuable, toneOf, type GrantPolicy, type GrantType, type PolicyOut, type Tone } from "./grantsShared";
+import { GrantDetail } from "./GrantDetail";
 import { GrantsEditor, UnknownValueWarning } from "./GrantsEditor";
 import { GrantsLevelMatrix } from "./GrantsLevelMatrix";
 import { GrantsTree } from "./GrantsTree";
@@ -41,29 +43,18 @@ export function DeviceTag({ valuable }: { valuable: boolean | null }) {
 export function GrantsMatrix({ data }: { data: PolicyOut }) {
   const { can } = useAuth();
   const { policy, devices } = data;
-  const [sel, setSel] = useState(policy.types[0]?.key ?? "");
+  const [sel, setSel] = useState("");
+  const [open, setOpen] = useState<{ anchor: HTMLElement } | null>(null);
   const [editing, setEditing] = useState(false);
   const [levels, setLevels] = useState(false);
   const [table, setTable] = useState(false);
-  const detail = useRef<HTMLDivElement>(null);
-  // Bumped only by a user pick (not on first render), so the detail is brought into view and announced by focusing its heading.
-  const [picked, setPicked] = useState(0);
-  const pick = (key: string) => {
+  // The situation shown stays set after closing, so the bubble keeps its content while it fades out.
+  const pick = (key: string, anchor: HTMLElement) => {
     setSel(key);
-    setPicked((n) => n + 1);
+    setOpen(open?.anchor === anchor ? null : { anchor });
   };
-  useEffect(() => {
-    if (picked === 0) return;
-    const h = detail.current?.querySelector("h2");
-    if (!h) return;
-    h.tabIndex = -1;
-    // At 2xl the detail sits beside the diagram (sticky) and is already in view: focus it without moving the page.
-    // Below 2xl it sits under the diagram: bring its heading to the top and focus it.
-    const side = window.matchMedia?.("(min-width: 1536px)").matches ?? false;
-    h.focus({ preventScroll: true });
-    if (!side) h.scrollIntoView?.({ block: "start", behavior: "smooth" });
-  }, [picked]);
-  const t: GrantType | undefined = policy.types.find((x) => x.key === sel) ?? policy.types[0];
+  const t: GrantType | undefined = policy.types.find((x) => x.key === sel);
+  const selected = open ? sel : "";
   const tone = toneOf(policy.contexts, t?.context);
   const ctx = policy.contexts.find((c) => c.key === t?.context);
 
@@ -72,6 +63,12 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="min-w-0 max-w-3xl text-sm text-muted text-pretty">
           Đi theo các câu hỏi từ trên xuống để ra tình huống cấp phát. Bấm một tình huống để xem quy trình, người duyệt và bằng chứng.
+          <HelpTip title="Thuật ngữ">
+            <span className="block"><strong>RTR</strong>: request tuyển dụng / thuyên chuyển / nghỉ việc do HR tạo trên ServiceDesk Plus.</span>
+            <span className="block"><strong>FAD</strong>: phòng Tài chính – Kế toán: rà soát ngân sách và xác nhận thanh toán; không phải cấp duyệt.</span>
+            <span className="block"><strong>TSCĐ</strong>: tài sản cố định; "Sổ TSCĐ" là sổ Finance ghi nhận tài sản.</span>
+            <span className="block"><strong>Green Policy</strong>: thay thế thiết bị theo Green Policy của công ty.</span>
+          </HelpTip>
         </p>
         {can("lifecycle.grant.manage") && (
           <Button variant="secondary" onClick={() => setEditing(true)}>
@@ -120,7 +117,6 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
         {(data.unknown_value_devices?.length ?? 0) > 0 && <UnknownValueWarning labels={data.unknown_value_devices!} />}
       </Panel>
 
-      <div className="grid items-start gap-4 2xl:grid-cols-[minmax(0,1fr)_26rem]">
       <Panel
         title={
           <span className="inline-flex items-center gap-1">
@@ -133,98 +129,29 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
           </span>
         }
       >
-        <GrantsTree policy={policy} selected={t?.key ?? ""} onSelect={pick} onOpenMatrix={() => setLevels(true)} />
+        <GrantsTree policy={policy} selected={selected} onSelect={pick} onOpenMatrix={() => setLevels(true)} />
       </Panel>
       {t && (
-        <div ref={detail} className="min-w-0 scroll-mt-4 2xl:sticky 2xl:top-4 2xl:max-h-[calc(100dvh-2rem)] 2xl:self-start 2xl:overflow-y-auto">
-        <Panel
+        <Popover
+          open={open !== null}
+          anchor={open?.anchor ?? null}
+          onClose={() => setOpen(null)}
           title={
-            <span className="inline-flex flex-wrap items-center gap-2">
-              <TypeBadge code={t.code} name={t.name} tone={tone} />
-              {ctx && <span className="text-sm font-normal text-muted">Ngữ cảnh {ctx.name}</span>}
-            </span>
+            <>
+              <span className={cn("mr-2 inline-block rounded-full px-2 text-sm", tone.fg, tone.bg)}>{t.code}</span>
+              {t.name}
+            </>
           }
-          description={t.summary ? <span className="text-pretty">{`Áp dụng khi: ${t.summary}`}</span> : undefined}
-          bodyClassName="space-y-4"
+          description={
+            <>
+              {ctx && <span className="block">Ngữ cảnh {ctx.name}</span>}
+              {t.summary && <span className="block">{`Áp dụng khi: ${t.summary}`}</span>}
+            </>
+          }
         >
-          <div>
-            <h3 className="mb-1.5 text-sm font-semibold text-muted">
-              Quy trình
-              <HelpTip title="Thuật ngữ">
-                <span className="block"><strong>RTR</strong>: request tuyển dụng / thuyên chuyển / nghỉ việc do HR tạo trên ServiceDesk Plus.</span>
-                <span className="block"><strong>FAD</strong>: phòng Tài chính – Kế toán: rà soát ngân sách và xác nhận thanh toán; không phải cấp duyệt.</span>
-                <span className="block"><strong>TSCĐ</strong>: tài sản cố định; "Sổ TSCĐ" là sổ Finance ghi nhận tài sản.</span>
-                <span className="block"><strong>Green Policy</strong>: thay thế thiết bị theo Green Policy của công ty.</span>
-              </HelpTip>
-            </h3>
-            <ol aria-label="Quy trình" className="flex flex-wrap items-center gap-1.5">
-              {t.steps.map((s, i) => (
-                <li key={i} className="flex items-center gap-1.5">
-                  <span className={cn("inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5", /duyệt|fad/i.test(s) ? cn(tone.bg, "border-transparent") : "border-line bg-surface-2")}>
-                    <span className="tabular text-xs text-muted">{i + 1}</span>
-                    {s}
-                  </span>
-                  {i < t.steps.length - 1 && <ChevronRight className="size-4 shrink-0 text-muted" aria-hidden="true" />}
-                </li>
-              ))}
-              {t.steps.length === 0 && <li className="text-muted">Chưa khai báo quy trình.</li>}
-            </ol>
-          </div>
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-4">
-            <div className="space-y-1.5">
-              <h3 className="text-sm font-semibold text-muted">Phê duyệt</h3>
-              {t.approvals.length === 0 ? (
-                <p className="flex items-center gap-1.5 text-done">
-                  <CircleCheck className="size-4" aria-hidden="true" />
-                  Không cần phê duyệt mua sắm
-                </p>
-              ) : (
-                <ol className="list-decimal pl-5">{t.approvals.map((a) => <li key={a.key}>{a.label}</li>)}</ol>
-              )}
-              {t.self_approval && (
-                <p className="flex items-start gap-2 rounded-sm bg-waiting-soft px-2.5 py-2 text-sm text-waiting">
-                  <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                  {t.self_approval}
-                </p>
-              )}
-            </div>
-            <div className="space-y-1.5">
-              <h3 className="text-sm font-semibold text-muted">Bằng chứng bắt buộc</h3>
-              <ul className="space-y-1.5">
-                {t.evidence.map((e) => (
-                  <li key={e.key} className="flex items-start gap-2">
-                    <CircleCheck className="mt-0.5 size-4 shrink-0 text-done" aria-hidden="true" />
-                    <span>
-                      {e.label}
-                      {e.auto !== "none" && <span className="ml-1.5 inline-flex items-center gap-0.5 rounded-full bg-surface-2 px-1.5 text-xs text-muted"><Zap className="size-3" aria-hidden="true" />Tự động</span>}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-            <dl className="space-y-2">
-              {(
-                [
-                  ["Ghi chú vận hành", t.note],
-                  ["Nguồn thiết bị", t.source],
-                  ["Sổ TSCĐ (Finance)", t.fa_impact],
-                  ["Người yêu cầu", t.requester],
-                  ["Căn cứ cấp", t.basis],
-                ] as const
-              )
-                .filter(([, v]) => v)
-                .map(([k, v]) => (
-                  <div key={k}>
-                    <dt className="text-sm font-semibold text-muted">{k}</dt>
-                    <dd>{v}</dd>
-                  </div>
-                ))}
-            </dl>
-          </div>
-        </Panel>
-        </div>
+          <GrantDetail type={t} tone={tone} />
+        </Popover>
       )}
-      </div>
 
       <Panel
         actions={
@@ -243,7 +170,7 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
           </span>
         }
       >
-        <div id="grants-table">{table && <MatrixTable policy={policy} selected={t?.key ?? ""} onSelect={pick} />}</div>
+        <div id="grants-table">{table && <MatrixTable policy={policy} selected={selected} onSelect={pick} />}</div>
       </Panel>
 
       {editing && <GrantsEditor data={data} onClose={() => setEditing(false)} />}
@@ -255,7 +182,7 @@ export function GrantsMatrix({ data }: { data: PolicyOut }) {
 const approval = (t: GrantType, i: number) => t.approvals[i]?.label;
 
 /** Rows = situations grouped by context, columns = what each one needs (conditions, approvals, steps, evidence). */
-function MatrixTable({ policy, selected, onSelect }: { policy: GrantPolicy; selected: string; onSelect: (key: string) => void }) {
+function MatrixTable({ policy, selected, onSelect }: { policy: GrantPolicy; selected: string; onSelect: (key: string, anchor: HTMLElement) => void }) {
   const cols = 7 + policy.questions.length;
   const none = (label: string) => (
     <>
@@ -296,7 +223,7 @@ function MatrixTable({ policy, selected, onSelect }: { policy: GrantPolicy; sele
               {ts.map((x) => (
                 <tr key={x.key} className={cn("border-b border-line align-top", selected === x.key && "bg-surface-2")}>
                   <th scope="row" className="px-2 py-1.5">
-                    <button type="button" aria-pressed={selected === x.key} onClick={() => onSelect(x.key)} className={cn("cursor-pointer rounded-full px-2 font-semibold", tone.fg, tone.bg)}>
+                    <button type="button" aria-haspopup="dialog" aria-expanded={selected === x.key} onClick={(e) => onSelect(x.key, e.currentTarget)} className={cn("cursor-pointer rounded-full px-2 font-semibold", tone.fg, tone.bg)}>
                       {x.code}
                     </button>
                   </th>
