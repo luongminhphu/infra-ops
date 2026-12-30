@@ -83,6 +83,7 @@ has a legend, hover/focus values per period and a "Xem dạng bảng" table view
 | SystemRail | `ui/system-rail.tsx` | Signature element |
 | DataTable | `ui/data-table.tsx` | Sticky header, sortable `<button>` in `<th>`, `aria-sort` on sorted column only |
 | Tabs | `ui/tabs.tsx` | Roving tabindex, arrow keys |
+| Popover | `ui/popover.tsx` | Short detail of the thing clicked, arrow on its trigger (Apple HIG): beside it, else below / above; one at a time, closes on outside click / Esc / Tab away; modal bottom sheet below 640px. Never nest a HelpTip or popover inside; long or editable content uses Dialog |
 | Menu | `ui/menu.tsx` | Esc / outside click / arrow keys |
 | Panel, PageHeader, EmptyState, ErrorState, Skeleton, LoadingRows, Mono, Kbd | `ui/feedback.tsx` | |
 | LiveRegion / announce() | `ui/live-region.tsx` | One polite live region per app |

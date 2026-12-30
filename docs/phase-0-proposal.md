@@ -2377,3 +2377,11 @@ Người dùng chốt: ngày hiệu lực nghỉ việc là **ngày làm cuối*
 - **Khi triển khai:** bật công tắc gửi thông báo và cấu hình SMTP. Dọn Job Offboard cũ còn mở trước, nếu không thư đầu tiên sẽ liệt kê chúng.
 - **Hoãn:** chỉ số "tài khoản còn bật sau nghỉ việc" và "sai lệch mức cao xử lý trong 1 ngày" (chờ đối soát AD/Entra); mốc Onboard trước 5/2/1 ngày; leo thang theo ngày làm việc (hiện theo ngày lịch); cảnh báo qua Teams.
 - Chỉ thử với dữ liệu giả lập, chưa gửi qua máy chủ SMTP thật.
+
+## 97. Ma trận cấp phát: quy trình trong bong bóng popup (30/12/2026)
+Người dùng yêu cầu bấm vào ô thì nổi bong bóng quy trình, theo Apple Human Interface Guidelines. Thay bố cục chi tiết cạnh / dưới sơ đồ của §90.
+- **Sơ đồ phân loại** dùng hết chiều ngang. Bấm thẻ A1…C3 mở bong bóng có mũi tên trỏ vào thẻ: quy trình dạng các bước dọc, phê duyệt, bằng chứng, ghi chú. Chưa bấm thì không chọn sẵn tình huống nào.
+- Bấm ra ngoài, Esc hoặc bấm lại thẻ để đóng; bấm thẻ khác thì chuyển ngay. Bàn phím: mở thì focus vào nội dung, Esc trả focus về thẻ, Tab đi tiếp từ thẻ đó.
+- Bong bóng nằm bên phải hoặc trái thẻ, không đủ chỗ thì dưới / trên; không vượt khung nhìn, nội dung dài thì tự cuộn. Dưới 640px là tấm trượt từ đáy có nút Đóng.
+- Mã trong Bảng ma trận mở cùng bong bóng. HelpTip "Thuật ngữ" chuyển lên đoạn dẫn đầu trang.
+- Component core mới `ui/popover.tsx`. Chỉ đổi giao diện: không đổi API, quyền hay dữ liệu.

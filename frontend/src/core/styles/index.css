@@ -110,6 +110,108 @@
   }
 }
 
+/* Popover (ui/popover.tsx): grows out of its arrow; on phones a sheet slides up from the bottom. */
+@layer components {
+  .popover {
+    position: fixed;
+    inset: auto;
+    padding: 0;
+    width: min(26rem, calc(100vw - 1rem));
+    overflow: visible;
+    border-radius: var(--radius-md);
+    flex-direction: column;
+    pointer-events: none;
+    opacity: 0;
+    scale: 0.94;
+    transition-property: opacity, scale, translate, display, overlay;
+    transition-duration: 0.14s;
+    transition-timing-function: ease-in;
+    transition-behavior: allow-discrete;
+  }
+  .popover:is(:popover-open, [open]) {
+    display: flex;
+    pointer-events: auto;
+    opacity: 1;
+    scale: 1;
+    translate: 0 0;
+    transition-duration: 0.24s;
+    transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+  }
+  @starting-style {
+    .popover:is(:popover-open, [open]) {
+      opacity: 0;
+      scale: 0.94;
+    }
+    .popover[data-side="sheet"][open] {
+      opacity: 1;
+      scale: 1;
+      translate: 0 100%;
+    }
+  }
+  /* Only the sheet is modal: a bubble leaves the page behind it bright. */
+  .popover:not([data-side="sheet"])::backdrop {
+    background: none;
+  }
+  .popover[data-side="right"] {
+    transform-origin: 0 var(--arrow);
+  }
+  .popover[data-side="left"] {
+    transform-origin: 100% var(--arrow);
+  }
+  .popover[data-side="bottom"] {
+    transform-origin: var(--arrow) 0;
+  }
+  .popover[data-side="top"] {
+    transform-origin: var(--arrow) 100%;
+  }
+  .popover-arrow {
+    position: absolute;
+    width: 14px;
+    height: 14px;
+    margin: -7px;
+    rotate: 45deg;
+  }
+  .popover[data-side="right"] > .popover-arrow {
+    top: var(--arrow);
+    left: 0;
+    border-width: 0 0 1px 1px;
+  }
+  .popover[data-side="left"] > .popover-arrow {
+    top: var(--arrow);
+    left: 100%;
+    border-width: 1px 1px 0 0;
+  }
+  .popover[data-side="bottom"] > .popover-arrow {
+    top: 0;
+    left: var(--arrow);
+    border-width: 1px 0 0 1px;
+  }
+  .popover[data-side="top"] > .popover-arrow {
+    top: 100%;
+    left: var(--arrow);
+    border-width: 0 1px 1px 0;
+  }
+  .popover[data-side="sheet"] {
+    inset: auto 0 0;
+    width: 100%;
+    max-width: none;
+    max-height: 85dvh;
+    border-width: 1px 0 0;
+    border-radius: 16px 16px 0 0;
+    scale: 1;
+  }
+  .popover[data-side="sheet"]:not([open]) {
+    opacity: 1;
+    translate: 0 100%;
+  }
+  .popover[data-side="sheet"] > [role="region"] {
+    padding-bottom: calc(0.75rem + env(safe-area-inset-bottom));
+  }
+  .popover[data-side="sheet"] > .popover-arrow {
+    display: none;
+  }
+}
+
 /* Field errors appear only after the user interacts (see ui/field.tsx). */
 @layer components {
   .field-error {
